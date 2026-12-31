@@ -1,0 +1,568 @@
+extends Node3D
+## All of the FIRE kit's visuals: hand and foot flames, glow, flight ribbon, blast, afterburner hoops,
+## speed lines and the hover heat ripple. Created by scripts/elements/fire.gd; reads the kit's state
+## every rendered frame in update(). Purely visual: nothing here touches movement.
+##
+## The flames are a few tube meshes with shaders (see flame.gdshader), not particles. Each flame is
+## three nested shells drawn in order (magenta plasma, ember body, hot core) so it reads as a cel drawing
+## from any angle, including straight down the jet from the chase camera.
+##
+## Optional hooks on the fire character (scripts/characters/fire_character.gd), used when present:
+##   func hand_positions() -> Array   # two world points (left, right)
+##   func foot_positions() -> Array   # two world points (left, right)
+## Otherwise the single hand_position() is mirrored across the body, and feet are estimated.
+
+const FlameShader = preload("res://scripts/looks/fire/flame.gdshader")
+const HaloShader = preload("res://scripts/looks/fire/halo.gdshader")
+const FireballShader = preload("res://scripts/looks/fire/fireball.gdshader")
+const RingShader = preload("res://scripts/looks/fire/ring.gdshader")
+const TrailShader = preload("res://scripts/looks/fire/trail.gdshader")
+const LinesShader = preload("res://scripts/looks/fire/speedlines.gdshader")
+const RippleShader = preload("res://scripts/looks/fire/ripple.gdshader")
+
+# ---- palette: classic ember with magenta plasma ----
+const CORE_A := Color(1.0, 0.97, 0.80)
+const CORE_B := Color(1.0, 0.84, 0.30)
+const BODY_A := Color(1.0, 0.60, 0.10)
+const BODY_B := Color(0.97, 0.30, 0.09)
+const PLASMA_A := Color(0.96, 0.17, 0.52)
+const PLASMA_B := Color(0.52, 0.10, 0.72)
+# Starved flame: everything slides toward a dull red.
+const LOW_CORE_A := Color(1.0, 0.62, 0.18)
+const LOW_CORE_B := Color(0.95, 0.36, 0.10)
+const LOW_BODY_A := Color(0.86, 0.20, 0.08)
+const LOW_BODY_B := Color(0.62, 0.08, 0.08)
+const LOW_PLASMA_A := Color(0.52, 0.07, 0.16)
+const LOW_PLASMA_B := Color(0.33, 0.05, 0.20)
+
+const FLAME_LEN := 3.3
+const FLAME_RADIUS := 0.36
+# Per shell: radius and length share, tongue count, twist, where tongues split, soft edge, colour split, alpha, speed.
+const LAYERS := [
+	{"r": 1.0, "l": 1.0, "lobes": 5.0, "twist": 0.7, "base": 0.36, "soft": 0.05, "split": 0.62, "alpha": 0.94, "speed": 1.0, "licks": 1.0},
+	{"r": 0.70, "l": 0.80, "lobes": 4.0, "twist": -0.5, "base": 0.36, "soft": 0.0, "split": 0.55, "alpha": 1.0, "speed": 1.15, "licks": 1.0},
+	{"r": 0.42, "l": 0.54, "lobes": 3.0, "twist": 0.4, "base": 0.44, "soft": 0.0, "split": 0.5, "alpha": 1.0, "speed": 1.3, "licks": 0.0},
+]
+
+static var _tube: ArrayMesh
+static var _quad: QuadMesh
+static var _sphere: SphereMesh
+static var _torus: TorusMesh
+static var _plane: PlaneMesh
+
+var p
+var kit
+var _em: Array = []
+var _t := 0.0
+var _kick := 0.0
+var _was_jet := false
+var _was_burn := false
+var _hoop_t := 0.0
+var _blast_n := 0
+
+var _trail_mi: MeshInstance3D
+var _trail_mesh: ImmediateMesh
+var _pts: Array = []       # {pos, age, life, w, brk}
+var _trail_on := false
+
+var _lines_mi: MeshInstance3D
+var _lines_mat: ShaderMaterial
+var _lines_amt := 0.0
+var _ripple_mi: MeshInstance3D
+var _ripple_mat: ShaderMaterial
+var _ripple_amt := 0.0
+
+
+func setup(player, k) -> void:
+	p = player
+	kit = k
+	top_level = true
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_ensure_meshes()
+	for i in 4:
+		_em.append(_make_emitter(i))
+
+	_trail_mesh = ImmediateMesh.new()
+	_trail_mi = _mesh_node(_trail_mesh, _mat(TrailShader, {}), 0)
+	_trail_mi.extra_cull_margin = 1000.0
+
+	_lines_mat = _mat(LinesShader, {"amount": 0.0})
+	_lines_mi = _mesh_node(_tube, _lines_mat, 4)
+	_lines_mi.visible = false
+
+	_ripple_mat = _mat(RippleShader, {"amount": 0.0})
+	_ripple_mi = _mesh_node(_plane, _ripple_mat, 0)
+	_ripple_mi.visible = false
+
+
+# ---------------------------------------------------------------- building blocks
+
+static func _ensure_meshes() -> void:
+	if _tube != null:
+		return
+	# Unit tube along +Z. The flame shader rebuilds positions from UV (x = round, y = along).
+	var segs := 24
+	var rings := 18
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for j in rings + 1:
+		var v := float(j) / rings
+		for i in segs + 1:
+			var u := float(i) / segs
+			verts.append(Vector3(cos(u * TAU), sin(u * TAU), v))
+			uvs.append(Vector2(u, v))
+	for j in rings:
+		for i in segs:
+			var a := j * (segs + 1) + i
+			var b := a + 1
+			var c := a + segs + 1
+			var d := c + 1
+			idx.append_array([a, c, b, b, c, d])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_TEX_UV] = uvs
+	arr[Mesh.ARRAY_INDEX] = idx
+	_tube = ArrayMesh.new()
+	_tube.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+
+	_quad = QuadMesh.new()
+	_quad.size = Vector2(1, 1)
+	_sphere = SphereMesh.new()
+	_sphere.radius = 1.0
+	_sphere.height = 2.0
+	_sphere.radial_segments = 96
+	_sphere.rings = 48
+	_torus = TorusMesh.new()
+	_torus.inner_radius = 0.92
+	_torus.outer_radius = 1.0
+	_torus.rings = 48
+	_torus.ring_segments = 8
+	_plane = PlaneMesh.new()
+	_plane.size = Vector2(1, 1)
+
+
+func _mat(shader: Shader, params: Dictionary, priority := 0) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = shader
+	m.render_priority = priority
+	for k in params:
+		m.set_shader_parameter(k, params[k])
+	return m
+
+
+func _mesh_node(mesh: Mesh, mat: Material, priority := 0, parent: Node = null) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	if mat is ShaderMaterial:
+		mat.render_priority = priority
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.extra_cull_margin = 12.0
+	(parent if parent else self).add_child(mi)
+	return mi
+
+
+func _make_emitter(i: int) -> Dictionary:
+	var root := Node3D.new()
+	add_child(root)
+	root.visible = false
+	var mats := []
+	for li in LAYERS.size():
+		var L: Dictionary = LAYERS[li]
+		var m := _mat(FlameShader, {
+			"seed": float(i) * 1.37 + float(li) * 0.61 + 0.3,
+			"lobes": L.lobes, "twist": L.twist if i % 2 == 0 else -L.twist, "base_len": L.base, "soft": L.soft,
+			"split": L.split, "alpha": L.alpha, "speed": L.speed, "licks": L.licks,
+		})
+		_mesh_node(_tube, m, li + 1, root)
+		mats.append(m)
+	var hm := _mat(HaloShader, {"col": Color(1.0, 0.42, 0.25), "intensity": 0.0})
+	var halo := _mesh_node(_quad, hm, 0)
+	halo.visible = false
+	return {"root": root, "mats": mats, "halo": halo, "halo_mat": hm, "pw": 0.0,
+			"dir": Vector3.DOWN, "tail": Vector3.DOWN, "size": 1.0 if i < 2 else 0.78}
+
+
+static func _basis_z(dir: Vector3) -> Basis:
+	# A basis whose +Z points along `dir`.
+	var up := Vector3.UP
+	if absf(dir.y) > 0.98:
+		up = Vector3.RIGHT
+	return Basis.looking_at(-dir, up)
+
+
+static func _basis_y(n: Vector3) -> Basis:
+	var ref := Vector3.FORWARD
+	if absf(n.dot(ref)) > 0.9:
+		ref = Vector3.RIGHT
+	var x := n.cross(ref).normalized()
+	var z := x.cross(n).normalized()
+	return Basis(x, n, z)
+
+
+## Where the four flames come from: [left hand, right hand, left foot, right foot], world space.
+func _points() -> Array:
+	var xf: Transform3D = p.model.get_global_transform_interpolated()
+	var ch = p.character
+	var hands := []
+	var feet := []
+	if ch != null and is_instance_valid(ch):
+		if ch.has_method("hand_positions"):
+			var hs = ch.hand_positions()
+			if hs is Array and hs.size() >= 2:
+				hands = [hs[0], hs[1]]
+		if hands.is_empty() and ch.has_method("hand_position"):
+			var h: Vector3 = ch.hand_position()
+			var loc: Vector3 = xf.affine_inverse() * h
+			if absf(loc.x) < 0.12:
+				loc.x = 0.42
+			hands = [xf * Vector3(-absf(loc.x), loc.y, loc.z), xf * Vector3(absf(loc.x), loc.y, loc.z)]
+		if ch.has_method("foot_positions"):
+			var fs = ch.foot_positions()
+			if fs is Array and fs.size() >= 2:
+				feet = [fs[0], fs[1]]
+	if hands.is_empty():
+		hands = [xf * Vector3(-0.52, 0.12, 0.05), xf * Vector3(0.52, 0.12, 0.05)]
+	if feet.is_empty():
+		feet = [xf * Vector3(-0.17, -0.84, 0.06), xf * Vector3(0.17, -0.84, 0.06)]
+	return [hands[0], hands[1], feet[0], feet[1]]
+
+
+# ---------------------------------------------------------------- per frame
+
+func update(delta: float) -> void:
+	if p == null or not is_instance_valid(p) or kit == null:
+		return
+	_t += delta
+	var fuel := 1.0
+	if not p.infinite_energy:
+		fuel = clampf(p.energy / p.max_energy, 0.0, 1.0)
+	var low := clampf(1.0 - fuel / 0.38, 0.0, 1.0)
+
+	var jet_on: bool = kit.jet_time > 0.0
+	var burn_on: bool = kit.burn_left > 0.0
+	var hover_on: bool = kit.vis_mode == "hover"
+	var pts := _points()
+	var centre: Vector3 = p.visual_position()
+
+	if jet_on and not _was_jet:
+		_kick = 1.0
+		_ignite((pts[0] + pts[1]) * 0.5, kit.jet_dir)
+	if burn_on and not _was_burn:
+		_burn_start(centre, kit.burn_dir)
+		_hoop_t = 0.05
+	_was_jet = jet_on
+	_was_burn = burn_on
+	_kick = maxf(0.0, _kick - delta / 0.3)
+
+	# Target strength and direction for hands (0, 1) and feet (2, 3).
+	var hp := 0.0
+	var fp := 0.0
+	var hd := Vector3.DOWN
+	var fd := Vector3.DOWN
+	if burn_on:
+		hp = 1.5
+		fp = 1.3
+		hd = -kit.burn_dir
+		fd = hd
+	else:
+		if jet_on:
+			var spool := clampf(kit.jet_time / kit.jet_spool, 0.0, 1.0)
+			# Ignition overshoots, then the flame grows as the jet spools up.
+			hp = lerpf(0.42, 1.0, spool * spool * (3.0 - 2.0 * spool)) + _kick * _kick * 0.6
+			hd = -kit.jet_dir
+			fp = 0.34 * spool
+			fd = hd
+		if hover_on:
+			# Hover sputters: short, uneven coughs rather than a clean burn.
+			var cough := 0.8 + 0.2 * sin(_t * 29.0) * sin(_t * 17.3) - 0.22 * maxf(0.0, sin(_t * 7.1) * sin(_t * 11.7) - 0.55) * 2.2
+			fp = 0.78 * cough
+			fd = (Vector3.DOWN - p.hv() * 0.012).normalized()
+			if not jet_on:
+				hp = 0.3 * cough
+				hd = fd
+	# A starving flame cuts in and out.
+	var starve := 1.0
+	if low > 0.0:
+		var s := sin(_t * 23.0) * sin(_t * 37.1)
+		starve = 1.0 - low * (0.3 + 0.45 * (1.0 if s > 0.35 else 0.0))
+
+	var any := 0.0
+	for i in 4:
+		var e: Dictionary = _em[i]
+		var target := (hp if i < 2 else fp) * starve
+		var dir := hd if i < 2 else fd
+		var rate := 16.0 if target > e.pw else 9.0
+		e.pw = lerpf(e.pw, target, 1.0 - exp(-rate * delta))
+		any = maxf(any, e.pw)
+		var root: Node3D = e.root
+		var halo: MeshInstance3D = e.halo
+		if e.pw < 0.03:
+			root.visible = false
+			halo.visible = false
+			e.dir = dir
+			e.tail = dir
+			continue
+		if not root.visible:
+			e.dir = dir
+			e.tail = dir
+		# The nozzle direction follows quickly; the tail lags behind it, so the flame bends when you turn.
+		e.dir = e.dir.slerp(dir, 1.0 - exp(-22.0 * delta)).normalized()
+		e.tail = e.tail.slerp(e.dir, 1.0 - exp(-7.0 * delta)).normalized()
+		var bs := _basis_z(e.dir)
+		root.visible = true
+		root.global_transform = Transform3D(bs, pts[i])
+		var bend: Vector3 = (bs.inverse() * (e.tail - e.dir)) * 0.9
+		bend.z = 0.0
+		var pw: float = e.pw
+		var rad: float = FLAME_RADIUS * e.size * lerpf(1.0, 0.5, low) * (0.7 + 0.3 * minf(pw, 1.0)) * (1.0 + 0.2 * maxf(pw - 1.0, 0.0))
+		var cols := [
+			[PLASMA_A.lerp(LOW_PLASMA_A, low), PLASMA_B.lerp(LOW_PLASMA_B, low)],
+			[BODY_A.lerp(LOW_BODY_A, low), BODY_B.lerp(LOW_BODY_B, low)],
+			[CORE_A.lerp(LOW_CORE_A, low), CORE_B.lerp(LOW_CORE_B, low)],
+		]
+		for li in 3:
+			var m: ShaderMaterial = e.mats[li]
+			var L: Dictionary = LAYERS[li]
+			m.set_shader_parameter("power", pw)
+			m.set_shader_parameter("len", FLAME_LEN * e.size * L.l)
+			m.set_shader_parameter("radius", rad * L.r)
+			m.set_shader_parameter("bend", bend)
+			m.set_shader_parameter("col_a", cols[li][0])
+			m.set_shader_parameter("col_b", cols[li][1])
+		halo.visible = true
+		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * e.size), pts[i] + e.dir * 0.25)
+		e.halo_mat.set_shader_parameter("intensity", (0.22 + 0.2 * minf(pw, 1.5) + (_kick * 0.5 if i < 2 else 0.0)) * (1.0 - low * 0.6))
+		e.halo_mat.set_shader_parameter("col", Color(1.0, 0.42, 0.25).lerp(Color(0.8, 0.12, 0.1), low))
+
+	_update_trail(delta, any, centre, burn_on)
+	_update_hoops(delta, burn_on, centre)
+	_update_lines(delta, burn_on, jet_on, centre)
+	_update_ripple(delta, hover_on and not burn_on, centre)
+
+
+# ---------------------------------------------------------------- flight ribbon
+
+func _update_trail(delta: float, any: float, centre: Vector3, burn_on: bool) -> void:
+	for pt in _pts:
+		pt.age += delta
+	while not _pts.is_empty() and _pts[0].age > _pts[0].life:
+		_pts.pop_front()
+	var on := any > 0.2
+	var life := 1.7 if burn_on else 1.15
+	var width := 0.5 if burn_on else 0.26
+	if on:
+		if not _trail_on or _pts.size() < 2:
+			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": true})
+			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": false})
+		var head: Dictionary = _pts[-1]
+		head.pos = centre
+		head.age = 0.0
+		head.life = life
+		head.w = width
+		var prev: Dictionary = _pts[-2]
+		if prev.pos.distance_to(centre) > 0.45:
+			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": false})
+		if _pts.size() > 160:
+			_pts.pop_front()
+	_trail_on = on
+
+	_trail_mesh.clear_surfaces()
+	var n := _pts.size()
+	if n < 2:
+		return
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var cpos := cam.global_position
+	var left := PackedVector3Array()
+	var right := PackedVector3Array()
+	var dist := PackedFloat32Array()
+	left.resize(n)
+	right.resize(n)
+	dist.resize(n)
+	var acc := 0.0
+	for i in n:
+		var a: Vector3 = _pts[maxi(i - 1, 0)].pos
+		var b: Vector3 = _pts[mini(i + 1, n - 1)].pos
+		if _pts[i].brk:
+			a = _pts[i].pos
+		if i + 1 < n and _pts[i + 1].brk:
+			b = _pts[i].pos
+		var tan := b - a
+		var pos: Vector3 = _pts[i].pos
+		var side := tan.cross(cpos - pos)
+		if side.length_squared() < 0.000001:
+			side = Vector3.UP
+		# Far away the ribbon is drawn wider, so a flight path still reads across the map.
+		side = side.normalized() * _pts[i].w * 0.5 * clampf(cpos.distance_to(pos) / 16.0, 1.0, 7.0)
+		left[i] = pos - side
+		right[i] = pos + side
+		if i > 0 and not _pts[i].brk:
+			acc += pos.distance_to(_pts[i - 1].pos)
+		dist[i] = acc
+	var quads := 0
+	for i in range(1, n):
+		if not _pts[i].brk:
+			quads += 1
+	if quads == 0:
+		return
+	_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(1, n):
+		if _pts[i].brk:
+			continue
+		var a0: float = clampf(_pts[i - 1].age / _pts[i - 1].life, 0.0, 1.0)
+		var a1: float = clampf(_pts[i].age / _pts[i].life, 0.0, 1.0)
+		var d0 := Vector2(dist[i - 1], 0.0)
+		var d1 := Vector2(dist[i], 0.0)
+		_tv(left[i - 1], Vector2(a0, 0.0), d0)
+		_tv(right[i - 1], Vector2(a0, 1.0), d0)
+		_tv(left[i], Vector2(a1, 0.0), d1)
+		_tv(right[i - 1], Vector2(a0, 1.0), d0)
+		_tv(right[i], Vector2(a1, 1.0), d1)
+		_tv(left[i], Vector2(a1, 0.0), d1)
+	_trail_mesh.surface_end()
+
+
+func _tv(pos: Vector3, uv: Vector2, uv2: Vector2) -> void:
+	_trail_mesh.surface_set_uv(uv)
+	_trail_mesh.surface_set_uv2(uv2)
+	_trail_mesh.surface_add_vertex(pos)
+
+
+# ---------------------------------------------------------------- afterburner extras
+
+func _update_hoops(delta: float, burn_on: bool, centre: Vector3) -> void:
+	if not burn_on:
+		return
+	_hoop_t -= delta
+	if _hoop_t <= 0.0:
+		_hoop_t = 0.13
+		var axis: Vector3 = kit.burn_dir
+		_ring(centre - axis * 1.2, axis, 0.75, 2.5, 0.5, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.22, 0.03)
+
+
+func _update_lines(delta: float, burn_on: bool, jet_on: bool, centre: Vector3) -> void:
+	var vel: Vector3 = p.velocity
+	var sp := vel.length()
+	var target := 0.0
+	if burn_on:
+		target = 1.0
+	elif jet_on:
+		target = clampf((sp - 36.0) / 12.0, 0.0, 1.0) * 0.3
+	_lines_amt = lerpf(_lines_amt, target, 1.0 - exp(-8.0 * delta))
+	if _lines_amt < 0.03 or sp < 4.0:
+		_lines_mi.visible = false
+		return
+	_lines_mi.visible = true
+	var d := vel / sp
+	var bs := _basis_z(-d)
+	var length := 20.0
+	_lines_mi.global_transform = Transform3D(Basis(bs.x * 3.0, bs.y * 3.0, bs.z * length), centre + d * length * 0.5)
+	_lines_mat.set_shader_parameter("amount", _lines_amt)
+
+
+func _update_ripple(delta: float, hover_on: bool, centre: Vector3) -> void:
+	var target := 0.0
+	var hit := {}
+	if hover_on or _ripple_amt > 0.03:
+		hit = p.ray(centre, centre + Vector3.DOWN * 14.0)
+		if hover_on and not hit.is_empty():
+			var h: float = centre.y - hit.position.y
+			target = clampf(1.0 - (h - 2.0) / 12.0, 0.0, 1.0)
+	_ripple_amt = lerpf(_ripple_amt, target, 1.0 - exp(-7.0 * delta))
+	if _ripple_amt < 0.03 or hit.is_empty():
+		_ripple_mi.visible = false
+		return
+	_ripple_mi.visible = true
+	var n: Vector3 = hit.normal
+	var size := 5.5
+	_ripple_mi.global_transform = Transform3D(_basis_y(n).scaled(Vector3(size, 1.0, size)), hit.position + n * 0.06)
+	_ripple_mat.set_shader_parameter("amount", _ripple_amt)
+
+
+# ---------------------------------------------------------------- one-shots
+
+## Expanding hoop. `axis` is the direction it faces; radius grows r0 -> r1 over `dur`.
+func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: Color, col2: Color,
+		gaps := 0.0, thin_end := 0.03, priority := 4) -> void:
+	var m := _mat(RingShader, {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
+	var mi := _mesh_node(_torus, m, priority)
+	var bs := _basis_y(axis.normalized())
+	mi.global_transform = Transform3D(bs.scaled(Vector3.ONE * r0), pos)
+	var tw := mi.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3.ONE * r1, dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_method(func(v: float) -> void: m.set_shader_parameter("thin", v), 0.0, thin_end, dur)
+	tw.tween_method(func(v: float) -> void: m.set_shader_parameter("alpha", v), 1.0, 0.0, dur * 0.45).set_delay(dur * 0.55)
+	tw.tween_method(func(v: float) -> void: m.set_shader_parameter("gaps", v), gaps, gaps + 0.45, dur)
+	tw.chain().tween_callback(mi.queue_free)
+
+
+## Screen-facing flash with a drawn star. Brief on purpose.
+func _flash(pos: Vector3, size: float, dur: float, col: Color, star := 1.0) -> void:
+	var m := _mat(HaloShader, {"col": col, "intensity": 1.0, "star": star})
+	var mi := _mesh_node(_quad, m, 6)
+	mi.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * size * 0.6), pos)
+	var tw := mi.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(mi, "scale", Vector3.ONE * size, dur).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+	tw.tween_method(func(v: float) -> void: m.set_shader_parameter("intensity", v), 1.0, 0.0, dur).set_ease(Tween.EASE_IN)
+	tw.chain().tween_callback(mi.queue_free)
+
+
+func _ignite(pos: Vector3, dir: Vector3) -> void:
+	_flash(pos, 2.6, 0.16, Color(1.0, 0.78, 0.4), 1.0)
+	_ring(pos - dir * 0.3, dir, 0.3, 1.5, 0.26, CORE_B, CORE_A, 0.0, 0.03)
+
+
+func _burn_start(pos: Vector3, dir: Vector3) -> void:
+	_flash(pos - dir * 0.6, 5.0, 0.2, Color(1.0, 0.7, 0.45), 1.0)
+	_ring(pos - dir * 0.8, dir, 0.6, 4.2, 0.42, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.035)
+	_ring(pos - dir * 1.6, dir, 0.4, 2.6, 0.5, BODY_A, CORE_B, 0.15, 0.03)
+
+
+## The Blast ability. `normal` is the surface it went off against, or ZERO in open air.
+func blast(point: Vector3, normal := Vector3.ZERO) -> void:
+	_ensure_meshes()
+	_blast_n += 1
+	var seed := float(_blast_n) * 0.731 + randf()
+	var root := Node3D.new()
+	add_child(root)
+	var up := normal if normal.length() > 0.5 else Vector3.UP
+	root.global_transform = Transform3D(_basis_y(up).rotated(up, randf() * TAU), point + up * 0.25)
+
+	# Anticipation: one tight white-hot star, gone in a few frames.
+	_flash(point + up * 0.3, 7.0, 0.14, Color(1.0, 0.86, 0.6), 1.0)
+
+	# Climax: three nested shells burst out fast and never quite stop; then each is eaten away,
+	# hottest first, so the magenta plasma is what lingers and curls.
+	var shells := [
+		# size, col_a, col_b, spike, erode start, erode end time, alpha
+		[2.45, PLASMA_A, PLASMA_B, 0.46, 0.2, 0.74, 1.0, 0.3],
+		[2.05, BODY_A, BODY_B, 0.5, 0.16, 0.57, 1.0, 0.4],
+		[1.4, CORE_A, CORE_B, 0.4, 0.08, 0.4, 1.0, 0.4],
+	]
+	var tw := root.create_tween()
+	tw.set_parallel(true)
+	for i in shells.size():
+		var s: Array = shells[i]
+		var m := _mat(FireballShader, {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
+				"erode": 0.0, "alpha": s[6], "rise": 0.0, "swirl": 0.0, "rim": s[7]})
+		var mi := _mesh_node(_sphere, m, 2 + i, root)
+		mi.scale = Vector3.ONE * s[0] * 0.25
+		var end: float = s[5]
+		tw.tween_property(mi, "scale", Vector3.ONE * s[0], 0.3).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+		tw.tween_property(mi, "scale", Vector3.ONE * s[0] * 1.14, end - 0.3).set_delay(0.3)
+		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("spike", v), 0.1, s[3], 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("erode", v), 0.0, 1.02, end - s[4]).set_delay(s[4]).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("rise", v), 0.0, 0.55, end)
+		# The curl speeds up as it dies instead of slowing down.
+		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("swirl", v), 0.0, 2.6, end).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.chain().tween_callback(root.queue_free)
+
+	# Shock ring out to the 6 m edge of the blast, lying on the surface it hit.
+	_ring(point + up * 0.2, up, 1.0, 6.0, 0.42, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.04, 1)
+	_ring(point + up * 0.2, up, 0.6, 4.2, 0.5, BODY_A, CORE_B, 0.2, 0.03, 1)

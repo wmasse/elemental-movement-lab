@@ -1,0 +1,918 @@
+extends Node3D
+## WATER hero: Sael, the Tide-Walker.
+## "A ferry-pilgrim who stepped off the last drowned lighthouse and has followed the tide
+##  ever since. Never hurries, never arrives late."
+##
+## The model is assets/characters/water/water.glb (built by tools/water_character_build.py):
+## one skinned mesh on one skeleton. Nothing is baked. Every frame this script
+##   1. blends a handful of hand-written poses (idle, glide-run, rise, fall, swing, zip,
+##      geyser spiral, slide, landing roll) into joint angles and foot targets,
+##   2. solves the body with its own forward kinematics + two-bone leg IK,
+##   3. simulates the coat skirt, tabard, sleeve tails, obi sashes and hood streamers as
+##      point chains in world space (so they trail, lag and settle on their own),
+##   4. writes all of it to the Skeleton3D.
+## Skeleton space: +Y up, +Z is the character's FRONT, +X is their LEFT (the rig node is
+## turned half a turn so the front ends up on the game's -Z).
+
+const Style = preload("res://scripts/style/style.gd")
+const GLB := "res://assets/characters/water/water.glb"
+
+# ---- pose vector layout
+const RX := 0; const RY := 1; const RZ := 2          # root offset (m)
+const RPITCH := 3; const RROLL := 4; const RYAW := 5   # root rotation
+const SPITCH := 6; const SROLL := 7; const SYAW := 8   # spine (torso relative to pelvis)
+const HPITCH := 9; const HROLL := 10; const HYAW := 11 # head
+const LEGF := 12                                       # 0 = feet in world (planted), 1 = feet ride with the pelvis
+const SIDE := 13                                       # start of the per-side blocks
+const A_SW := 0; const A_AB := 1; const A_TW := 2; const ELB := 3; const WR := 4
+const F_X := 5; const F_Y := 6; const F_Z := 7; const F_P := 8
+const BLOCK := 9
+const NP := SIDE + BLOCK * 2
+
+# ---- tuning
+const CLOTH_GRAVITY := 15.0
+const KINDS := {
+	# stiff: pull toward the tailored shape per link (1/s). wind: drag from moving through air.
+	"skirt":  {"stiff": [30.0, 15.0, 8.0], "wind": 0.9, "wind_max": 15.0, "damp": 5.0, "col": "lower", "grav": 1.0, "bend": 0.0, "flut": 0.0},
+	"tabard": {"stiff": [16.0, 7.0, 4.0], "wind": 1.0, "wind_max": 16.0, "damp": 4.0, "col": "lower", "grav": 1.0, "bend": 6.0, "flut": 0.15},
+	"tail":   {"stiff": [18.0, 6.0, 3.0, 2.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "core", "grav": 1.0, "bend": 10.0, "flut": 0.3},
+	"obi":    {"stiff": [14.0, 3.0, 1.2, 0.8, 0.6, 0.5], "wind": 1.4, "wind_max": 26.0, "damp": 2.6, "col": "back", "grav": 0.85, "bend": 14.0, "flut": 1.0},
+	"hood":   {"stiff": [10.0, 2.0, 1.0, 0.6, 0.5, 0.4], "wind": 1.8, "wind_max": 30.0, "damp": 2.2, "col": "upper", "grav": 0.7, "bend": 14.0, "flut": 1.0},
+}
+
+var player
+var rig: Node3D
+var skel: Skeleton3D
+var ready_ok := false
+
+# skeleton data
+var bi := {}
+var parent := PackedInt32Array()
+var rest: Array[Transform3D] = []
+var rest_inv: Array[Transform3D] = []
+var G: Array[Transform3D] = []
+var acc: Array[Basis] = []
+var order := PackedInt32Array()
+var driven := PackedByteArray()
+
+var b_pelvis := -1
+var b_torso := -1
+var b_head := -1
+var b_ua := [-1, -1]
+var b_fa := [-1, -1]
+var b_hand := [-1, -1]
+var b_thigh := [-1, -1]
+var b_shin := [-1, -1]
+var b_foot := [-1, -1]
+var len_thigh := 0.43
+var len_shin := 0.4
+
+# cloth
+var chains: Array = []
+var skirt_links: Array = []    # [chain a, chain b, level, rest length]
+var cloth_ready := false
+var flutter := 0.0
+var prev_xf := Transform3D.IDENTITY
+var col_sets := {}
+
+# animation state
+var xf := Transform3D.IDENTITY         # skeleton -> world this frame
+var t := 0.0
+var run_phase := 0.0
+var w := {"ground": 1.0, "air": 0.0, "swing": 0.0, "zip": 0.0, "geyser": 0.0, "slide": 0.0}
+var run_w := 0.0
+var rise_w := 0.5
+var prev_vel := Vector3.ZERO
+var prev_on_floor := true
+var prev_since := 99.0
+var accel_s := Vector3.ZERO
+var up_x := Vector3.UP                 # spring-lagged body "up" (world)
+var up_v := Vector3.ZERO
+var crouch := 0.0
+var crouch_v := 0.0
+var roll_t := 1.0
+var geyser_t := 9.0
+var cast_side := 1                     # 0 = left hand, 1 = right hand
+var aim_w := [0.0, 0.0]
+var aim_dir := Vector3.UP              # world direction the casting arm reaches along (smoothed)
+var prev_mode := ""
+var hand_world := Vector3.ZERO
+var have_hand := false
+
+
+# ================================================================= setup
+
+static func load_glb(path: String) -> Node3D:
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
+		return null
+	return doc.generate_scene(st)
+
+
+func setup(p) -> void:
+	player = p
+	var scene := load_glb(GLB)
+	if scene == null:
+		push_warning("water_character: could not load " + GLB)
+		_fallback()
+		return
+	rig = Node3D.new()
+	rig.position = Vector3(0, -0.9, 0)
+	rig.rotation.y = PI
+	add_child(rig)
+	rig.add_child(scene)
+	var found := scene.find_children("*", "Skeleton3D", true, false)
+	if found.is_empty():
+		_fallback()
+		return
+	skel = found[0]
+	for a in scene.find_children("*", "AnimationPlayer", true, false):
+		a.queue_free()
+	_restyle(scene)
+	_read_skeleton()
+	_build_chains()
+	ready_ok = b_pelvis >= 0
+	if ready_ok:
+		_pose_body(_pose_idle(), 0.0)
+		_write_bones()
+
+
+func _fallback() -> void:
+	var mi := MeshInstance3D.new()
+	var cm := CapsuleMesh.new()
+	cm.radius = 0.35
+	cm.height = 1.8
+	mi.mesh = cm
+	mi.material_override = Style.wash(Color(0.1, 0.3, 0.8))
+	add_child(mi)
+
+
+func _restyle(root: Node) -> void:
+	for n in root.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = n
+		mi.extra_cull_margin = 4.0
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var src = mi.get_active_material(i)
+			if src is BaseMaterial3D:
+				var c: Color = src.albedo_color
+				var o := {"local": true, "variation": 0.6}
+				var mn: String = src.resource_name
+				if mn.begins_with("mask_pearl"):
+					o["shade"] = 0.5          # the mask is the focal point: keep it bright in shadow
+				elif mn.begins_with("accent") or mn.begins_with("pearl"):
+					o["glow"] = 0.12
+				mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
+	if root.find_children("*", "MeshInstance3D", true, false).is_empty():
+		Style.restyle(root)
+
+
+func _read_skeleton() -> void:
+	var n := skel.get_bone_count()
+	parent.resize(n)
+	rest.resize(n)
+	rest_inv.resize(n)
+	G.resize(n)
+	acc.resize(n)
+	driven.resize(n)
+	var depth := []
+	for i in n:
+		bi[skel.get_bone_name(i)] = i
+		parent[i] = skel.get_bone_parent(i)
+		rest[i] = skel.get_bone_global_rest(i)
+		rest[i].basis = rest[i].basis.orthonormalized()
+		rest_inv[i] = rest[i].affine_inverse()
+		G[i] = rest[i]
+		acc[i] = Basis.IDENTITY
+		driven[i] = 0
+		var d := 0
+		var q := parent[i]
+		while q >= 0:
+			d += 1
+			q = skel.get_bone_parent(q)
+		depth.append([d, i])
+	depth.sort()
+	for e in depth:
+		order.append(e[1])
+	b_pelvis = bi.get("pelvis", -1)
+	b_torso = bi.get("torso", -1)
+	b_head = bi.get("head", -1)
+	var sfx := ["_L", "_R"]
+	for s in 2:
+		b_ua[s] = bi.get("upperarm" + sfx[s], -1)
+		b_fa[s] = bi.get("forearm" + sfx[s], -1)
+		b_hand[s] = bi.get("hand" + sfx[s], -1)
+		b_thigh[s] = bi.get("thigh" + sfx[s], -1)
+		b_shin[s] = bi.get("shin" + sfx[s], -1)
+		b_foot[s] = bi.get("foot" + sfx[s], -1)
+	for b in [b_pelvis, b_torso, b_head]:
+		if b < 0:
+			b_pelvis = -1
+			return
+		driven[b] = 1
+	for s in 2:
+		for b in [b_ua[s], b_fa[s], b_hand[s], b_thigh[s], b_shin[s], b_foot[s]]:
+			if b < 0:
+				b_pelvis = -1
+				return
+			driven[b] = 1
+	len_thigh = rest[b_thigh[0]].origin.distance_to(rest[b_shin[0]].origin)
+	len_shin = rest[b_shin[0]].origin.distance_to(rest[b_foot[0]].origin)
+
+
+func _build_chains() -> void:
+	# chains are bones named c_<name>_<i>, ending in c_<name>_end
+	var names := {}
+	for bn in bi:
+		var s: String = bn
+		if s.begins_with("c_") and s.ends_with("_end"):
+			names[s.substr(2, s.length() - 6)] = true
+	var keys := names.keys()
+	keys.sort()
+	for nm in keys:
+		var bones := PackedInt32Array()
+		var i := 0
+		while bi.has("c_%s_%d" % [nm, i]):
+			bones.append(bi["c_%s_%d" % [nm, i]])
+			i += 1
+		if bones.is_empty():
+			continue
+		var kind := "obi"
+		for k in KINDS:
+			if nm.begins_with(k):
+				kind = k
+		var anchor := parent[bones[0]]
+		var pts := PackedVector3Array()
+		for b in bones:
+			pts.append(rest[b].origin)
+		pts.append(rest[bi["c_%s_end" % nm]].origin)
+		var local := PackedVector3Array()
+		var lens := PackedFloat32Array()
+		for j in pts.size():
+			local.append(rest_inv[anchor] * pts[j])
+			if j > 0:
+				lens.append(pts[j].distance_to(pts[j - 1]))
+		var ch := {
+			"name": nm, "kind": kind, "bones": bones, "anchor": anchor, "local": local, "len": lens,
+			"pos": PackedVector3Array(), "vel": PackedVector3Array(), "k": KINDS[kind],
+			"phase": float(chains.size()) * 1.7, "ribbon": kind == "obi" or kind == "hood",
+		}
+		ch.pos.resize(pts.size())
+		ch.vel.resize(pts.size())
+		for b in bones:
+			driven[b] = 1
+		chains.append(ch)
+	# sideways links between neighbouring skirt chains keep the coat one piece
+	var sk := []
+	for ch in chains:
+		if ch.kind == "skirt":
+			sk.append(ch)
+	for j in sk.size() - 1:
+		var a: Dictionary = sk[j]
+		var b: Dictionary = sk[j + 1]
+		for lv in range(1, mini(a.local.size(), b.local.size())):
+			var d: float = (rest[a.anchor] * a.local[lv]).distance_to(rest[b.anchor] * b.local[lv])
+			skirt_links.append([a, b, lv, d])
+
+
+# ================================================================= poses
+
+func _zero() -> PackedFloat32Array:
+	var p := PackedFloat32Array()
+	p.resize(NP)
+	p.fill(0.0)
+	return p
+
+
+func _arm(p: PackedFloat32Array, s: int, sw: float, ab: float, elb: float, tw := 0.0, wr := 0.0) -> void:
+	var o := SIDE + BLOCK * s
+	p[o + A_SW] = sw
+	p[o + A_AB] = ab
+	p[o + ELB] = elb
+	p[o + A_TW] = tw
+	p[o + WR] = wr
+
+
+func _foot(p: PackedFloat32Array, s: int, x: float, y: float, z: float, pitch: float) -> void:
+	var o := SIDE + BLOCK * s
+	p[o + F_X] = x
+	p[o + F_Y] = y
+	p[o + F_Z] = z
+	p[o + F_P] = pitch
+
+
+func _pose_idle() -> PackedFloat32Array:
+	var p := _zero()
+	var s1 := sin(t * 0.62)           # slow tidal sway
+	var br := sin(t * 1.25)           # breath
+	p[RX] = 0.016 * s1
+	p[RY] = -0.012 + 0.005 * br
+	p[RROLL] = -0.018 * s1
+	p[SROLL] = 0.030 * s1
+	p[SPITCH] = 0.02 + 0.012 * br
+	p[SYAW] = 0.03 * sin(t * 0.41)
+	p[HROLL] = -0.035 * sin(t * 0.62 + 0.6)
+	p[HPITCH] = 0.03 - 0.01 * br
+	# hands rest low and a little forward, hidden in the sleeves
+	_arm(p, 0, 0.16 + 0.02 * br, -0.17 + 0.015 * s1, 0.34, 0.0, 0.1)
+	_arm(p, 1, 0.20 + 0.02 * br, -0.17 - 0.015 * s1, 0.40, 0.0, 0.1)
+	_foot(p, 0, 0.015, 0.0, 0.03, 0.0)
+	_foot(p, 1, 0.010, 0.0, -0.04, 0.0)
+	return p
+
+
+func _pose_run(speed: float) -> PackedFloat32Array:
+	var p := _zero()
+	var k := clampf(speed / 9.0, 0.0, 1.8)
+	var k1 := minf(k, 1.0)
+	var ph := run_phase
+	var lean := 0.07 + 0.20 * minf(k, 1.5)
+	p[RPITCH] = lean
+	p[RY] = -(0.015 + 0.03 * k1) + 0.022 * k1 * cos(2.0 * ph + 0.7)
+	p[RYAW] = -0.10 * k1 * sin(ph)
+	p[RROLL] = 0.03 * k1 * sin(ph)
+	p[SYAW] = 0.17 * k1 * sin(ph)
+	p[SPITCH] = 0.05
+	p[HYAW] = -0.07 * k1 * sin(ph)
+	p[HPITCH] = -lean * 0.85
+	# gliding run: the arms trail back and low so the sleeves stream; only a small counter-swing
+	for s in 2:
+		var sg := 1.0 if s == 0 else -1.0
+		var sw := -0.42 * k1 - 0.16 * k1 * sg * sin(ph) + 0.12 * (1.0 - k1)
+		_arm(p, s, sw, 0.02 + 0.22 * k1, 0.30 + 0.10 * k1, 0.0, 0.25)
+	var period := _run_period(speed)
+	var stance := clampf(0.72 / maxf(speed * period, 0.01), 0.14, 0.5)
+	var half := minf(speed * stance * period * 0.5, 0.40)
+	var lift := 0.07 + 0.17 * k1
+	for s in 2:
+		var c := fposmod(ph / TAU + (0.0 if s == 0 else 0.5), 1.0)
+		var z: float
+		var y := 0.0
+		var pitch: float
+		if c < stance:
+			var u := c / stance
+			z = half * (1.0 - 2.0 * u)
+			pitch = lerpf(-0.22, 0.45, u) * k1
+		else:
+			var u2 := (c - stance) / (1.0 - stance)
+			var e := u2 * u2 * (3.0 - 2.0 * u2)
+			z = half * (-1.0 + 2.0 * e)
+			y = lift * pow(sin(PI * u2), 0.75) + 0.10 * k1 * sin(PI * minf(1.0, u2 * 1.8)) * (1.0 - u2)
+			pitch = lerpf(0.85, -0.22, e) * k1
+		_foot(p, s, 0.0, y, z + 0.04 * k1, pitch)
+	return p
+
+
+func _run_period(speed: float) -> float:
+	return lerpf(0.95, 0.60, clampf(speed / 10.0, 0.0, 1.0))
+
+
+func _pose_rise() -> PackedFloat32Array:
+	var p := _zero()
+	p[RPITCH] = 0.06
+	p[SPITCH] = -0.08
+	p[HPITCH] = -0.10
+	p[LEGF] = 1.0
+	_arm(p, 0, -0.35, 0.30, 0.25, 0.0, 0.3)
+	_arm(p, 1, -0.20, 0.42, 0.20, 0.0, 0.3)
+	_foot(p, 0, 0.0, 0.30, 0.20, 0.55)
+	_foot(p, 1, 0.0, 0.03, -0.14, 0.80)
+	return p
+
+
+func _pose_fall() -> PackedFloat32Array:
+	var p := _zero()
+	var sway := sin(t * 2.3)
+	p[RPITCH] = 0.10
+	p[SPITCH] = 0.04
+	p[HPITCH] = 0.16
+	p[LEGF] = 1.0
+	# arms float up and out, the sleeves act like a parachute
+	_arm(p, 0, 0.18, 0.95 + 0.06 * sway, 0.40, 0.0, -0.2)
+	_arm(p, 1, 0.10, 1.05 - 0.06 * sway, 0.34, 0.0, -0.2)
+	_foot(p, 0, 0.02, 0.14, 0.12, 0.45)
+	_foot(p, 1, 0.02, 0.07, -0.10, 0.55)
+	return p
+
+
+func _pose_swing(vel_s: Vector3) -> PackedFloat32Array:
+	var p := _zero()
+	var speed := vel_s.length()
+	var asc := smoothstep(-7.0, 7.0, vel_s.y)            # 0 on the way down, 1 on the way up
+	var tuck := (1.0 - smoothstep(9.0, 20.0, speed)) * smoothstep(0.2, 0.8, asc)
+	p[SPITCH] = lerpf(-0.16, 0.10, asc) + 0.25 * tuck
+	p[HPITCH] = -0.22
+	p[LEGF] = 1.0
+	# legs trail on the way down, sweep through and kick forward on the way up, tuck at the top
+	var z := lerpf(-0.34, 0.36, asc)
+	var y := lerpf(0.05, 0.16, asc) + 0.26 * tuck
+	_foot(p, 0, 0.01, y + 0.05, z + 0.10, lerpf(0.9, 0.2, asc))
+	_foot(p, 1, 0.01, y, z - 0.10, lerpf(0.9, 0.3, asc))
+	# the free arm trails behind and out, like a counterweight
+	for s in 2:
+		_arm(p, s, lerpf(-0.75, -0.25, asc), 0.50, 0.22, 0.0, 0.3)
+	return p
+
+
+func _pose_zip() -> PackedFloat32Array:
+	var p := _zero()
+	p[SPITCH] = -0.06
+	p[HPITCH] = -0.55
+	p[LEGF] = 1.0
+	_arm(p, 0, 0.0, 2.6, 0.1)
+	_arm(p, 1, 0.0, 2.6, 0.1)
+	_foot(p, 0, -0.03, 0.03, -0.03, 1.0)
+	_foot(p, 1, -0.03, 0.00, -0.10, 1.0)
+	return p
+
+
+func _pose_geyser() -> PackedFloat32Array:
+	var p := _zero()
+	p[SPITCH] = -0.12
+	p[HPITCH] = -0.28
+	p[SROLL] = 0.10
+	p[LEGF] = 1.0
+	_arm(p, 0, 0.25, 2.25, 0.25, 0.0, -0.3)      # one hand high
+	_arm(p, 1, -0.35, 0.85, 0.20, 0.0, 0.3)      # one low and behind: a spiral
+	_foot(p, 0, 0.0, 0.34, 0.18, 0.7)
+	_foot(p, 1, 0.0, 0.02, -0.08, 1.0)
+	return p
+
+
+func _pose_slide() -> PackedFloat32Array:
+	var p := _zero()
+	p[RY] = -0.40
+	p[RPITCH] = -0.42
+	p[SPITCH] = 0.30
+	p[HPITCH] = 0.15
+	_arm(p, 0, -0.45, 0.55, 0.3)
+	_arm(p, 1, -0.30, 0.70, 0.3)
+	_foot(p, 0, 0.03, 0.0, 0.52, -0.25)
+	_foot(p, 1, 0.06, 0.0, 0.16, 0.0)
+	return p
+
+
+func _pose_tuck() -> PackedFloat32Array:
+	var p := _zero()
+	p[RY] = -0.36
+	p[SPITCH] = 0.65
+	p[HPITCH] = 0.5
+	p[LEGF] = 1.0
+	_arm(p, 0, 0.75, 0.25, 1.5)
+	_arm(p, 1, 0.75, 0.25, 1.5)
+	_foot(p, 0, 0.02, 0.40, 0.14, 0.2)
+	_foot(p, 1, 0.02, 0.38, 0.08, 0.2)
+	return p
+
+
+static func _mix(a: PackedFloat32Array, b: PackedFloat32Array, k: float) -> PackedFloat32Array:
+	if k <= 0.0:
+		return a
+	if k >= 1.0:
+		return b
+	var o := PackedFloat32Array()
+	o.resize(a.size())
+	for i in a.size():
+		o[i] = a[i] + (b[i] - a[i]) * k
+	return o
+
+
+static func _add(into: PackedFloat32Array, b: PackedFloat32Array, k: float) -> void:
+	if k <= 0.0001:
+		return
+	for i in into.size():
+		into[i] += b[i] * k
+
+
+static func _ease(x: float, target: float, halflife: float, dt: float) -> float:
+	return lerpf(x, target, 1.0 - exp(-0.6931 * dt / maxf(halflife, 0.0001)))
+
+
+# ================================================================= per frame
+
+func animate(delta: float, state: Dictionary) -> void:
+	if not ready_ok:
+		return
+	var dt := clampf(delta, 0.0001, 0.05)
+	t += dt
+	xf = skel.get_global_transform_interpolated()
+	var inv_b := xf.basis.inverse()
+
+	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
+	var on_floor: bool = state.get("on_floor", true)
+	var mode: String = state.get("mode", "")
+	var target: Vector3 = state.get("target", Vector3.ZERO)
+	var since: float = state.get("since_cast", 99.0)
+	var sliding: bool = state.get("sliding", false)
+	var aim: Vector3 = state.get("aim", -xf.basis.z)
+	var vel_s := inv_b * vel
+	var hspeed := Vector2(vel.x, vel.z).length()
+
+	# ---- events
+	geyser_t += dt
+	if mode == "" and ((since < prev_since - 0.01 and vel.y > 6.0) or (vel.y > 15.0 and vel.y - prev_vel.y > 7.0)):
+		geyser_t = 0.0
+	prev_since = since
+	if on_floor and not prev_on_floor:
+		var impact := -prev_vel.y
+		if impact > 4.0:
+			crouch_v -= clampf(impact * 0.16, 0.6, 3.2)
+		if impact > 13.0 and hspeed > 6.0 and mode == "" and not sliding:
+			roll_t = 0.0
+	if mode != prev_mode:
+		if mode == "swing":
+			cast_side = 0 if (inv_b * (target - xf.origin)).x >= 0.0 else 1
+	prev_mode = mode
+	prev_on_floor = on_floor
+
+	# ---- which pose family is active
+	var geyser_on := geyser_t < 0.95 and mode == "" and not on_floor and vel.y > 0.5
+	var want := {"ground": 0.0, "air": 0.0, "swing": 0.0, "zip": 0.0, "geyser": 0.0, "slide": 0.0}
+	if mode == "swing":
+		want.swing = 1.0
+	elif mode == "zip":
+		want.zip = 1.0
+	elif geyser_on:
+		want.geyser = 1.0
+	elif on_floor:
+		if sliding:
+			want.slide = 1.0
+		else:
+			want.ground = 1.0
+	else:
+		want.air = 1.0
+	var total := 0.0
+	for k in w:
+		w[k] = _ease(w[k], want[k], 0.075, dt)
+		total += w[k]
+	for k in w:
+		w[k] /= total
+	run_w = _ease(run_w, smoothstep(0.4, 3.5, hspeed), 0.09, dt)
+	rise_w = _ease(rise_w, smoothstep(-4.0, 4.0, vel.y), 0.10, dt)
+	run_phase = fposmod(run_phase + TAU * dt / _run_period(hspeed) * (0.35 + 0.65 * smoothstep(0.0, 4.0, hspeed)), TAU)
+
+	# ---- blend
+	var p := _zero()
+	if w.ground > 0.001:
+		_add(p, _mix(_pose_idle(), _pose_run(hspeed), run_w), w.ground)
+	if w.air > 0.001:
+		_add(p, _mix(_pose_fall(), _pose_rise(), rise_w), w.air)
+	if w.swing > 0.001:
+		_add(p, _pose_swing(vel_s), w.swing)
+	if w.zip > 0.001:
+		_add(p, _pose_zip(), w.zip)
+	if w.geyser > 0.001:
+		_add(p, _pose_geyser(), w.geyser)
+	if w.slide > 0.001:
+		_add(p, _pose_slide(), w.slide)
+
+	# ---- landing: a soft dip, or a forward roll when coming in hard and fast
+	var ck := 120.0
+	crouch_v += (-crouch * ck - crouch_v * 2.0 * 0.75 * sqrt(ck)) * dt
+	crouch += crouch_v * dt
+	crouch = clampf(crouch, -0.42, 0.06)
+	p[RY] += crouch * (1.0 - p[LEGF])
+	p[SPITCH] += -crouch * 0.9
+	p[HPITCH] += crouch * 0.4
+	for s in 2:
+		p[SIDE + BLOCK * s + A_AB] += -crouch * 0.9
+		p[SIDE + BLOCK * s + A_SW] += -crouch * 0.8
+	var roll_pitch := 0.0
+	if roll_t < 1.0:
+		roll_t = minf(1.0, roll_t + dt / 0.52)
+		if not on_floor or mode != "":
+			roll_t = 1.0
+		var e := roll_t * roll_t * (3.0 - 2.0 * roll_t)
+		roll_pitch = TAU * e
+		p = _mix(p, _pose_tuck(), sin(PI * roll_t))
+
+	# ---- lean into acceleration (follow-through for the whole body)
+	var a_world := (vel - prev_vel) / dt
+	prev_vel = vel
+	var a_s := inv_b * Vector3(a_world.x, 0.0, a_world.z)
+	a_s = a_s.limit_length(40.0)
+	accel_s = accel_s.lerp(a_s, 1.0 - exp(-0.6931 * dt / 0.14))
+	var lean_k: float = w.ground * 1.0 + w.air * 0.6
+	p[RROLL] += clampf(-accel_s.x * 0.010, -0.28, 0.28) * lean_k
+	p[RPITCH] += clampf(accel_s.z * 0.007, -0.22, 0.22) * lean_k
+
+	# ---- head follows the camera a little
+	var aim_s := inv_b * aim
+	var look: float = (1.0 - w.zip) * (1.0 - sin(PI * roll_t))
+	p[HYAW] += clampf(atan2(aim_s.x, aim_s.z), -0.9, 0.9) * 0.55 * look * (1.0 if aim_s.z > -0.2 else 0.0)
+	p[HPITCH] += clampf(-asin(clampf(aim_s.y, -1.0, 1.0)), -0.6, 0.6) * 0.35 * look
+
+	# ---- body hangs from / streams toward the anchor: lagged like a pendulum
+	var to_anchor := target - (xf.origin + Vector3(0, 1.3, 0))
+	var want_up := Vector3.UP
+	var dir := Vector3.UP
+	if to_anchor.length() > 0.5:
+		dir = to_anchor.normalized()
+	if w.swing + w.zip > 0.001:
+		want_up = Vector3.UP.lerp(dir, w.swing * 0.72 + w.zip * 0.94).normalized()
+	var f := 2.1 if mode != "zip" else 3.2
+	var kk := pow(TAU * f, 2.0)
+	var cc := 2.0 * 0.6 * TAU * f
+	up_v += ((want_up - up_x) * kk - up_v * cc) * dt
+	up_x += up_v * dt
+	if up_x.length() < 0.2:
+		up_x = Vector3.UP
+	up_x = up_x.normalized()
+	var up_s := (inv_b * up_x).normalized()
+	var tilt := Basis.IDENTITY
+	if up_s.dot(Vector3.UP) < 0.99999:
+		tilt = Basis(_arc(Vector3.UP, up_s))
+
+	# geyser: two rising turns that ease out
+	var spin := 0.0
+	if geyser_t < 1.0:
+		var g := geyser_t / 1.0
+		spin = TAU * 2.0 * (1.0 - pow(1.0 - g, 2.2))
+	p[RYAW] += spin
+
+	# ---- casting arm reaches along the tendril
+	var want_aim := [0.0, 0.0]
+	if mode == "swing":
+		want_aim[cast_side] = 1.0
+	elif mode == "zip":
+		want_aim = [1.0, 1.0]
+	for s in 2:
+		aim_w[s] = _ease(aim_w[s], want_aim[s], 0.06, dt)
+	if mode != "":
+		aim_dir = aim_dir.lerp(dir, 1.0 - exp(-0.6931 * dt / 0.05)).normalized()
+	var aim_dir_s := (inv_b * aim_dir).normalized()
+
+	_pose_body(p, roll_pitch, tilt, aim_dir_s)
+	_cloth(dt, on_floor)
+	_write_bones()
+	prev_xf = xf
+	hand_world = xf * (G[b_hand[cast_side]] * Vector3(0, 0.085, 0))
+	have_hand = true
+
+
+static func _arc(a: Vector3, b: Vector3) -> Quaternion:
+	var d := a.dot(b)
+	if d > 0.999999:
+		return Quaternion.IDENTITY
+	if d < -0.99999:
+		var ax := a.cross(Vector3.RIGHT)
+		if ax.length() < 0.01:
+			ax = a.cross(Vector3.FORWARD)
+		return Quaternion(ax.normalized(), PI)
+	return Quaternion(a, b)
+
+
+func _fk(b: int, d: Basis) -> void:
+	var q := parent[b]
+	acc[b] = acc[q] * d
+	G[b] = Transform3D(acc[b] * rest[b].basis, G[q] * (rest_inv[q] * rest[b].origin))
+
+
+func _aim(b: int, base_acc: Basis, dir: Vector3, origin: Vector3, weight := 1.0) -> void:
+	var base := base_acc * rest[b].basis
+	var out := Basis(_arc(base.y.normalized(), dir)) * base
+	if weight < 0.999:
+		out = Basis(base.get_rotation_quaternion().slerp(out.get_rotation_quaternion(), weight))
+	G[b] = Transform3D(out, origin)
+	acc[b] = out * rest[b].basis.inverse()
+
+
+func _pose_body(p: PackedFloat32Array, roll_pitch: float, tilt := Basis.IDENTITY, aim_dir_s := Vector3.UP) -> void:
+	# root
+	var dr := tilt * Basis(Vector3.UP, p[RYAW]) * Basis(Vector3.RIGHT, p[RPITCH] + roll_pitch) * Basis(Vector3.BACK, p[RROLL])
+	acc[b_pelvis] = dr
+	G[b_pelvis] = Transform3D(dr * rest[b_pelvis].basis, rest[b_pelvis].origin + Vector3(p[RX], p[RY], p[RZ]))
+	_fk(b_torso, Basis(Vector3.UP, p[SYAW]) * Basis(Vector3.RIGHT, p[SPITCH]) * Basis(Vector3.BACK, p[SROLL]))
+	_fk(b_head, Basis(Vector3.UP, p[HYAW]) * Basis(Vector3.RIGHT, p[HPITCH]) * Basis(Vector3.BACK, p[HROLL]))
+
+	for s in 2:
+		var o := SIDE + BLOCK * s
+		var sg := 1.0 if s == 0 else -1.0
+		# arm
+		var d_ua := Basis(Vector3.BACK, sg * p[o + A_AB]) * Basis(Vector3.RIGHT, -p[o + A_SW]) * Basis(Vector3.UP, sg * p[o + A_TW])
+		_fk(b_ua[s], d_ua)
+		var aw: float = aim_w[s]
+		if aw > 0.002:
+			var base_acc: Basis = acc[b_torso]
+			var bq := (base_acc * rest[b_ua[s]].basis)
+			var want := Basis(_arc(bq.y.normalized(), aim_dir_s)) * bq
+			var cur := G[b_ua[s]].basis
+			var out := Basis(cur.get_rotation_quaternion().slerp(want.get_rotation_quaternion(), aw))
+			G[b_ua[s]].basis = out
+			acc[b_ua[s]] = out * rest[b_ua[s]].basis.inverse()
+		_fk(b_fa[s], Basis(Vector3.RIGHT, -p[o + ELB] * (1.0 - 0.85 * aw)))
+		_fk(b_hand[s], Basis(Vector3.RIGHT, -p[o + WR] * (1.0 - aw)))
+
+		# leg: two-bone IK to a foot target
+		var hip := G[b_pelvis] * (rest_inv[b_pelvis] * rest[b_thigh[s]].origin)
+		var ankle_rest := rest[b_foot[s]].origin + Vector3(sg * p[o + F_X], p[o + F_Y], p[o + F_Z])
+		var tg_ground := ankle_rest
+		var tg_air := G[b_pelvis] * (rest_inv[b_pelvis] * ankle_rest)
+		var follow := clampf(p[LEGF], 0.0, 1.0)
+		var tg := tg_ground.lerp(tg_air, follow)
+		var d := tg - hip
+		var maxd := (len_thigh + len_shin) * 0.995
+		var dist := clampf(d.length(), 0.28, maxd)
+		var n := d.normalized()
+		var hint := (acc[b_pelvis] * Vector3(sg * 0.12, 0.0, 1.0)).normalized()
+		var hp := hint - n * hint.dot(n)
+		if hp.length() < 0.01:
+			hp = Vector3.BACK
+		hp = hp.normalized()
+		var ca := clampf((len_thigh * len_thigh + dist * dist - len_shin * len_shin) / (2.0 * len_thigh * dist), -1.0, 1.0)
+		var sa := sqrt(1.0 - ca * ca)
+		var tdir := n * ca + hp * sa
+		var knee := hip + tdir * len_thigh
+		var ank := hip + n * dist
+		_aim(b_thigh[s], acc[b_pelvis], tdir, hip)
+		_aim(b_shin[s], acc[b_thigh[s]], (ank - knee).normalized(), knee)
+		var flat := Basis(Vector3.UP, p[RYAW] * 0.0) * Basis(Vector3.RIGHT, p[o + F_P])
+		var hang: Basis = acc[b_shin[s]] * Basis(Vector3.RIGHT, p[o + F_P] * 0.6)
+		var fa := Basis(flat.get_rotation_quaternion().slerp(hang.get_rotation_quaternion(), follow))
+		acc[b_foot[s]] = fa
+		G[b_foot[s]] = Transform3D(fa * rest[b_foot[s]].basis, ank)
+
+
+# ================================================================= cloth
+
+func _spheres() -> void:
+	# world-space collision balls, rebuilt from the posed body each frame
+	var lower := []
+	var core := []
+	var back := []
+	var upper := []
+	var pel := G[b_pelvis]
+	var tor := G[b_torso]
+	var c_pel := xf * (pel.origin + pel.basis.y * 0.0)
+	var c_chest := xf * (tor.origin + acc[b_torso] * Vector3(0, 0.24, 0))
+	var c_head := xf * (G[b_head].origin + acc[b_head] * Vector3(0, 0.13, 0))
+	lower.append([c_pel, 0.165])
+	for s in 2:
+		var hipw := xf * G[b_thigh[s]].origin
+		var kneew := xf * G[b_shin[s]].origin
+		var ankw := xf * G[b_foot[s]].origin
+		lower.append([hipw.lerp(kneew, 0.5), 0.105])
+		lower.append([kneew, 0.092])
+		lower.append([kneew.lerp(ankw, 0.5), 0.078])
+		lower.append([ankw, 0.07])
+	core.append([c_pel, 0.19])
+	core.append([c_chest, 0.19])
+	back.append([c_pel, 0.20])
+	back.append([xf * (pel.origin + acc[b_pelvis] * Vector3(0, -0.28, -0.03)), 0.215])
+	back.append([xf * (pel.origin + acc[b_pelvis] * Vector3(0, -0.56, -0.07)), 0.25])
+	back.append([c_chest, 0.19])
+	upper.append([c_head, 0.175])
+	upper.append([c_chest, 0.205])
+	upper.append([c_pel, 0.20])
+	col_sets = {"lower": lower, "core": core, "back": back, "upper": upper}
+
+
+func _cloth(dt: float, on_floor: bool) -> void:
+	if chains.is_empty():
+		return
+	var moved := xf.origin.distance_to(prev_xf.origin)
+	if not cloth_ready or moved > 4.0:
+		# first frame or a teleport: drop everything into its tailored shape
+		for ch in chains:
+			var a: Transform3D = xf * G[ch.anchor]
+			for j in ch.pos.size():
+				ch.pos[j] = a * ch.local[j]
+				ch.vel[j] = Vector3.ZERO
+		cloth_ready = true
+		_cloth_to_bones()
+		return
+	_spheres()
+	var steps := clampi(ceili(dt / 0.011), 1, 4)
+	var h := dt / steps
+	var floor_y := xf.origin.y + 0.025
+	var body_v := (xf.origin - prev_xf.origin) / dt
+	var bsp := body_v.length()
+	flutter = _ease(flutter, clampf(bsp / 9.0, 0.0, 1.3), 0.2, dt)
+	var side_w := Vector3.RIGHT
+	if bsp > 0.5:
+		side_w = body_v.cross(Vector3.UP)
+		side_w = side_w.normalized() if side_w.length() > 0.05 else Vector3.RIGHT
+	for st in steps:
+		var k := float(st + 1) / steps
+		var x := prev_xf.interpolate_with(xf, k)
+		for ch in chains:
+			var a: Transform3D = x * G[ch.anchor]
+			var kd: Dictionary = ch.k
+			var pos: PackedVector3Array = ch.pos
+			var vel: PackedVector3Array = ch.vel
+			var local: PackedVector3Array = ch.local
+			var lens: PackedFloat32Array = ch.len
+			var stiff: Array = kd.stiff
+			var cols: Array = col_sets[kd.col]
+			var grav: float = CLOTH_GRAVITY * kd.grav
+			var wind: float = kd.wind
+			var wmax: float = kd.wind_max
+			var damp: float = 1.0 - exp(-kd.damp * h)
+			var bend: float = 1.0 - exp(-kd.bend * h)
+			var flut: float = kd.flut * flutter
+			var cph: float = ch.phase
+			pos[0] = a * local[0]
+			for j in range(1, pos.size()):
+				var v := vel[j]
+				# moving through still air pushes the cloth back; capped so it never goes fully flat
+				var drag := (-v * wind).limit_length(wmax)
+				v += (Vector3(0, -grav, 0) + drag) * h
+				if flut > 0.01:
+					# a travelling ripple, so ribbons wave instead of trailing as rods
+					var wv := sin(t * 11.0 - j * 1.15 + cph)
+					v += (side_w * wv + Vector3.UP * (0.6 * cos(t * 8.0 - j * 0.9 + cph))) * (flut * 16.0 * h * float(j) / pos.size())
+				var q := pos[j] + v * h
+				# pull toward the tailored shape (strong near the body, loose at the tip)
+				var sk: float = stiff[mini(j - 1, stiff.size() - 1)]
+				q = q.lerp(a * local[j], 1.0 - exp(-sk * h))
+				if j >= 2 and bend > 0.0:
+					q = q.lerp(pos[j - 1] * 2.0 - pos[j - 2], bend * 0.5)
+				# length
+				var prevp := pos[j - 1]
+				var dv := q - prevp
+				var dl := dv.length()
+				if dl > 0.0001:
+					q = prevp + dv * (lens[j - 1] / dl)
+				# body
+				for c in cols:
+					var cp: Vector3 = c[0]
+					var cr: float = c[1] + 0.02
+					var off := q - cp
+					var ol := off.length_squared()
+					if ol < cr * cr and ol > 0.000001:
+						q = cp + off * (cr / sqrt(ol))
+				if on_floor and q.y < floor_y:
+					q.y = floor_y
+				v = (q - pos[j]) / h
+				v = v.lerp(body_v, damp)
+				vel[j] = v
+				pos[j] = q
+			ch.pos = pos
+			ch.vel = vel
+		# the coat stays one garment: neighbours keep their spacing
+		for l in skirt_links:
+			var ca: Dictionary = l[0]
+			var cb: Dictionary = l[1]
+			var lv: int = l[2]
+			var rl: float = l[3]
+			var pa: Vector3 = ca.pos[lv]
+			var pb: Vector3 = cb.pos[lv]
+			var d := pb - pa
+			var dl := d.length()
+			if dl < 0.0001:
+				continue
+			var tgt := clampf(dl, rl * 0.7, rl * 1.2)
+			if tgt != dl:
+				var corr := d * (0.5 * (dl - tgt) / dl)
+				ca.pos[lv] = pa + corr
+				cb.pos[lv] = pb - corr
+	_cloth_to_bones()
+
+
+func _cloth_to_bones() -> void:
+	var inv := xf.affine_inverse()
+	for ch in chains:
+		var bones: PackedInt32Array = ch.bones
+		var base_acc: Basis = acc[ch.anchor]
+		var pos: PackedVector3Array = ch.pos
+		var prev_dir := Vector3.ZERO
+		for j in bones.size():
+			var b := bones[j]
+			var p0 := inv * pos[j]
+			var p1 := inv * pos[j + 1]
+			var d := p1 - p0
+			if d.length() < 0.0001:
+				d = prev_dir if prev_dir != Vector3.ZERO else Vector3.DOWN
+			d = d.normalized()
+			prev_dir = d
+			var base := base_acc * rest[b].basis
+			var ob := Basis(_arc(base.y.normalized(), d)) * base
+			if ch.ribbon:
+				# ribbons roll along their length when they fly, so a face always shows
+				var tw: float = flutter * (0.55 * j + 0.5 * sin(t * 6.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
+				ob = Basis(d, tw) * ob
+			G[b] = Transform3D(ob, p0)
+
+
+func _write_bones() -> void:
+	for b in order:
+		if driven[b] == 0:
+			# end markers ride along with their parent
+			var q0 := parent[b]
+			if q0 >= 0:
+				G[b] = G[q0] * (rest_inv[q0] * rest[b])
+			continue
+		var q := parent[b]
+		var loc := G[b] if q < 0 else G[q].affine_inverse() * G[b]
+		skel.set_bone_pose_position(b, loc.origin)
+		skel.set_bone_pose_rotation(b, loc.basis.get_rotation_quaternion())
+
+
+## World position of the casting hand (the one reaching for the anchor).
+func hand_position() -> Vector3:
+	if not ready_ok or not have_hand:
+		return global_position + Vector3(0, 0.4, 0)
+	# follow this frame's interpolated body even if animate() has not run yet
+	return hand_world + (skel.get_global_transform_interpolated().origin - xf.origin)

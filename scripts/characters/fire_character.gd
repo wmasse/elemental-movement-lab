@@ -1,0 +1,552 @@
+extends Node3D
+## FIRE hero: Vesper Flint, "the Encore".
+## A fire-eater who headlined a travelling carnival until the finale burned the big top
+## down; every fight since has been the comeback show. Chest out, chin up, always playing
+## to the back row.
+##
+## The model (assets/characters/fire/fire.glb, built by tools/fire_character_build.py) is a
+## segmented figure: one rigid mesh per body part, origin at the joint. Everything here is
+## procedural: poses are tables of joint angles blended by state weights, with springs for
+## landing / recoil and pendulum chains for cape, coat tails, sash ends and the plume.
+##
+## Joint angles are Vector3(x, y, z) in DEGREES, applied as Rz * Rx * Ry:
+##   y  twist about the bone, then
+##   x  swing forward(+) / back(-) for limbs; lean back(+) / forward(-) for spine and head
+##   z  sideways: +z moves a hanging limb toward the character's right.
+
+const Style = preload("res://scripts/style/style.gd")
+const GLB := "res://assets/characters/fire/fire.glb"
+const LN2 := 0.69314718
+const FEET_Y := -0.9
+
+const JOINTS := {
+	"pel": "pelvis", "tor": "torso", "hd": "head",
+	"uaR": "upper_arm_R", "faR": "forearm_R", "haR": "hand_R",
+	"uaL": "upper_arm_L", "faL": "forearm_L", "haL": "hand_L",
+	"thR": "thigh_R", "shR": "shin_R", "ftR": "foot_R",
+	"thL": "thigh_L", "shL": "shin_L", "ftL": "foot_L",
+}
+const STATES := ["idle", "run", "air", "jet", "hover", "burn", "slide"]
+
+var player
+var rig: Node3D
+var joints := {}
+var weights := {}
+var t := 0.0
+var phase := 0.0
+var tilt := Quaternion.IDENTITY
+var roll := 0.0
+var turn_rate := 0.0
+var prev_heading := 0.0
+var land := 0.0
+var land_v := 0.0
+var recoil := 0.0
+var recoil_v := 0.0
+var recoil_dir := Vector3.FORWARD
+var prev_on_floor := true
+var prev_since := 99.0
+var prev_vel := Vector3.ZERO
+var accel_s := Vector3.ZERO
+var ground_fix := 0.0
+var ground_w := 1.0
+var chains: Array = []
+var plume: Array = []
+var flourish := 0.0
+var hover_hold := 0.0
+
+
+static func load_glb(path: String) -> Node3D:
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
+		return null
+	return doc.generate_scene(st)
+
+
+func setup(p) -> void:
+	player = p
+	for s in STATES:
+		weights[s] = 1.0 if s == "idle" else 0.0
+	rig = Node3D.new()
+	add_child(rig)
+	var scene := load_glb(GLB)
+	if scene == null:
+		push_warning("fire_character: could not load " + GLB)
+		return
+	rig.add_child(scene)
+	scene.position.y = FEET_Y
+	_restyle(scene)
+	for k in JOINTS:
+		joints[k] = scene.find_child(JOINTS[k], true, false)
+	# Stylised proportions: a slightly larger head and hands read better at camera distance.
+	if joints["hd"]:
+		joints["hd"].scale = Vector3.ONE * 1.1
+	for k in ["haR", "haL"]:
+		if joints[k]:
+			joints[k].scale = Vector3.ONE * 1.15
+	for n in ["cape_1", "cape_2", "cape_3", "cape_4", "tail_1", "tail_2", "tail_3", "tail_4", "sash_1", "sash_2"]:
+		var a: Node3D = scene.find_child(n + "a", true, false)
+		var b: Node3D = scene.find_child(n + "b", true, false)
+		if a == null or b == null:
+			continue
+		var o := Vector3(a.position.x, 0.0, a.position.z)
+		o = o.normalized() if o.length() > 0.01 else Vector3.BACK
+		chains.append({
+			"name": n, "a": a, "b": b, "out": o, "ax": o.cross(Vector3.UP).normalized(),
+			"ao": 0.0, "aov": 0.0, "as": 0.0, "asv": 0.0, "bo": 0.0, "bov": 0.0, "bs": 0.0, "bsv": 0.0,
+			"seed": chains.size() * 1.7,
+			"f": 2.6 if n.begins_with("cape") else (3.2 if n.begins_with("tail") else 3.8),
+		})
+	var pa: Node3D = scene.find_child("plume_a", true, false)
+	var pb: Node3D = scene.find_child("plume_b", true, false)
+	if pa and pb:
+		plume = [{"n": pa, "r": Vector3.ZERO, "v": Vector3.ZERO}, {"n": pb, "r": Vector3.ZERO, "v": Vector3.ZERO}]
+
+
+func _restyle(scene: Node) -> void:
+	for n in scene.find_children("*", "MeshInstance3D", true, false):
+		var m: MeshInstance3D = n
+		if m.mesh == null:
+			continue
+		for i in m.mesh.get_surface_count():
+			var src = m.get_active_material(i)
+			if src is BaseMaterial3D:
+				var c: Color = src.albedo_color
+				var opts := {"local": true, "variation": 0.6}
+				# The hot colours carry a little of their own light so the hero stays readable in shadow.
+				if c.r > 0.8 and c.g > 0.6 and c.b < 0.5:
+					opts["glow"] = 0.25
+				elif c.r > 0.75 and c.b > 0.4 and c.g < 0.3:
+					opts["glow"] = 0.3
+				m.set_surface_override_material(i, Style.wash_ex(c, opts))
+
+
+func hand_position() -> Vector3:
+	var h: Node3D = joints.get("haR")
+	if h == null:
+		return global_position + Vector3.UP * 0.4
+	return h.global_transform * Vector3(-0.03, -0.06, 0.0)
+
+
+## Palm nozzles, world space: [left, right]. Used by the fire effects.
+func hand_positions() -> Array:
+	var l: Node3D = joints.get("haL")
+	var r: Node3D = joints.get("haR")
+	if l == null or r == null:
+		return []
+	return [l.global_transform * Vector3(0.03, -0.06, 0.0), r.global_transform * Vector3(-0.03, -0.06, 0.0)]
+
+
+## Boot soles, world space: [left, right].
+func foot_positions() -> Array:
+	var l: Node3D = joints.get("ftL")
+	var r: Node3D = joints.get("ftR")
+	if l == null or r == null:
+		return []
+	return [l.global_transform * Vector3(0, -0.08, -0.06), r.global_transform * Vector3(0, -0.08, -0.06)]
+
+
+# ------------------------------------------------------------------ helpers
+
+static func _q(d: Vector3) -> Quaternion:
+	return Quaternion(Vector3.BACK, deg_to_rad(d.z)) * Quaternion(Vector3.RIGHT, deg_to_rad(d.x)) \
+			* Quaternion(Vector3.UP, deg_to_rad(d.y))
+
+
+static func _damp(dt: float, halflife: float) -> float:
+	return 1.0 - exp(-LN2 * dt / maxf(halflife, 0.0001))
+
+
+## Damped spring toward `goal` (f in Hz, z = damping ratio). Returns [x, v].
+static func _spring(x: float, v: float, goal: float, f: float, z: float, dt: float) -> Array:
+	var steps := int(ceil(dt / 0.008))
+	var h := dt / maxf(steps, 1)
+	var k := (TAU * f) * (TAU * f)
+	var d := 2.0 * z * TAU * f
+	for i in steps:
+		v += (-k * (x - goal) - d * v) * h
+		x += v * h
+	return [x, v]
+
+
+static func _add(into: Dictionary, pose: Dictionary, w: float) -> void:
+	if w <= 0.0005:
+		return
+	for k in pose:
+		into[k] = into.get(k, Vector3.ZERO) + pose[k] * w
+
+
+# ------------------------------------------------------------------ poses
+
+func _idle() -> Dictionary:
+	var b := sin(t * 1.7)
+	var slow := sin(t * 0.45)
+	var f := flourish
+	return {
+		"pel": Vector3(0, -6, 6),
+		"tor": Vector3(5 + b * 1.2, 12 + slow * 3.0, -9),
+		"hd": Vector3(7, -16 + slow * 14.0, 4),
+		# right fist planted on the hip, elbow wide
+		"uaR": Vector3(-14, 78, 44 + b * 1.5), "faR": Vector3(92, 0, 0), "haR": Vector3(0, 0, -25),
+		# left hand loose, now and then rolling a little flame-flick of the wrist
+		"uaL": Vector3(6 + f * 40.0, -20 * f, -14 - b - f * 30.0), "faL": Vector3(20 + f * 75.0, -60 * f, 0),
+		"haL": Vector3(0, 0, 12 - f * 50.0 * sin(t * 9.0)),
+		"thR": Vector3(-3, -4, -7), "shR": Vector3(-2, 0, 0), "ftR": Vector3(4, -10, 1),
+		"thL": Vector3(15, 24, -19), "shL": Vector3(-18, 0, 0), "ftL": Vector3(3, 6, 12),
+	}
+
+
+func _run(k: float) -> Dictionary:
+	var s := sin(phase)
+	var c := cos(phase)
+	var amp := lerpf(24.0, 46.0, k)
+	var arm := lerpf(24.0, 44.0, k)
+	var flexR := maxf(0.0, cos(phase - 0.45))
+	var flexL := maxf(0.0, -cos(phase - 0.45))
+	return {
+		"pel": Vector3(0, 8 * s, -4 * s),
+		"tor": Vector3(6, -15 * s, 5 * s),
+		"hd": Vector3(6, 7 * s, -2 * s),
+		"uaR": Vector3(-arm * s - 8, 18, 26), "faR": Vector3(72 - 18 * s, 0, 0), "haR": Vector3(0, 0, -10),
+		"uaL": Vector3(arm * s - 8, -18, -26), "faL": Vector3(72 + 18 * s, 0, 0), "haL": Vector3(0, 0, 10),
+		"thR": Vector3(amp * s + 10, 0, -3), "shR": Vector3(-(14 + (58 + 30 * k) * flexR), 0, 0),
+		"ftR": Vector3(-28 * maxf(0.0, -s) + 12 * maxf(0.0, s), 0, 0),
+		"thL": Vector3(-amp * s + 10, 0, 3), "shL": Vector3(-(14 + (58 + 30 * k) * flexL), 0, 0),
+		"ftL": Vector3(-28 * maxf(0.0, s) + 12 * maxf(0.0, -s), 0, 0),
+		"_c": Vector3(0, absf(c), 0),
+	}
+
+
+func _air(vy: float) -> Dictionary:
+	var r := clampf(vy / 5.0, -1.0, 1.0)
+	var up := maxf(r, 0.0)
+	var dn := maxf(-r, 0.0)
+	var mid := 1.0 - up - dn
+	var out := {}
+	# rising: one knee driven up, the other leg long, one arm thrown to the gallery
+	_add(out, {
+		"tor": Vector3(8, -8, 0), "hd": Vector3(12, 0, 0),
+		"uaL": Vector3(160, 0, -18), "faL": Vector3(12, 0, 0), "haL": Vector3(0, 0, -20),
+		"uaR": Vector3(-38, 0, 32), "faR": Vector3(30, 0, 0), "haR": Vector3(0, 0, 40),
+		"thR": Vector3(62, 0, 0), "shR": Vector3(-95, 0, 0), "ftR": Vector3(-35, 0, 0),
+		"thL": Vector3(-20, 0, 0), "shL": Vector3(-8, 0, 0), "ftL": Vector3(-45, 0, 0),
+	}, up)
+	# apex: tucked, still holding the flourish
+	_add(out, {
+		"tor": Vector3(6, -6, 0), "hd": Vector3(2, 0, 0),
+		"uaL": Vector3(25, 0, -140), "faL": Vector3(35, 0, 0), "haL": Vector3(0, 0, -20),
+		"uaR": Vector3(-30, 0, 48), "faR": Vector3(45, 0, 0), "haR": Vector3(0, 0, 30),
+		"thR": Vector3(52, 0, 6), "shR": Vector3(-88, 0, 0), "ftR": Vector3(-25, 0, 0),
+		"thL": Vector3(14, 0, -8), "shL": Vector3(-55, 0, 0), "ftL": Vector3(-30, 0, 0),
+	}, mid)
+	# falling: arms thrown up in a V like a curtain call, legs reaching for the floor
+	_add(out, {
+		"tor": Vector3(-6, 0, 0), "hd": Vector3(-12, 0, 0),
+		"uaL": Vector3(10, 0, -132), "faL": Vector3(38, 0, 0), "haL": Vector3(0, 0, 25),
+		"uaR": Vector3(10, 0, 132), "faR": Vector3(38, 0, 0), "haR": Vector3(0, 0, -25),
+		"thR": Vector3(34, 0, 12), "shR": Vector3(-52, 0, 0), "ftR": Vector3(-20, 0, 0),
+		"thL": Vector3(6, 0, -14), "shL": Vector3(-20, 0, 0), "ftL": Vector3(-28, 0, 0),
+	}, dn)
+	return out
+
+
+func _jet() -> Dictionary:
+	var fl := sin(t * 11.0)
+	var f2 := sin(t * 7.3 + 1.0)
+	return {
+		"pel": Vector3(0, 0, 0),
+		"tor": Vector3(10, 0, f2 * 1.5), "hd": Vector3(42, 0, 0),
+		# both palms thrust back and down like rocket nozzles
+		"uaR": Vector3(-34 + fl * 1.5, 0, 30 + f2 * 2.0), "faR": Vector3(8, 0, 0), "haR": Vector3(0, 0, 68),
+		"uaL": Vector3(-34 - fl * 1.5, 0, -30 - f2 * 2.0), "faL": Vector3(8, 0, 0), "haL": Vector3(0, 0, -68),
+		"thR": Vector3(-10 + fl * 2.0, 0, 5), "shR": Vector3(-14 - fl * 3.0, 0, 0), "ftR": Vector3(-58, 0, 0),
+		"thL": Vector3(-4 - fl * 2.0, 0, -5), "shL": Vector3(-26 + fl * 3.0, 0, 0), "ftL": Vector3(-58, 0, 0),
+	}
+
+
+func _hover() -> Dictionary:
+	var a := sin(t * 2.3)
+	var b := sin(t * 3.1 + 0.7)
+	return {
+		"pel": Vector3(0, 0, b * 2.0),
+		"tor": Vector3(6 + a * 2.0, 0, -b * 3.0), "hd": Vector3(4, b * 5.0, 0),
+		# palms and soles down, arms out for balance, correcting against the wobble
+		"uaR": Vector3(-6 + a * 5.0, 0, 44 + b * 9.0), "faR": Vector3(22, 0, 0), "haR": Vector3(0, 0, 46 - b * 8.0),
+		"uaL": Vector3(-6 - a * 5.0, 0, -44 + b * 9.0), "faL": Vector3(22, 0, 0), "haL": Vector3(0, 0, -46 - b * 8.0),
+		"thR": Vector3(16 + a * 3.0, 0, 10), "shR": Vector3(-30, 0, 0), "ftR": Vector3(-12 + b * 6.0, 0, 0),
+		"thL": Vector3(8 - a * 3.0, 0, -10), "shL": Vector3(-20, 0, 0), "ftL": Vector3(-12 - b * 6.0, 0, 0),
+	}
+
+
+func _burn() -> Dictionary:
+	return {
+		"tor": Vector3(4, 0, 0), "hd": Vector3(55, 0, 0),
+		"uaR": Vector3(-16, 0, 9), "faR": Vector3(2, 0, 0), "haR": Vector3(0, 0, 25),
+		"uaL": Vector3(-16, 0, -9), "faL": Vector3(2, 0, 0), "haL": Vector3(0, 0, -25),
+		"thR": Vector3(-4, 0, 1), "shR": Vector3(-3, 0, 0), "ftR": Vector3(-68, 0, 0),
+		"thL": Vector3(-4, 0, -1), "shL": Vector3(-3, 0, 0), "ftL": Vector3(-68, 0, 0),
+	}
+
+
+func _slide() -> Dictionary:
+	# a low showman's slide: lead leg long, trailing leg folded, one hand skimming the floor
+	return {
+		"tor": Vector3(-22, 16, 0), "hd": Vector3(-14, -12, 0),
+		"uaR": Vector3(-55, 0, 28), "faR": Vector3(20, 0, 0), "haR": Vector3(0, 0, 40),
+		"uaL": Vector3(35, 0, -75), "faL": Vector3(35, 0, 0),
+		"thR": Vector3(78, 0, 6), "shR": Vector3(-6, 0, 0), "ftR": Vector3(-10, 0, 0),
+		"thL": Vector3(28, 0, -14), "shL": Vector3(-118, 0, 0), "ftL": Vector3(-30, 0, 0),
+	}
+
+
+# ------------------------------------------------------------------ per-frame
+
+func animate(delta: float, state: Dictionary) -> void:
+	if rig == null or joints.is_empty() or joints.get("pel") == null:
+		return
+	var dt := clampf(delta, 0.0001, 0.05)
+	t += dt
+	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
+	var on_floor: bool = state.get("on_floor", true)
+	var mode: String = state.get("mode", "")
+	var since: float = state.get("since_cast", 99.0)
+	var inv := global_basis.orthonormalized().inverse()
+	var lv: Vector3 = inv * vel
+	var hspeed := Vector2(vel.x, vel.z).length()
+
+	# ---- which state are we in
+	hover_hold = 0.45 if mode == "hover" else hover_hold - dt
+	var cur := "idle"
+	if mode == "burn":
+		cur = "burn"
+	elif mode == "jet":
+		cur = "jet"
+	elif mode == "hover" or (hover_hold > 0.0 and not on_floor):
+		cur = "hover"
+	elif not on_floor and float(state.get("air_time", 0.0)) > 0.06:
+		cur = "air"
+	elif state.get("sliding", false):
+		cur = "slide"
+	elif hspeed > 0.8:
+		cur = "run"
+	var blend := 0.07 if cur in ["jet", "burn", "air"] else 0.1
+	var total := 0.0
+	for s in STATES:
+		weights[s] = lerpf(weights[s], 1.0 if s == cur else 0.0, _damp(dt, blend))
+		total += weights[s]
+	for s in STATES:
+		weights[s] /= total
+
+	# ---- run phase from distance travelled, so feet do not skate
+	var k := clampf(hspeed / 11.0, 0.0, 1.0)
+	var stride := lerpf(1.5, 4.2, k)
+	if on_floor:
+		phase = fmod(phase + hspeed * dt / stride * TAU, TAU)
+
+	# ---- events: landing and blast
+	if on_floor and not prev_on_floor:
+		land_v += clampf(-prev_vel.y / 9.0, 0.6, 1.7) * 21.0
+	if since < prev_since - 0.05 and since < 0.3:
+		recoil_v += 34.0
+		var tgt: Vector3 = state.get("target", Vector3.ZERO)
+		var dirw: Vector3 = state.get("aim", Vector3.FORWARD)
+		if tgt != Vector3.ZERO and tgt.distance_to(global_position) < 30.0:
+			dirw = (tgt - global_position).normalized()
+		recoil_dir = inv * dirw
+	prev_on_floor = on_floor
+	prev_since = since
+	var sp := _spring(land, land_v, 0.0, 1.7, 0.55, dt)
+	land = sp[0]
+	land_v = sp[1]
+	sp = _spring(recoil, recoil_v, 0.0, 2.6, 0.62, dt)
+	recoil = sp[0]
+	recoil_v = sp[1]
+
+	# idle flourish: every so often the left hand rolls a showy little flick
+	var fl_goal := 1.0 if (fmod(t, 6.5) > 5.2 and cur == "idle") else 0.0
+	flourish = lerpf(flourish, fl_goal, _damp(dt, 0.14))
+
+	# ---- blend the pose tables
+	var pose := {}
+	_add(pose, _idle(), weights["idle"])
+	_add(pose, _run(k), weights["run"])
+	_add(pose, _air(vel.y), weights["air"])
+	_add(pose, _jet(), weights["jet"])
+	_add(pose, _hover(), weights["hover"])
+	_add(pose, _burn(), weights["burn"])
+	_add(pose, _slide(), weights["slide"])
+
+	# landing: deep showman's crouch with the arms flared, then a rebound up onto the toes
+	var cr := clampf(land, -0.35, 1.15)
+	if absf(cr) > 0.001:
+		_add(pose, {
+			"tor": Vector3(-24, 0, 0), "hd": Vector3(20, 0, 0),
+			"thR": Vector3(62, 0, 10), "shR": Vector3(-108, 0, 0), "ftR": Vector3(44, 0, 0),
+			"thL": Vector3(50, 0, -12), "shL": Vector3(-96, 0, 0), "ftL": Vector3(44, 0, 0),
+			"uaR": Vector3(-25, 0, 58), "faR": Vector3(-20, 0, 0), "haR": Vector3(0, 0, 30),
+			"uaL": Vector3(-25, 0, -58), "faL": Vector3(-20, 0, 0), "haL": Vector3(0, 0, -30),
+		}, cr)
+
+	# blast: the right arm is flung at the target and the body is thrown the other way
+	var rc := clampf(recoil, -0.3, 1.2)
+	if absf(rc) > 0.001:
+		var pitch := rad_to_deg(asin(clampf(recoil_dir.y, -1.0, 1.0)))
+		var cur_ua: Vector3 = pose.get("uaR", Vector3.ZERO)
+		var cur_fa: Vector3 = pose.get("faR", Vector3.ZERO)
+		var cur_ha: Vector3 = pose.get("haR", Vector3.ZERO)
+		var w := clampf(rc, 0.0, 1.0)
+		pose["uaR"] = cur_ua.lerp(Vector3(90.0 + pitch, 0, 8), w)
+		pose["faR"] = cur_fa.lerp(Vector3(6, 0, 0), w)
+		pose["haR"] = cur_ha.lerp(Vector3(-70, 0, 0), w)
+		_add(pose, {"tor": Vector3(14, -22, 0), "hd": Vector3(-8, 14, 0), "uaL": Vector3(-30, 0, -40)}, rc)
+
+	for key in JOINTS:
+		var n: Node3D = joints[key]
+		if n:
+			n.quaternion = _q(pose.get(key, Vector3.ZERO))
+
+	# ---- whole-body line: which way is "up" for the body
+	var acc := (vel - prev_vel) / dt
+	prev_vel = vel
+	accel_s = accel_s.lerp(inv * acc, _damp(dt, 0.12))
+	var aimw: Vector3 = state.get("aim", Vector3.FORWARD)
+	var fly: Vector3 = vel + aimw * 9.0
+	fly = (inv * fly).normalized() if fly.length() > 0.01 else Vector3.UP
+	var ah := Vector3(accel_s.x, 0.0, accel_s.z)
+	var lean := ah * 0.007
+	if lean.length() > 0.28:
+		lean = lean.normalized() * 0.28
+	var up := Vector3.ZERO
+	up += (Vector3.UP + lean * 0.6) * weights["idle"]
+	up += (Vector3(0, 1, 0) + Vector3(lv.x, 0, lv.z) * 0.022 + lean) * weights["run"]
+	up += (Vector3.UP + Vector3(lv.x, 0, lv.z) * 0.012) * weights["air"]
+	up += fly.lerp(Vector3.UP, 0.12) * weights["jet"]
+	up += (Vector3.UP + Vector3(lv.x, 0, lv.z) * 0.03 + lean * 0.8
+			+ Vector3(sin(t * 1.9) * 0.05, 0, sin(t * 2.7 + 1.0) * 0.05)) * weights["hover"]
+	up += fly * weights["burn"]
+	up += Vector3(0, 0.84, 0.54) * weights["slide"]
+	up -= Vector3(recoil_dir.x, recoil_dir.y * 0.3, recoil_dir.z) * rc * 0.45
+	if up.length() < 0.05:
+		up = Vector3.UP
+	up = up.normalized()
+	var goal: Quaternion
+	if up.dot(Vector3.UP) < -0.985:
+		goal = Quaternion(Vector3.RIGHT, -PI * 0.97)
+	else:
+		goal = Quaternion(Vector3.UP, up)
+	tilt = tilt.slerp(goal, _damp(dt, 0.085)).normalized()
+
+	# bank into turns (roll about the body's long axis when flying, lean when upright)
+	var heading := atan2(-vel.x, -vel.z)
+	var rate := 0.0
+	if hspeed > 2.0:
+		rate = clampf(angle_difference(prev_heading, heading) / dt, -4.0, 4.0)
+	prev_heading = heading
+	turn_rate = lerpf(turn_rate, rate, _damp(dt, 0.15))
+	var prone: float = weights["jet"] + weights["burn"]
+	roll = -turn_rate * 0.22 * prone
+	var side_lean := Quaternion(Vector3.BACK, turn_rate * 0.07 * (1.0 - prone) * clampf(hspeed / 10.0, 0.0, 1.0))
+	rig.quaternion = side_lean * tilt * Quaternion(Vector3.UP, roll)
+
+	# ---- keep the lower foot on the floor (hip-shot idle, crouches, leaning runs)
+	rig.position = Vector3.ZERO
+	var low := 1e9
+	for key in ["ftR", "ftL"]:
+		var f: Node3D = joints[key]
+		if f == null:
+			continue
+		var rel: Transform3D = global_transform.affine_inverse() * f.global_transform
+		for pt in [Vector3(0, -0.09, -0.21), Vector3(0, -0.09, 0.07), Vector3(0, -0.09, -0.05)]:
+			low = minf(low, (rel * pt).y)
+	var grounded := on_floor
+	ground_w = lerpf(ground_w, 1.0 if grounded else 0.0, _damp(dt, 0.06))
+	if low < 1e8:
+		var want := FEET_Y - low
+		ground_fix = lerpf(ground_fix, want, _damp(dt, 0.025))
+	var hop: float = pose.get("_c", Vector3.ZERO).y * 0.05 * k
+	rig.position.y = ground_fix * ground_w + hop * ground_w
+
+	_cloth(dt, vel, pose)
+
+
+func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
+	var wind := -vel * 0.085
+	var wl := wind.length()
+	if wl > 5.0:
+		wind *= 5.0 / wl
+		wl = 5.0
+	var th_back := maxf(0.0, maxf(-(pose.get("thR", Vector3.ZERO) as Vector3).x, -(pose.get("thL", Vector3.ZERO) as Vector3).x))
+	var arm_out := maxf(0.0, -(pose.get("uaL", Vector3.ZERO) as Vector3).z)
+	for c in chains:
+		var a: Node3D = c["a"]
+		var b: Node3D = c["b"]
+		var par: Node3D = a.get_parent()
+		var pb := par.global_basis.orthonormalized()
+		var sd: float = c["seed"]
+		var flut := Vector3(sin(t * 6.1 + sd), sin(t * 4.3 + sd * 2.0) * 0.5, cos(t * 5.2 + sd * 1.3)) * (0.05 + 0.16 * wl)
+		var d: Vector3 = pb.inverse() * (Vector3.DOWN + wind + flut)
+		d = d.normalized()
+		var o: Vector3 = c["out"]
+		var ax: Vector3 = c["ax"]
+		var tan := -ax
+		var go := atan2(d.dot(o), -d.y)
+		var gs := clampf(atan2(d.dot(tan), -d.y), -1.0, 1.0)
+		var nm: String = c["name"]
+		var mn := 0.0
+		if nm == "tail_2" or nm == "tail_3":
+			mn = deg_to_rad(th_back) * 0.85
+		elif nm == "cape_1" or nm == "cape_2":
+			mn = deg_to_rad(maxf(0.0, arm_out - 14.0)) * 0.9
+		var free := go
+		# wind from in front wraps cloth on the far side against the body: let it stream instead
+		if go < mn:
+			gs = clampf(gs * 1.2, -1.0, 1.0)
+			go = mn + minf(wl * 0.12, 0.5)
+		go = clampf(go, mn, 2.7)
+		free = clampf(free, -0.35, 2.7)
+		var f: float = c["f"]
+		var sp := _spring(c["ao"], c["aov"], go, f, 0.45, dt)
+		c["ao"] = maxf(sp[0], mn - 0.05)
+		c["aov"] = sp[1]
+		sp = _spring(c["as"], c["asv"], gs, f, 0.45, dt)
+		c["as"] = sp[0]
+		c["asv"] = sp[1]
+		a.quaternion = Quaternion(ax, c["ao"]) * Quaternion(o, c["as"])
+		# second link trails the first and curls further
+		var gbo: float = (free - c["ao"]) * 1.0 + maxf(free, 0.0) * 0.25 + sin(t * 7.0 + sd) * 0.05 * (1.0 + wl)
+		var gbs: float = (gs - c["as"]) * 1.1 + cos(t * 6.0 + sd) * 0.05 * (1.0 + wl)
+		sp = _spring(c["bo"], c["bov"], gbo, f * 0.8, 0.38, dt)
+		c["bo"] = clampf(sp[0], -1.2, 1.6)
+		c["bov"] = sp[1]
+		sp = _spring(c["bs"], c["bsv"], gbs, f * 0.8, 0.38, dt)
+		c["bs"] = clampf(sp[0], -1.0, 1.0)
+		c["bsv"] = sp[1]
+		b.quaternion = Quaternion(ax, c["bo"]) * Quaternion(o, c["bs"])
+
+	# plume: rests streaming back off the crown; wind and gravity bend it
+	if plume.size() == 2:
+		var rest := Vector3(0, -0.2, 1).normalized()
+		var hb: Basis = (plume[0]["n"] as Node3D).get_parent().global_basis.orthonormalized()
+		var pull: Vector3 = hb.inverse() * (wind * 0.9 + Vector3.DOWN * 0.3
+				+ Vector3(sin(t * 5.0), cos(t * 6.3), 0) * (0.06 + 0.12 * wl))
+		var d2 := (rest + pull * 0.6).normalized()
+		var arc := Quaternion(rest, d2) if rest.dot(d2) > -0.99 else Quaternion(Vector3.RIGHT, PI * 0.95)
+		var rv := Vector3.ZERO
+		if arc.get_angle() > 0.0001:
+			rv = arc.get_axis() * arc.get_angle()
+		for i in 2:
+			var e: Dictionary = plume[i]
+			var goal: Vector3 = rv * (0.6 if i == 0 else 0.55)
+			if i == 1:
+				goal += (rv * 0.6 - plume[0]["r"]) * 1.0
+			var r: Vector3 = e["r"]
+			var v: Vector3 = e["v"]
+			for ax_i in 3:
+				var s2 := _spring(r[ax_i], v[ax_i], goal[ax_i], 3.0 - i * 0.6, 0.4, dt)
+				r[ax_i] = s2[0]
+				v[ax_i] = s2[1]
+			if r.length() > 2.2:
+				r = r.normalized() * 2.2
+			e["r"] = r
+			e["v"] = v
+			(e["n"] as Node3D).quaternion = Quaternion(r.normalized(), r.length()) if r.length() > 0.0001 else Quaternion.IDENTITY

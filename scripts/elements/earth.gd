@@ -1,0 +1,166 @@
+extends "res://scripts/elements/base.gd"
+## EARTH: build solid terrain and use it to throw yourself around.
+
+const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
+
+var pillar_height := 6.0
+var pillar_width := 3.2
+var pillar_lift := 19.5    # just enough to ride the pillar up and land on top
+var pillar_launch := 26.0  # hold Space while it erupts to get thrown instead
+var ramp_length := 10.0
+var ramp_width := 4.5
+var ramp_angle := 24.0
+var slam_speed := 48.0
+var slam_dash := 27.0
+var slam_bounce := 22.0
+var run_bonus := 1.5  # earth is the grounded element, so it runs a little faster
+
+var slamming := false
+
+var _dive_fx: MeshInstance3D   # slam dive shell (visual only)
+var _dive_amount := 0.0
+
+
+func title() -> String:
+	return "EARTH"
+
+
+func help() -> Array:
+	return [
+		"LMB        Pillar: bursts out of any surface you aim at. Stand on the spot to ride it up, hold Space to get launched",
+		"RMB        Ramp: raises a launch ramp where you aim",
+		"Q / Shift  Slam: dive from the air. Lands as a speed burst, or hold Space to bounce",
+	]
+
+
+func enter() -> void:
+	p.run_speed += run_bonus
+
+
+func exit() -> void:
+	slamming = false
+	if is_instance_valid(_dive_fx):
+		_dive_fx.queue_free()
+	_dive_fx = null
+	p.run_speed -= run_bonus
+
+
+func physics(_delta: float) -> void:
+	if Input.is_action_just_pressed("ability_1"):
+		_pillar()
+	if Input.is_action_just_pressed("ability_2"):
+		_ramp()
+	if Input.is_action_just_pressed("ability_3") and not p.is_on_floor() and not slamming:
+		if p.spend(25.0):
+			slamming = true
+			p.velocity.x *= 0.3
+			p.velocity.z *= 0.3
+	if slamming:
+		p.velocity.y = minf(p.velocity.y, -slam_speed)
+	vis_mode = "slam" if slamming else ""
+
+
+func frame(delta: float) -> void:
+	if slamming and not is_instance_valid(_dive_fx):
+		_dive_fx = EarthFx.dive_attach(p)
+	if is_instance_valid(_dive_fx):
+		_dive_amount = EarthFx.dive_update(_dive_fx, slamming, _dive_amount, delta)
+
+
+func on_land(_vel: Vector3) -> void:
+	if not slamming:
+		return
+	slamming = false
+	Fx.damage_radius(p.get_tree(), p.feet(), 7.0, 80.0, "slam")
+	var floor_n: Vector3 = p.get_floor_normal() if p.is_on_floor() else Vector3.UP
+	EarthFx.slam_land(p.get_parent(), p.feet(), floor_n, 7.0)
+	var dir = p.wish_dir
+	if dir == Vector3.ZERO:
+		dir = p.flat_forward()
+	if Input.is_action_pressed("jump"):
+		p.set_hv(dir * 12.0)
+		p.velocity.y = slam_bounce
+	else:
+		p.set_hv(dir * slam_dash)
+		p.no_friction = 0.6
+
+
+func _pillar() -> void:
+	var res = p.aim_ray(35.0)
+	if res.is_empty():
+		res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 5.0)
+		if res.is_empty():
+			return
+	if not p.spend(30.0):
+		return
+	var pos: Vector3 = res.position
+	var n: Vector3 = res.normal
+	since_cast = 0.0
+	vis_target = pos
+	# Aiming near your own feet puts the pillar exactly under you, so riding it up is easy.
+	var under := false
+	if n.y > 0.7:
+		var off = p.feet() - pos
+		off.y = 0.0
+		if off.length() < 3.5 and absf(p.feet().y - pos.y) < 2.5:
+			pos.x = p.feet().x
+			pos.z = p.feet().z
+			under = true
+	# Rising rock shatters any ice in the way.
+	Fx.damage_radius(p.get_tree(), pos, 2.5, 999.0, "earth")
+	var bs = Fx.basis_from_up(n)
+	var size := Vector3(pillar_width, pillar_height, pillar_width)
+	var s = Fx.box_structure(p.structures_root, Transform3D(bs, pos - n * pillar_height * 0.5),
+		size, "earth", 150.0, -1.0, "pillar")
+	s.create_tween().tween_property(s, "global_position", pos + n * pillar_height * 0.5, 0.22)
+	EarthFx.cast(p.get_parent(), p.hand_position(), pos)
+	EarthFx.build_burst(p.get_parent(), pos, n, pillar_width * 0.6)
+
+	# Standing on the spot it erupts from: get thrown along the surface normal.
+	var rel = p.feet() - pos
+	var along = rel.dot(n)
+	var lateral = (rel - n * along).length()
+	if lateral < pillar_width * 0.5 + 0.6 and along > -0.6 and along < 2.2:
+		var big := Input.is_action_pressed("jump")
+		var power := pillar_launch if big else pillar_lift
+		if n.y > 0.7:
+			# Straight lift: set, do not add, so it never stacks with a jump.
+			p.velocity.y = power
+			if not big and under:
+				p.set_hv(p.hv() * 0.15)
+		else:
+			# Out of a wall: shove sideways with a little lift, and let the speed carry.
+			p.launch(n * power)
+			p.velocity.y += 6.0
+			p.no_friction = 0.6
+		p.add_collision_exception_with(s)
+		var body_id: int = p.get_instance_id()
+		var s_id: int = s.get_instance_id()
+		p.get_tree().create_timer(0.5).timeout.connect(func():
+			var b = instance_from_id(body_id)
+			var st = instance_from_id(s_id)
+			if b != null and st != null:
+				b.remove_collision_exception_with(st))
+
+
+func _ramp() -> void:
+	var fwd = p.flat_forward()
+	var res = p.aim_ray(30.0)
+	if res.is_empty() or res.normal.y < 0.5:
+		var top = p.global_position + fwd * 5.0 + Vector3.UP * 2.0
+		res = p.ray(top, top + Vector3.DOWN * 10.0)
+		if res.is_empty():
+			return
+	if not p.spend(30.0):
+		return
+	since_cast = 0.0
+	vis_target = res.position
+	var bs = Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.RIGHT, deg_to_rad(ramp_angle))
+	var slope_dir = bs * Vector3.FORWARD
+	var thick := 0.6
+	var center = res.position + slope_dir * (ramp_length * 0.5) - bs.y * (thick * 0.5) - Vector3.UP * 0.15
+	var s = Fx.box_structure(p.structures_root, Transform3D(bs, center - Vector3.UP * 3.0),
+		Vector3(ramp_width, thick, ramp_length), "earth", 150.0, -1.0, "ramp")
+	s.create_tween().tween_property(s, "global_position", center, 0.18)
+	EarthFx.cast(p.get_parent(), p.hand_position(), res.position)
+	EarthFx.build_burst(p.get_parent(), res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5)

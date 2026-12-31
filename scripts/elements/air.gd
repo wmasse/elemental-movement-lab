@@ -1,0 +1,157 @@
+extends "res://scripts/elements/base.gd"
+## AIR: stay off the ground. Extra jumps, a dash, a glide, and updrafts.
+
+var extra_jumps := 2
+var air_jump_speed := 16.5   # each air jump is much bigger than a ground jump (about 5 m)
+var air_jump_push := 4.0     # forward speed each air jump adds
+var dash_speed := 24.0
+var glide_gravity := 0.12
+var glide_fall := 2.5
+var glide_speed := 16.0
+
+var jumps_left := 2
+var air_dashes := 2      # dashes allowed before touching the ground again
+var dashes_left := 2
+var dash_cd := 0.0
+var gliding := false
+
+# ---- visuals only (see scripts/looks/air/) ----
+const AirFx = preload("res://scripts/looks/air/air_fx.gd")
+const AirTrail = preload("res://scripts/looks/air/trail.gd")
+var _trails: Array = []       # [left hand, right hand, body]
+var _wisp_t := 0.0
+var _wisp_side := 1.0
+
+
+func title() -> String:
+	return "AIR"
+
+
+func help() -> Array:
+	return [
+		"Space      Double and triple jump in mid-air",
+		"LMB        Gust dash: fling yourself exactly where you look",
+		"RMB (hold) Glide: float forward and fall slowly",
+		"Q / Shift  Updraft: a column of rising air where you aim. Lasts 8 seconds",
+	]
+
+
+func enter() -> void:
+	jumps_left = extra_jumps
+	for i in 3:
+		var t = AirTrail.new()
+		p.add_child(t)
+		_trails.append(t)
+	for i in 2:
+		_trails[i].life = 0.9
+		_trails[i].width = 0.15
+		_trails[i].strength = 0.85
+		_trails[i].swirl_radius = 0.3
+		_trails[i].swirl_speed = -15.0 if i == 0 else 15.0
+		_trails[i].swirl_phase = i * 2.0
+	_trails[2].life = 0.22
+	_trails[2].width = 0.1
+	_trails[2].swirl_radius = 0.45
+	_trails[2].swirl_speed = 24.0
+
+
+func exit() -> void:
+	for t in _trails:
+		if is_instance_valid(t):
+			t.queue_free()
+	_trails.clear()
+
+
+## Visuals: glide ribbons off the hands, curled wisps, and a faint wind trail at speed.
+func frame(delta: float) -> void:
+	if _trails.size() < 3:
+		return
+	var pos: Vector3 = p.visual_position()
+	var vel: Vector3 = p.velocity
+	var speed := vel.length()
+	var mb: Basis = p.model.global_transform.basis
+	var right := mb.x.normalized()
+	# Ribbons corkscrew around the direction of travel (see trail.gd).
+	var fwd := vel / speed if speed > 1.0 else -mb.z.normalized()
+	var ax := fwd.cross(Vector3.UP)
+	ax = ax.normalized() if ax.length() > 0.05 else right
+	var ay := ax.cross(fwd).normalized()
+	for i in 2:
+		var sgn := -1.0 if i == 0 else 1.0
+		_trails[i].on = gliding and speed > 3.0
+		_trails[i].push(pos + right * sgn * 0.85 + Vector3(0, 0.35, 0), delta, ax, ay)
+	var fast: bool = speed > 13.0 and not gliding
+	_trails[2].on = fast
+	_trails[2].strength = clampf((speed - 13.0) / 10.0, 0.35, 0.75)
+	_trails[2].push(pos + Vector3(0, 0.1, 0), delta, ax, ay)
+
+	_wisp_t -= delta
+	if _wisp_t <= 0.0 and speed > 3.0:
+		var back := -vel / speed
+		if gliding:
+			_wisp_t = 0.3
+			_wisp_side = -_wisp_side
+			var at: Vector3 = pos + right * _wisp_side * randf_range(0.9, 1.5) + Vector3(0, randf_range(0.0, 0.7), 0)
+			AirFx.wisp(p.get_parent(), at, back, randf_range(2.6, 3.8), 0.13, 0.9, 0.8)
+		elif fast:
+			_wisp_t = 0.42
+			var side := right * randf_range(-1.3, 1.3) + Vector3(0, randf_range(-0.2, 1.0), 0)
+			AirFx.wisp(p.get_parent(), pos + side, back, randf_range(2.2, 3.2), 0.1, 0.8, 0.6)
+
+
+func gravity_scale() -> float:
+	return glide_gravity if gliding else 1.0
+
+
+func air_jump() -> bool:
+	if jumps_left <= 0 or not p.spend(5.0):
+		return false
+	jumps_left -= 1
+	since_cast = 0.0
+	p.velocity.y = air_jump_speed
+	# Let an air jump redirect you a bit toward where you're steering.
+	if p.wish_dir != Vector3.ZERO:
+		var sp = maxf(p.hv().length() + air_jump_push, 8.0)
+		p.set_hv(p.hv().lerp(p.wish_dir * sp, 0.6))
+	AirFx.jump(p.get_parent(), p.feet(), p.velocity)
+	return true
+
+
+func on_land(_vel: Vector3) -> void:
+	jumps_left = extra_jumps
+
+
+func physics(delta: float) -> void:
+	if p.is_on_floor():
+		jumps_left = extra_jumps
+		dashes_left = air_dashes
+	dash_cd -= delta
+
+	if Input.is_action_just_pressed("ability_1") and dash_cd <= 0.0 and dashes_left > 0 and p.spend(25.0):
+		if not p.is_on_floor():
+			dashes_left -= 1
+		dash_cd = 0.35
+		since_cast = 0.0
+		p.no_friction = 0.5
+		var d = p.cam_forward()
+		p.velocity = d * maxf(p.velocity.length() + 5.0, dash_speed)
+		AirFx.dash(p.get_parent(), p.global_position, d, p.velocity.length())
+
+	var can_glide: bool = gliding or p.infinite_energy or p.energy >= 5.0  # needs a little energy to start
+	gliding = Input.is_action_pressed("ability_2") and not p.is_on_floor() and can_glide and p.drain(8.0 * delta)
+	vis_mode = "glide" if gliding else ""
+	if gliding:
+		p.velocity.y = maxf(p.velocity.y, -glide_fall)
+		var f = p.flat_forward()
+		var v = p.hv()
+		if v.dot(f) < glide_speed:
+			p.set_hv(v + f * 14.0 * delta)
+
+	if Input.is_action_just_pressed("ability_3"):
+		var res = p.aim_ray(32.0)
+		if res.is_empty():
+			res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 40.0)
+		if not res.is_empty() and p.spend(35.0):
+			Fx.updraft(p.structures_root, res.position)
+			since_cast = 0.0
+			vis_target = res.position

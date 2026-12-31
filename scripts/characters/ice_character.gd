@@ -1,0 +1,641 @@
+extends Node3D
+## ICE hero: Ilse Varn, "the Needle".
+## A disgraced champion speed-skater from a frozen canal city who was struck from the record
+## for racing on ice nobody else could see; now she duels on roads she freezes herself.
+## Personality: precise, economical, never wastes a motion. One hand stays folded behind her
+## back like a fencer's; the frosted hand does all the work.
+##
+## The model (assets/characters/ice/ice.glb, built by tools/ice_character_build.py) is a
+## segmented figure: one rigid mesh per body part with its origin at the joint. Everything
+## here is procedural: poses are sets of IK targets and joint angles that are blended by
+## smoothed weights, legs and arms are solved with two-bone IK, and the coat tails are
+## driven by damped springs so they stream and lag behind the motion.
+
+const Style = preload("res://scripts/style/style.gd")
+const GLB := "res://assets/characters/ice/ice.glb"
+
+# rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
+const PELVIS := Vector3(0, 1.0, 0)
+const TORSO_OFF := Vector3(0, 0.09, 0)        # pelvis -> waist joint
+const HIP_OFF := Vector3(0.086, -0.025, 0)     # pelvis -> right hip
+const SHOULDER_OFF := Vector3(0.2, 0.365, 0)   # waist joint -> right shoulder
+const THIGH := 0.43
+const SHIN := 0.41
+const UPPER := 0.27
+const FORE := 0.25
+const ANKLE := 0.135                           # ankle height when the blade is flat on the ground
+const TAILS := ["FR", "FL", "BR", "BL"]
+const TAIL_N := {
+	"FR": Vector3(0.3, 0, -0.95), "FL": Vector3(-0.3, 0, -0.95),
+	"BR": Vector3(0.5, 0, 0.87), "BL": Vector3(-0.5, 0, 0.87),
+}
+
+static var _template: Node3D
+
+var player
+var rig: Node3D
+var n := {}             # part name -> Node3D
+var ok := false
+
+# animation state
+var t := 0.0
+var w := {"idle": 1.0, "run": 0.0, "air": 0.0, "skate": 0.0, "slide": 0.0}
+var run_phase := 0.0
+var skate_phase := 0.0
+var push := 0.0          # 0 = coasting on two feet, 1 = stroking
+var trail := 0.0         # casting arm forward
+var guard := 0.0         # hockey-stop pose after the wall
+var dash := 0.0          # lunge after the skate dash
+var cast := 0.0          # flick after the sheet
+var guard_side := 1.0
+var last_since := 99.0
+var last_target := Vector3.ZERO
+var cast_dir := Vector3.FORWARD
+var heading := 0.0
+var have_heading := false
+var bank := 0.0
+var bank_v := 0.0
+var lean := 0.0
+var lean_v := 0.0
+var squash := 0.0
+var squash_v := 0.0
+var prev_vel := Vector3.ZERO
+var was_floor := true
+var floor_n := Vector3.UP
+var blade := 0.0
+var head_yaw := 0.0
+var tail_a := {}         # per tail: [theta, theta_vel, theta2, theta2_vel, sway, sway_vel]
+var thigh_dir := {"R": Vector3.DOWN, "L": Vector3.DOWN}
+
+
+static func _load_glb(path: String) -> Node3D:
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
+		return null
+	return doc.generate_scene(st)
+
+
+func setup(p) -> void:
+	player = p
+	rig = Node3D.new()
+	rig.position = Vector3(0, -0.9, 0)
+	add_child(rig)
+	if _template == null or not is_instance_valid(_template):
+		_template = _load_glb(GLB)
+	if _template == null:
+		push_warning("ice character: could not load " + GLB)
+		return
+	var model: Node3D = _template.duplicate()
+	rig.add_child(model)
+	Style.restyle(model)
+	_materials(model)
+	for name: String in ["pelvis", "torso", "head", "arm_u_R", "arm_l_R", "hand_R", "arm_u_L", "arm_l_L", "hand_L",
+			"leg_u_R", "leg_l_R", "foot_R", "blade_R", "leg_u_L", "leg_l_L", "foot_L", "blade_L"]:
+		n[name] = model.find_child(name, true, false)
+		if n[name] == null:
+			push_warning("ice character: missing part " + name)
+			return
+	for k: String in TAILS:
+		for s in 2:
+			var nm := "tail_%s_%d" % [k, s]
+			n[nm] = model.find_child(nm, true, false)
+			if n[nm] == null:
+				push_warning("ice character: missing part " + nm)
+				return
+		tail_a[k] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	ok = true
+	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true, "surface": "ground", "mode": "",
+		"since_cast": 99.0, "target": Vector3.ZERO, "aim": Vector3.FORWARD, "wish_dir": Vector3.ZERO,
+		"sliding": false, "air_time": 0.0})
+
+
+## The washes follow the mesh (the body moves), ice parts get a cold rim, the mint parts glow.
+func _materials(model: Node) -> void:
+	for node in model.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = node
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var src = mi.mesh.surface_get_material(i)
+			if not (src is BaseMaterial3D):
+				continue
+			var nm: String = src.resource_name
+			var c: Color = src.albedo_color
+			var o := {"local": true, "variation": 0.6}
+			if nm.ends_with("mint"):
+				o["glow"] = 0.35
+			elif nm.ends_with("visor"):
+				o["shade"] = 0.0
+			elif nm.ends_with("_ice") or nm.ends_with("cyan") or nm.ends_with("violet_lt"):
+				o["rim"] = 0.35
+			elif nm.ends_with("snow"):
+				o["bands"] = 2
+			mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
+
+
+func hand_position() -> Vector3:
+	if not ok:
+		return global_position + Vector3.UP * 0.4
+	var h: Node3D = n["hand_R"]
+	return h.global_transform * Vector3(0, -0.07, 0)
+
+
+# ------------------------------------------------------------------ poses
+# A pose is a Dictionary of Vector3:
+#   pp pelvis offset, pr pelvis euler, cr chest euler, hr head euler, rg rig (yaw in y, roll in z)
+#   fr/fl ankle targets (rig space), frr/flr foot euler (x pitch: toe up +, y yaw)
+#   kr/kl knee pole, ar/al hand targets (chest space, from the waist joint), er/el elbow pole
+#   arr/alr hand euler (local to the forearm)
+
+func _base() -> Dictionary:
+	return {
+		"pp": Vector3(0, -0.02, 0), "pr": Vector3.ZERO, "cr": Vector3.ZERO, "hr": Vector3.ZERO, "rg": Vector3.ZERO,
+		"fr": Vector3(0.09, ANKLE, 0), "fl": Vector3(-0.09, ANKLE, 0), "frr": Vector3.ZERO, "flr": Vector3.ZERO,
+		"kr": Vector3(0.12, 0, -1), "kl": Vector3(-0.12, 0, -1),
+		"ar": Vector3(0.24, -0.13, -0.03), "al": Vector3(-0.03, 0.05, 0.125),
+		"er": Vector3(0.5, -0.1, 1), "el": Vector3(-1, -0.5, 0.5),
+		"arr": Vector3.ZERO, "alr": Vector3(0.3, 0, 0),
+	}
+
+
+## Chest-space hand target from an offset from the shoulder given in rig space.
+func _reach(p: Dictionary, side: float, off: Vector3) -> Vector3:
+	var gt := Basis.from_euler(p["pr"]) * Basis.from_euler(p["cr"])
+	return Vector3(SHOULDER_OFF.x * side, SHOULDER_OFF.y, 0) + gt.inverse() * off
+
+
+func _pose_idle() -> Dictionary:
+	var p := _base()
+	var br := sin(t * 1.7)
+	var sway := sin(t * 0.6)
+	p["pp"] = Vector3(-0.022 + sway * 0.006, -0.035 + br * 0.004, 0.012)
+	p["pr"] = Vector3(0.02, 0.2, -0.035)
+	p["cr"] = Vector3(0.03 - br * 0.012, -0.12, 0.05)
+	p["hr"] = Vector3(-0.04, -0.08, -0.03)
+	# fencer's feet: front foot at the opponent, rear foot turned out
+	p["fr"] = Vector3(0.075, ANKLE, -0.13)
+	p["fl"] = Vector3(-0.115, ANKLE, 0.085)
+	p["frr"] = Vector3(0, -0.05, 0)
+	p["flr"] = Vector3(0, 0.95, 0)
+	p["kl"] = Vector3(-0.8, 0, -0.6)
+	p["ar"] = Vector3(0.265, -0.115 + br * 0.004, -0.07)
+	p["er"] = Vector3(0.8, -0.2, 1)
+	p["arr"] = Vector3(0.15, 0, -0.1)
+	return p
+
+
+func _leg_run(ph: float, side: float, stride: float, lift: float) -> Array:
+	# returns [ankle target, foot pitch]
+	var z: float
+	var y := 0.0
+	var pitch := 0.0
+	if ph < 0.38:
+		var s := ph / 0.38
+		z = lerpf(-stride * 0.5, stride * 0.55, s)
+		pitch = lerpf(0.25, -0.45, smoothstep(0.2, 1.0, s))
+		y = 0.03 * smoothstep(0.6, 1.0, s)
+	else:
+		var s := (ph - 0.38) / 0.62
+		var e := s * s * (3.0 - 2.0 * s)
+		z = lerpf(stride * 0.55, -stride * 0.5, e)
+		y = 0.03 + sin(s * PI) * lift + sin(clampf(s * 2.2, 0.0, 1.0) * PI) * lift * 0.9
+		pitch = lerpf(-0.9, 0.25, smoothstep(0.15, 0.9, s))
+	return [Vector3(0.075 * side, ANKLE + y, z - 0.02), pitch]
+
+
+func _pose_run(speed: float) -> Dictionary:
+	var p := _base()
+	var k := clampf(speed / 9.0, 0.0, 1.6)
+	var stride := clampf(0.16 + speed * 0.062, 0.16, 0.86)
+	var lift := 0.05 + 0.11 * minf(k, 1.0)
+	var a := run_phase * TAU
+	var r := _leg_run(fposmod(run_phase, 1.0), 1.0, stride, lift)
+	var l := _leg_run(fposmod(run_phase + 0.5, 1.0), -1.0, stride, lift)
+	p["fr"] = r[0]
+	p["fl"] = l[0]
+	p["frr"] = Vector3(r[1], 0, 0)
+	p["flr"] = Vector3(l[1], 0, 0)
+	p["pp"] = Vector3(sin(a) * 0.012, -0.05 - 0.035 * k + cos(a * 2.0 + 0.6) * 0.022 * minf(k, 1.0), -0.03 * k)
+	p["pr"] = Vector3(-0.10 - 0.13 * minf(k, 1.2), sin(a) * 0.16 * minf(k, 1.0), sin(a) * 0.04)
+	p["cr"] = Vector3(-0.07 - 0.07 * minf(k, 1.0), -sin(a) * 0.30 * minf(k, 1.0), 0)
+	p["hr"] = Vector3(0.16 + 0.16 * minf(k, 1.0), sin(a) * 0.1, 0)
+	# the right arm drives like a sprinter's, cutting forward as the left leg lands;
+	# the left never leaves the small of the back
+	var sw := -sin(a + 0.25)
+	p["ar"] = _reach(p, 1.0, Vector3(0.09 + 0.03 * sw, -0.29 + 0.17 * maxf(sw, 0.0) + 0.05 * maxf(-sw, 0.0), (-0.36 * sw - 0.03) * (0.45 + 0.55 * minf(k, 1.0))))
+	p["er"] = Vector3(0.5, -0.3, 1)
+	p["arr"] = Vector3(0.2, 0, 0)
+	return p
+
+
+func _pose_air(vy: float) -> Dictionary:
+	var rise := smoothstep(-5.0, 3.0, vy)
+	var p := _base()
+	# rising: a skater's jump, one knee driven up, the other leg trailing long, arms cut tight.
+	# falling: open up, legs split and reaching for the ice.
+	p["pp"] = Vector3(0, 0.02, 0)
+	p["pr"] = Vector3(lerpf(0.10, -0.22, rise), lerpf(0.0, 0.15, rise), 0)
+	p["cr"] = Vector3(lerpf(0.06, -0.10, rise), lerpf(0.0, -0.25, rise), 0)
+	p["hr"] = Vector3(lerpf(-0.28, 0.16, rise), 0, 0)
+	p["fr"] = Vector3(0.10, lerpf(0.36, 0.60, rise), lerpf(-0.24, -0.27, rise))
+	p["fl"] = Vector3(-0.12, lerpf(0.20, 0.24, rise), lerpf(0.22, 0.42, rise))
+	p["frr"] = Vector3(lerpf(0.1, -0.55, rise), 0, 0)
+	p["flr"] = Vector3(lerpf(-0.35, -1.0, rise), 0, 0)
+	p["ar"] = _reach(p, 1.0, Vector3(lerpf(0.42, 0.10, rise), lerpf(-0.04, -0.08, rise), lerpf(-0.12, -0.40, rise)))
+	p["er"] = Vector3(0.7, -0.5, 0.6)
+	p["arr"] = Vector3(0.2, 0, lerpf(1.2, 0.3, rise))
+	p["al"] = p["al"].lerp(_reach(p, -1.0, Vector3(-0.42, -0.08, 0.06)), 1.0 - rise)
+	p["el"] = Vector3(-1, -0.5, 0.5).lerp(Vector3(-0.6, -0.6, 0.7), 1.0 - rise)
+	p["alr"] = Vector3(0.3, 0, 0) * rise
+	return p
+
+
+func _skate_key(s: float) -> Array:
+	# one leg of the stroke, for the RIGHT leg: [x, lift, z, yaw, pitch]
+	# glide under the body -> push out to the side and back -> lift, tuck behind, swing under
+	var keys := [
+		[0.00, 0.045, 0.0, -0.13, 0.0, 0.0],
+		[0.42, 0.095, 0.0, 0.00, 0.10, 0.0],
+		[0.70, 0.52, 0.0, 0.26, 0.42, -0.05],
+		[0.79, 0.44, 0.11, 0.42, 0.35, -0.55],
+		[0.91, 0.13, 0.17, 0.27, 0.10, -0.7],
+		[1.00, 0.045, 0.0, -0.13, 0.0, 0.0],
+	]
+	for i in keys.size() - 1:
+		var a: Array = keys[i]
+		var b: Array = keys[i + 1]
+		if s <= b[0]:
+			var u: float = (s - a[0]) / (b[0] - a[0])
+			u = u * u * (3.0 - 2.0 * u)
+			return [lerpf(a[1], b[1], u), lerpf(a[2], b[2], u), lerpf(a[3], b[3], u), lerpf(a[4], b[4], u), lerpf(a[5], b[5], u)]
+	return [0.045, 0.0, -0.13, 0.0, 0.0]
+
+
+func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
+	var p := _base()
+	var depth := smoothstep(0.5, 9.0, speed)             # how low she sits
+	var a := skate_phase * TAU
+	var st := push * (0.35 + 0.65 * depth)
+	var kr := _skate_key(fposmod(skate_phase, 1.0))
+	var kl := _skate_key(fposmod(skate_phase + 0.5, 1.0))
+	var glide_r := Vector3(0.105, 0, -0.07)
+	var glide_l := Vector3(-0.105, 0, 0.05)
+	var fr := glide_r.lerp(Vector3(kr[0], kr[1], kr[2]), st)
+	var fl := glide_l.lerp(Vector3(-kl[0], kl[1], kl[2]), st)
+	p["fr"] = fr + Vector3(0, ANKLE, 0)
+	p["fl"] = fl + Vector3(0, ANKLE, 0)
+	p["frr"] = Vector3(kr[4] * st, -kr[3] * st, 0)
+	p["flr"] = Vector3(kl[4] * st, kl[3] * st, 0)
+	var sway := sin(a + 0.25) * 0.085 * st
+	p["pp"] = Vector3(sway, lerpf(-0.07, -0.205, depth) + cos(a * 2.0) * 0.015 * st, lerpf(0.0, 0.07, depth))
+	p["pr"] = Vector3(lerpf(-0.12, -0.56, depth), sin(a) * 0.13 * st, -sin(a + 0.25) * 0.09 * st)
+	p["cr"] = Vector3(lerpf(-0.08, -0.42, depth), -sin(a) * 0.2 * st, sin(a + 0.25) * 0.05 * st)
+	p["hr"] = Vector3(lerpf(0.15, 0.78, depth), sin(a) * 0.05 * st, 0)
+	p["kr"] = Vector3(0.04, 0, -1)
+	p["kl"] = Vector3(-0.04, 0, -1)
+	# both hands folded on the back when cruising (long-track style)
+	p["al"] = Vector3(-0.035, 0.07, 0.125)
+	p["el"] = Vector3(-1, -0.3, 0.6)
+	var back_r := Vector3(0.045, 0.045, 0.13)
+	# laying the path: the frosted hand reaches out ahead and low, following the aim
+	var pit := clampf(aim.y, -0.6, 0.6)
+	var fwd := _reach(p, 1.0, Vector3(0.07, -0.16 + pit * 0.3, -0.5).normalized() * 0.49)
+	p["ar"] = back_r.lerp(fwd, trail)
+	p["er"] = Vector3(1, -0.3, 0.6).lerp(Vector3(0.9, -0.6, 0.2), trail)
+	p["arr"] = Vector3(0.3, 0, 0).lerp(Vector3(0.35, 0, 1.3), trail)
+	return p
+
+
+func _pose_slide() -> Dictionary:
+	var p := _base()
+	p["pp"] = Vector3(-0.03, -0.56, 0.16)
+	p["pr"] = Vector3(0.42, 0.25, 0.1)
+	p["cr"] = Vector3(-0.35, -0.3, -0.05)
+	p["hr"] = Vector3(-0.05, 0.05, 0)
+	p["fr"] = Vector3(0.10, ANKLE + 0.03, -0.66)
+	p["frr"] = Vector3(0.2, 0.1, 0)
+	p["fl"] = Vector3(-0.17, ANKLE + 0.02, -0.12)
+	p["flr"] = Vector3(-0.1, 0.5, 0)
+	p["kl"] = Vector3(-0.7, 0.3, -1)
+	p["ar"] = _reach(p, 1.0, Vector3(0.1, -0.02, -0.46))
+	p["er"] = Vector3(0.8, -0.6, 0.3)
+	p["arr"] = Vector3(0.3, 0, 1.2)
+	p["al"] = _reach(p, -1.0, Vector3(-0.2, -0.36, 0.26))
+	p["el"] = Vector3(-0.8, 0.2, 1)
+	p["alr"] = Vector3(-0.6, 0, 0)
+	return p
+
+
+## Hockey stop: hips snap side-on to the travel, both blades biting, casting palm thrust at the wall.
+func _pose_guard() -> Dictionary:
+	var p := _base()
+	var s := guard_side
+	p["rg"] = Vector3(0, 1.25 * s, 0)
+	p["pp"] = Vector3(-0.08 * s, -0.20, 0)
+	p["pr"] = Vector3(-0.2, 0.0, 0.22 * s)
+	p["cr"] = Vector3(-0.1, -0.35 * s, -0.1 * s)
+	p["hr"] = Vector3(0.2, -0.75 * s, 0)
+	p["fr"] = Vector3(0.30, ANKLE, -0.02)
+	p["fl"] = Vector3(-0.24, ANKLE, 0.03)
+	p["frr"] = Vector3(0, -0.12, 0)
+	p["flr"] = Vector3(0, 0.12, 0)
+	var to_wall := Vector3(s, 0.12, -0.25).normalized()
+	p["ar"] = _reach(p, 1.0, to_wall * 0.5)
+	p["er"] = Vector3(0.2, -1, 0.5)
+	p["arr"] = Vector3(-0.9, 0, 0.0)
+	p["al"] = _reach(p, -1.0, Vector3(-0.3 * s - 0.1, -0.2, 0.2))
+	p["el"] = Vector3(-0.8, -0.3, 0.8)
+	p["alr"] = Vector3.ZERO
+	return p
+
+
+## Fencing lunge on skates: front knee loaded, rear leg dead straight, blade hand a spear.
+func _pose_dash() -> Dictionary:
+	var p := _base()
+	p["pp"] = Vector3(0, -0.33, -0.10)
+	p["pr"] = Vector3(-0.62, 0, 0)
+	p["cr"] = Vector3(-0.3, -0.25, 0)
+	p["hr"] = Vector3(0.8, 0.15, 0)
+	p["fr"] = Vector3(0.07, ANKLE, -0.42)
+	p["fl"] = Vector3(-0.12, ANKLE + 0.05, 0.70)
+	p["flr"] = Vector3(-0.5, 0.4, 0)
+	p["ar"] = _reach(p, 1.0, Vector3(-0.05, -0.12, -0.51))
+	p["er"] = Vector3(0.8, -0.6, 0.2)
+	p["arr"] = Vector3(0.1, 0, 0.3)
+	p["al"] = _reach(p, -1.0, Vector3(-0.1, 0.16, 0.46))
+	p["el"] = Vector3(-0.8, 0.5, 0.3)
+	p["alr"] = Vector3.ZERO
+	return p
+
+
+static func _mix(acc: Dictionary, p: Dictionary, wt: float) -> void:
+	if wt <= 0.0001:
+		return
+	for k in p:
+		acc[k] = acc.get(k, Vector3.ZERO) + p[k] * wt
+
+
+static func _blend(a: Dictionary, b: Dictionary, wt: float) -> Dictionary:
+	if wt <= 0.0001:
+		return a
+	var o := {}
+	for k in a:
+		o[k] = a[k].lerp(b[k], wt)
+	return o
+
+
+# ------------------------------------------------------------------ maths
+
+## Two-bone IK for a limb that hangs along -Y. Returns [upper basis (in the space of the
+## inputs), lower local basis]. The middle joint points toward `pole`.
+static func _ik(root: Vector3, target: Vector3, pole: Vector3, l1: float, l2: float, elbow: bool) -> Array:
+	var tv := target - root
+	var d := clampf(tv.length(), 0.06, l1 + l2 - 0.003)
+	var y := -tv.normalized()
+	var zh := pole if elbow else -pole
+	var x := y.cross(zh)
+	if x.length() < 0.001:
+		x = y.cross(Vector3(0.3, 0.2, 1))
+	x = x.normalized()
+	var z := x.cross(y)
+	var b := Basis(x, y, z)
+	var a1 := acos(clampf((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0))
+	var flex := PI - acos(clampf((l1 * l1 + l2 * l2 - d * d) / (2.0 * l1 * l2), -1.0, 1.0))
+	var s := -1.0 if elbow else 1.0
+	return [b * Basis(Vector3.RIGHT, a1 * s), Basis(Vector3.RIGHT, -flex * s)]
+
+
+## Damped spring toward a target (semi-implicit, stable at any frame rate we will see).
+static func _spring(x: float, v: float, target: float, hz: float, zeta: float, dt: float) -> Vector2:
+	var om := TAU * hz
+	var steps := maxi(1, ceili(dt / 0.012))
+	var h := dt / steps
+	for i in steps:
+		v += (om * om * (target - x) - 2.0 * zeta * om * v) * h
+		x += v * h
+	return Vector2(x, v)
+
+
+static func _approach(cur: float, target: float, rate: float, dt: float) -> float:
+	return lerpf(cur, target, 1.0 - exp(-rate * dt))
+
+
+# ------------------------------------------------------------------ per frame
+func animate(delta: float, state: Dictionary) -> void:
+	if not ok:
+		return
+	var dt := clampf(delta, 0.0005, 0.05)
+	t += dt
+	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
+	var hv := Vector3(vel.x, 0, vel.z)
+	var speed := hv.length()
+	var on_floor: bool = state.get("on_floor", true)
+	var surface: String = state.get("surface", "ground")
+	var mode: String = state.get("mode", "")
+	var since: float = state.get("since_cast", 99.0)
+	var target: Vector3 = state.get("target", Vector3.ZERO)
+	var aim: Vector3 = state.get("aim", Vector3.FORWARD)
+	var wish: Vector3 = state.get("wish_dir", Vector3.ZERO)
+	var sliding: bool = state.get("sliding", false)
+	var air_time: float = state.get("air_time", 0.0)
+	var trailing := mode == "trail"
+	var gb := global_transform.basis.orthonormalized()
+	var lv := gb.inverse() * vel            # velocity in the character's frame
+
+	# ---- which instant ability just fired?
+	if since < last_since - 0.05 or (since < 0.1 and last_since > 0.5):
+		if target.distance_to(last_target) > 0.01:
+			var to := target - global_position
+			if Vector2(to.x, to.z).length() < 7.0 and to.y > -0.6:
+				guard = 1.0
+				guard_side = 1.0
+			else:
+				cast = 1.0
+				cast_dir = (gb.inverse() * to).normalized()
+		else:
+			dash = 1.0
+		last_target = target
+	last_since = since
+	guard = _approach(guard, 1.0 if since < 0.35 and guard > 0.01 else 0.0, 7.0 if since < 0.35 else 5.0, dt)
+	dash = _approach(dash, 1.0 if since < 0.28 and dash > 0.01 else 0.0, 6.0, dt)
+	cast = _approach(cast, 1.0 if since < 0.22 and cast > 0.01 else 0.0, 7.0, dt)
+
+	# ---- base weights
+	var skating := trailing or (on_floor and surface == "ice")
+	var tw := {"idle": 0.0, "run": 0.0, "air": 0.0, "skate": 0.0, "slide": 0.0}
+	if sliding and on_floor:
+		tw["slide"] = 1.0
+	elif skating:
+		tw["skate"] = 1.0
+	elif not on_floor and air_time > 0.07:
+		tw["air"] = 1.0
+	else:
+		var r := smoothstep(0.4, 2.2, speed)
+		tw["run"] = r
+		tw["idle"] = 1.0 - r
+	var sum := 0.0
+	for k in w:
+		var rate := 9.0
+		if k == "air" or k == "slide":
+			rate = 13.0
+		w[k] = _approach(w[k], tw[k], rate, dt)
+		sum += w[k]
+	for k in w:
+		w[k] /= maxf(sum, 0.001)
+
+	push = _approach(push, 1.0 if (trailing or wish != Vector3.ZERO) else 0.0, 3.5, dt)
+	trail = _approach(trail, 1.0 if trailing else 0.0, 8.0, dt)
+	blade = _approach(blade, 1.0 if skating else 0.0, 6.0, dt)
+
+	# ---- phases
+	run_phase = fposmod(run_phase + dt * clampf(0.75 + speed * 0.135, 0.0, 2.5), 1.0)
+	skate_phase = fposmod(skate_phase + dt * (0.5 + 0.3 * clampf(speed / 20.0, 0.0, 1.0)) * (0.4 + 0.6 * push), 1.0)
+
+	# ---- pose
+	var acc := {}
+	_mix(acc, _pose_idle(), w["idle"])
+	_mix(acc, _pose_run(speed), w["run"])
+	_mix(acc, _pose_air(vel.y), w["air"])
+	_mix(acc, _pose_skate(speed, aim), w["skate"])
+	_mix(acc, _pose_slide(), w["slide"])
+	var p: Dictionary = acc
+	p = _blend(p, _pose_dash(), smoothstep(0.0, 1.0, dash))
+	p = _blend(p, _pose_guard(), smoothstep(0.0, 1.0, guard))
+	if cast > 0.001:
+		var c := smoothstep(0.0, 1.0, cast)
+		p["ar"] = p["ar"].lerp(_reach(p, 1.0, cast_dir * 0.5), c)
+		p["er"] = p["er"].lerp(Vector3(0.6, -1, 0.4), c)
+		p["cr"] = p["cr"] + Vector3(-0.1, clampf(-cast_dir.x, -0.5, 0.5) + 0.25, 0) * c
+		p["arr"] = p["arr"].lerp(Vector3(-0.7, 0, 0), c)
+
+	# ---- whole-body dynamics: bank into turns, lean with acceleration, landing squash
+	var om := 0.0
+	if speed > 2.0:
+		var hd := atan2(-hv.x, -hv.z)
+		if have_heading:
+			om = clampf(wrapf(hd - heading, -PI, PI) / dt, -6.0, 6.0)
+		heading = hd
+		have_heading = true
+	else:
+		have_heading = false
+	var grounded: float = 1.0 - w["air"]
+	var bank_t: float = clampf(atan(speed * om / 9.8), -0.62, 0.62) * (0.45 + 0.55 * w["skate"]) * grounded
+	var bs := _spring(bank, bank_v, bank_t, 1.6, 0.75, dt)
+	bank = bs.x
+	bank_v = bs.y
+	var acc_f := clampf((lv.z - prev_vel.z) / dt, -60.0, 60.0)      # negative = speeding up
+	var ls := _spring(lean, lean_v, clampf(acc_f * 0.006, -0.22, 0.22) * grounded, 2.2, 0.6, dt)
+	lean = ls.x
+	lean_v = ls.y
+	prev_vel = lv
+	if on_floor and not was_floor and vel.y < 1.0:
+		squash_v -= clampf(-prev_fall, 0.0, 22.0) * 0.11
+	was_floor = on_floor
+	prev_fall = vel.y if not on_floor else prev_fall
+	var ss := _spring(squash, squash_v, 0.0, 2.6, 0.5, dt)
+	squash = clampf(ss.x, -0.3, 0.08)
+	squash_v = ss.y
+
+	# stand square on slopes (ice paths climb and dive)
+	var fn := Vector3.UP
+	if on_floor and player != null and player.has_method("get_floor_normal"):
+		fn = gb.inverse() * player.get_floor_normal()
+	floor_n = floor_n.lerp(fn, 1.0 - exp(-10.0 * dt)).normalized()
+	var tilt := Basis.IDENTITY
+	var ax := Vector3.UP.cross(floor_n)
+	if ax.length() > 0.001:
+		tilt = Basis(ax.normalized(), asin(clampf(ax.length(), 0.0, 1.0)) * 0.85)
+	var rgv: Vector3 = p["rg"]
+	rig.basis = tilt * Basis(Vector3.UP, rgv.y) * Basis(Vector3.BACK, bank + rgv.z) * Basis(Vector3.RIGHT, lean)
+
+	# ---- skeleton
+	var pb := Basis.from_euler(p["pr"])
+	var ppos: Vector3 = PELVIS + p["pp"] + Vector3(0, squash, 0)
+	var pelvis: Node3D = n["pelvis"]
+	pelvis.transform = Transform3D(pb, ppos)
+	var cb := Basis.from_euler(p["cr"])
+	(n["torso"] as Node3D).basis = cb
+	# the head keeps an eye on where the camera aims
+	var la := gb.inverse() * aim
+	var yaw_t := clampf(atan2(-la.x, -la.z), -1.0, 1.0) * (0.55 if speed < 3.0 else 0.25)
+	head_yaw = _approach(head_yaw, yaw_t, 6.0, dt)
+	var hrv: Vector3 = p["hr"]
+	(n["head"] as Node3D).basis = Basis.from_euler(hrv + Vector3(0, head_yaw - rgv.y * 0.0, 0))
+
+	var gt := pb * cb
+	var tpos := ppos + pb * TORSO_OFF
+	for side: String in ["R", "L"]:
+		var sg := 1.0 if side == "R" else -1.0
+		var lo: String = side.to_lower()
+		# leg
+		var hip := ppos + pb * Vector3(HIP_OFF.x * sg, HIP_OFF.y, 0)
+		var ft: Vector3 = p["f" + lo]
+		ft.y = maxf(ft.y, ANKLE)
+		var ik := _ik(hip, ft, p["k" + lo], THIGH, SHIN, false)
+		var g1: Basis = ik[0]
+		var thigh_local := pb.inverse() * g1
+		(n["leg_u_" + side] as Node3D).basis = thigh_local
+		(n["leg_l_" + side] as Node3D).basis = ik[1]
+		var fe: Vector3 = p["f" + lo + "r"]
+		var fb := Basis(Vector3.UP, fe.y) * Basis(Vector3.RIGHT, fe.x)
+		(n["foot_" + side] as Node3D).basis = (g1 * (ik[1] as Basis)).inverse() * fb
+		(n["blade_" + side] as Node3D).scale = Vector3(1, lerpf(0.75, 1.0, blade), lerpf(0.66, 1.0, blade))
+		thigh_dir[side] = thigh_local * Vector3.DOWN
+		# arm
+		var sh := tpos + gt * Vector3(SHOULDER_OFF.x * sg, SHOULDER_OFF.y, 0)
+		var ht: Vector3 = tpos + gt * (p["a" + lo] as Vector3)
+		var ika := _ik(sh, ht, gt * (p["e" + lo] as Vector3), UPPER, FORE, true)
+		(n["arm_u_" + side] as Node3D).basis = gt.inverse() * (ika[0] as Basis)
+		(n["arm_l_" + side] as Node3D).basis = ika[1]
+		var he: Vector3 = p["a" + lo + "r"]
+		(n["hand_" + side] as Node3D).basis = Basis.from_euler(Vector3(he.x, he.z * sg, he.y * sg))
+
+	_tails(dt, pb, lv, speed)
+
+
+var prev_fall := 0.0
+
+
+## Coat tails: each panel is a two-link pendulum on damped springs, blown back by the
+## airflow, and never allowed to pass through the thigh in front of it.
+func _tails(dt: float, pb: Basis, lv: Vector3, speed: float) -> void:
+	var world_to_pelvis := (rig.basis * pb).inverse()
+	var wind := -lv * 0.085
+	wind.y *= 0.6
+	var pull := world_to_pelvis * (Vector3.DOWN + wind)
+	var mag := clampf(wind.length(), 0.0, 2.5)
+	for k: String in TAILS:
+		var nv: Vector3 = (TAIL_N[k] as Vector3).normalized()
+		var axis := nv.cross(Vector3.UP).normalized()
+		var st: Array = tail_a[k]
+		var want := atan2(pull.dot(nv), -pull.y)
+		var side: String = "R" if k.ends_with("R") else "L"
+		var td: Vector3 = thigh_dir[side]
+		var need := atan2(td.dot(nv), -td.y)
+		var front: bool = k.begins_with("F")
+		var lo: float = maxf(0.0, need + (0.16 if front else 0.05)) if need > 0.08 else 0.0
+		if not front:
+			# the other leg can kick back into a rear tail too
+			var od: Vector3 = thigh_dir["L" if side == "R" else "R"]
+			lo = maxf(lo, (atan2(od.dot(nv), -od.y) - 0.25))
+		var tgt: float = clampf(want, lo, 2.1)
+		var s1 := _spring(st[0], st[1], tgt, 2.3, 0.5, dt)
+		st[0] = s1.x
+		st[1] = s1.y
+		if st[0] < lo:
+			st[0] = lo
+			st[1] = maxf(st[1], 0.0)
+		var flut := sin(t * (8.0 + mag * 2.0) + float(TAILS.find(k)) * 1.9) * 0.10 * minf(mag, 1.5)
+		var t2: float = clampf((want - st[0]) * 0.7, -0.5, 0.9) + flut + (0.22 * minf(mag, 1.6) if not front else 0.0)
+		if front:
+			t2 = maxf(t2, -0.15)
+		var s2 := _spring(st[2], st[3], t2, 1.7, 0.4, dt)
+		st[2] = clampf(s2.x, -0.7, 1.3)
+		st[3] = s2.y
+		var sw_t := clampf(atan2(pull.dot(axis), -pull.y) * 0.5, -0.45, 0.45)
+		var s3 := _spring(st[4], st[5], sw_t, 1.8, 0.45, dt)
+		st[4] = s3.x
+		st[5] = s3.y
+		(n["tail_%s_0" % k] as Node3D).basis = Basis(axis, st[0]) * Basis(nv, -st[4])
+		(n["tail_%s_1" % k] as Node3D).basis = Basis(axis, st[2])
