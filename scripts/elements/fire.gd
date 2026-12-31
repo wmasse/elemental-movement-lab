@@ -114,6 +114,7 @@ func physics(delta: float) -> void:
 		vis_target = point
 		if fx != null and is_instance_valid(fx):
 			fx.blast(point, res.normal if not res.is_empty() else Vector3.ZERO)
+		p.fx_event("blast", [point, res.normal if not res.is_empty() else Vector3.ZERO])
 
 	if Input.is_action_just_pressed("ability_3") and burn_left <= 0.0 and p.spend(40.0):
 		burn_left = burn_time

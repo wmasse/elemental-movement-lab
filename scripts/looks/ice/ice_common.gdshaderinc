@@ -5,7 +5,7 @@
 
 global uniform vec4 style_shadow_tint;
 
-// r, g: two soft cloud noises   b: cell edges (0 on the crack lines)   a: fine speckle
+// r, g: two soft cloud noises   b: distance to the nearest fracture line (0 on the line)   a: fine speckle
 uniform sampler2D noise_tex : filter_linear_mipmap, repeat_enable;
 uniform float clock = 0.0;   // seconds, advanced by ice_fx.gd (shader TIME cannot be read from scripts)
 
@@ -23,20 +23,35 @@ float band(float x, float e, float w) {
 	return smoothstep(e - w, e + w, x);
 }
 
+// A drawn fracture from the crack channel: 1 on the line. `w` widens it (0 = hairline).
+float crack_line(float b, float w) {
+	return 1.0 - smoothstep(0.07 + w, 0.2 + w, b);
+}
+
+// How much surface detail to drop at this distance: 0 close up, 1 far away. Small marks
+// (fractures, skate lines, snow speckle) shimmer and read as noise from across the map,
+// so they fade and leave the big washes and the snow banks.
+float ice_lod(vec3 world_pos, vec3 cam_pos) {
+	return smoothstep(16.0, 55.0, distance(world_pos, cam_pos));
+}
+
 // Glass body with painted depth. p: surface coordinates in metres. par: how far the view
-// ray travels sideways per metre it sinks into the ice (parallax).
-// Three depths: broad deep washes (far), mint pools and cracks (middle), cracks (near).
-vec3 ice_glass(vec2 p, vec2 par, out float crack) {
-	vec4 deep = texture(noise_tex, (p + par * 1.3) * 0.041);
-	vec4 mid = texture(noise_tex, (p + par * 0.55) * 0.093 + vec2(0.37, 0.11));
-	vec4 near = texture(noise_tex, (p + par * 0.12) * 0.21 + vec2(0.71, 0.53));
-	vec3 col = mix(C_DEEP, C_CYAN, band(deep.r, 0.44, 0.03));
-	col = mix(col, C_VIOLET, band(deep.g, 0.56, 0.03) * 0.8);
-	col = mix(col, mix(C_CYAN, C_MINT, 0.75), band(mid.r, 0.60, 0.025) * 0.75);
-	col = mix(col, C_VIOLET, band(mid.g, 0.66, 0.02) * 0.45);
-	float c_mid = 1.0 - smoothstep(0.035, 0.075, mid.b);
-	float c_near = 1.0 - smoothstep(0.03, 0.06, near.b);
-	col = mix(col, mix(C_CYAN, C_FROST, 0.5), c_mid * 0.45);
+// ray travels sideways per metre it sinks into the ice (parallax). lod: see ice_lod().
+// Smooth glass first: two broad washes (deep blue under glacier cyan), one violet depth
+// and a few mint pools; long fractures sit below the surface and slide with parallax.
+vec3 ice_glass(vec2 p, vec2 par, float lod, out float crack) {
+	vec4 deep = texture(noise_tex, (p + par * 1.3) * 0.033);
+	vec4 mid = texture(noise_tex, (p + par * 0.55) * 0.071 + vec2(0.37, 0.11));
+	vec4 near = texture(noise_tex, (p + par * 0.12) * 0.17 + vec2(0.71, 0.53));
+	vec3 lo = mix(C_DEEP, C_CYAN, 0.38);
+	vec3 col = mix(lo, C_CYAN, band(deep.r, 0.46, 0.05));
+	col = mix(col, mix(C_VIOLET, C_CYAN, 0.25), band(deep.g, 0.60, 0.04) * 0.7);
+	col = mix(col, mix(C_CYAN, C_MINT, 0.7), band(mid.r, 0.64, 0.03) * 0.6 * (1.0 - lod * 0.6));
+	// Fractures: long, branching, and only stretches of them.
+	float keep = 1.0 - lod;
+	float c_mid = crack_line(mid.b, 0.0) * band(deep.g + mid.r, 1.04, 0.1) * keep;
+	float c_near = crack_line(near.b, 0.02) * band(mid.g + near.r * 0.6, 0.83, 0.07) * keep;
+	col = mix(col, mix(C_CYAN, C_FROST, 0.45), c_mid * 0.4);
 	crack = c_near;
 	return col;
 }

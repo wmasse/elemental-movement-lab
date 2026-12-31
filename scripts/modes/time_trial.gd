@@ -56,6 +56,7 @@ var best := {}             # element -> {"time": float, "splits": Array}
 var _all_best := {}        # course_id -> best
 var _save_path := "user://best_times.json"
 
+var _armed := true          # false right after a finish until the player leaves the start gate
 var _gates: Array = []     # per gate: {root, frame, ring, outline, disc, role}
 var _beam: MeshInstance3D
 var _prev_pos := Vector3.ZERO
@@ -153,7 +154,9 @@ func _build_course() -> void:
 		ring.mesh = torus
 		ring.rotation.x = PI * 0.5
 		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		ring.material_override = _flat(BRIGHT)
+		var rm := _flat(BRIGHT)
+		rm.render_priority = 1  # always over its ink outline, whatever the view angle
+		ring.material_override = rm
 		frame.add_child(ring)
 		var outline := MeshInstance3D.new()
 		outline.mesh = torus
@@ -288,7 +291,11 @@ func _physics_process(delta: float) -> void:
 		if player.infinite_energy:
 			practice = true
 
-	if _have_prev:
+	# After a finish, the start gate only re-arms once you have moved clear of it,
+	# so the finish card is not wiped by an instant new run.
+	if not _armed and pos.distance_to(points[0]) > TRIGGER_RADIUS + 4.0:
+		_armed = true
+	if _have_prev and (state == RUNNING or _armed):
 		var gi := next_gate()
 		var t := _crossing(_prev_pos, pos, gi)
 		if t >= 0.0:
@@ -349,6 +356,7 @@ func _pass_gate(over: float) -> void:
 
 func _finish(t: float) -> void:
 	state = FINISHED
+	_armed = false
 	time = t
 	var prev := best_time(run_element)
 	var new_best := not practice and (prev < 0.0 or t < prev)
@@ -365,6 +373,7 @@ func _finish(t: float) -> void:
 ## Back to the start gate, standing still, builds cleared, clock armed. Always available.
 func restart(why := "") -> void:
 	state = IDLE
+	_armed = true
 	time = 0.0
 	passes = 0
 	splits = []
@@ -375,8 +384,7 @@ func restart(why := "") -> void:
 	notice_stamp = Time.get_ticks_msec() if why != "" else -100000
 	if player != null:
 		if player.structures_root:
-			for c in player.structures_root.get_children():
-				c.queue_free()
+			load("res://scripts/fx.gd").clear_builds(player.structures_root)
 		# Let the kit drop whatever it was doing (a rope, a burn) without rebuilding the character.
 		if player.el != null:
 			player.el.exit()

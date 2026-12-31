@@ -15,6 +15,9 @@ extends Node3D
 ##   z  sideways: +z moves a hanging limb toward the character's right.
 
 const Style = preload("res://scripts/style/style.gd")
+const Figure = preload("res://scripts/characters/figure.gd")
+# Rendering pass options, see scripts/characters/figure.gd.
+const FIGURE := {"shade": 1.25, "sat": 1.05, "lift": 0.22, "rim": 0.4, "rim_color": Color(1.0, 0.62, 0.3)}
 const GLB := "res://assets/characters/fire/fire.glb"
 const LN2 := 0.69314718
 const FEET_Y := -0.9
@@ -76,6 +79,7 @@ func setup(p) -> void:
 	rig.add_child(scene)
 	scene.position.y = FEET_Y
 	_restyle(scene)
+	Figure.apply(scene, FIGURE)
 	for k in JOINTS:
 		joints[k] = scene.find_child(JOINTS[k], true, false)
 	# Stylised proportions: a slightly larger head and hands read better at camera distance.
@@ -183,14 +187,14 @@ func _idle() -> Dictionary:
 	var slow := sin(t * 0.45)
 	var f := flourish
 	return {
-		"pel": Vector3(0, -6, 6),
-		"tor": Vector3(5 + b * 1.2, 12 + slow * 3.0, -9),
+		"pel": Vector3(-3, -6, 6),
+		"tor": Vector3(2 + b * 1.2, 12 + slow * 3.0, -9),
 		"hd": Vector3(7, -16 + slow * 14.0, 4),
 		# right fist planted on the hip, elbow wide
 		"uaR": Vector3(-14, 78, 44 + b * 1.5), "faR": Vector3(92, 0, 0), "haR": Vector3(0, 0, -25),
 		# left hand loose, now and then rolling a little flame-flick of the wrist
-		"uaL": Vector3(6 + f * 40.0, -20 * f, -14 - b - f * 30.0), "faL": Vector3(20 + f * 75.0, -60 * f, 0),
-		"haL": Vector3(0, 0, 12 - f * 50.0 * sin(t * 9.0)),
+		"uaL": Vector3(6 + f * 14.0, 0, -14 - b - f * 62.0), "faL": Vector3(20 + f * 55.0, -50 * f, 0),
+		"haL": Vector3(0, 0, 12 - f * 40.0 * sin(t * 9.0)),
 		"thR": Vector3(-3, -4, -7), "shR": Vector3(-2, 0, 0), "ftR": Vector3(4, -10, 1),
 		"thL": Vector3(15, 24, -19), "shL": Vector3(-18, 0, 0), "ftL": Vector3(3, 6, 12),
 	}
@@ -226,7 +230,7 @@ func _air(vy: float) -> Dictionary:
 	# rising: one knee driven up, the other leg long, one arm thrown to the gallery
 	_add(out, {
 		"tor": Vector3(8, -8, 0), "hd": Vector3(12, 0, 0),
-		"uaL": Vector3(160, 0, -18), "faL": Vector3(12, 0, 0), "haL": Vector3(0, 0, -20),
+		"uaL": Vector3(158, 0, 28), "faL": Vector3(14, 0, 0), "haL": Vector3(0, 0, -20),
 		"uaR": Vector3(-38, 0, 32), "faR": Vector3(30, 0, 0), "haR": Vector3(0, 0, 40),
 		"thR": Vector3(62, 0, 0), "shR": Vector3(-95, 0, 0), "ftR": Vector3(-35, 0, 0),
 		"thL": Vector3(-20, 0, 0), "shL": Vector3(-8, 0, 0), "ftL": Vector3(-45, 0, 0),

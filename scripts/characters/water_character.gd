@@ -15,6 +15,9 @@ extends Node3D
 ## turned half a turn so the front ends up on the game's -Z).
 
 const Style = preload("res://scripts/style/style.gd")
+const Figure = preload("res://scripts/characters/figure.gd")
+# Rendering pass options, see scripts/characters/figure.gd.
+const FIGURE := {"shade": 1.3, "sat": 1.05, "lift": 0.2}
 const GLB := "res://assets/characters/water/water.glb"
 
 # ---- pose vector layout
@@ -32,12 +35,12 @@ const NP := SIDE + BLOCK * 2
 # ---- tuning
 const CLOTH_GRAVITY := 15.0
 const KINDS := {
-	# stiff: pull toward the tailored shape per link (1/s). wind: drag from moving through air.
-	"skirt":  {"stiff": [30.0, 15.0, 8.0], "wind": 0.9, "wind_max": 15.0, "damp": 5.0, "col": "lower", "grav": 1.0, "bend": 0.0, "flut": 0.0},
-	"tabard": {"stiff": [16.0, 7.0, 4.0], "wind": 1.0, "wind_max": 16.0, "damp": 4.0, "col": "lower", "grav": 1.0, "bend": 6.0, "flut": 0.15},
-	"tail":   {"stiff": [18.0, 6.0, 3.0, 2.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "core", "grav": 1.0, "bend": 10.0, "flut": 0.3},
-	"obi":    {"stiff": [14.0, 3.0, 1.2, 0.8, 0.6, 0.5], "wind": 1.4, "wind_max": 26.0, "damp": 2.6, "col": "back", "grav": 0.85, "bend": 14.0, "flut": 1.0},
-	"hood":   {"stiff": [10.0, 2.0, 1.0, 0.6, 0.5, 0.4], "wind": 1.8, "wind_max": 30.0, "damp": 2.2, "col": "upper", "grav": 0.7, "bend": 14.0, "flut": 1.0},
+	# stiff: spring toward the tailored shape per link (1/s^2). wind: drag from moving through air.
+	"skirt":  {"stiff": [1800.0, 650.0, 240.0], "wind": 1.3, "wind_max": 17.0, "damp": 5.0, "col": "lower", "grav": 1.0, "bend": 0.0, "flut": 0.0},
+	"tabard": {"stiff": [900.0, 300.0, 120.0], "wind": 1.0, "wind_max": 16.0, "damp": 4.0, "col": "lower", "grav": 1.0, "bend": 6.0, "flut": 0.15},
+	"tail":   {"stiff": [1200.0, 300.0, 90.0, 50.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "core", "grav": 1.0, "bend": 10.0, "flut": 0.3},
+	"obi":    {"stiff": [900.0, 120.0, 30.0, 14.0, 8.0, 6.0], "wind": 1.2, "wind_max": 22.0, "damp": 3.0, "col": "back", "grav": 0.85, "bend": 14.0, "flut": 1.0},
+	"hood":   {"stiff": [700.0, 80.0, 20.0, 10.0, 6.0, 4.0], "wind": 1.5, "wind_max": 26.0, "damp": 2.6, "col": "upper", "grav": 0.7, "bend": 14.0, "flut": 1.0},
 }
 
 var player
@@ -130,6 +133,7 @@ func setup(p) -> void:
 	for a in scene.find_children("*", "AnimationPlayer", true, false):
 		a.queue_free()
 	_restyle(scene)
+	Figure.apply(scene, FIGURE)
 	_read_skeleton()
 	_build_chains()
 	ready_ok = b_pelvis >= 0
@@ -316,8 +320,8 @@ func _pose_idle() -> PackedFloat32Array:
 	p[HROLL] = -0.035 * sin(t * 0.62 + 0.6)
 	p[HPITCH] = 0.03 - 0.01 * br
 	# hands rest low and a little forward, hidden in the sleeves
-	_arm(p, 0, 0.16 + 0.02 * br, -0.17 + 0.015 * s1, 0.34, 0.0, 0.1)
-	_arm(p, 1, 0.20 + 0.02 * br, -0.17 - 0.015 * s1, 0.40, 0.0, 0.1)
+	_arm(p, 0, 0.16 + 0.02 * br, -0.23 + 0.015 * s1, 0.34, 0.0, 0.1)
+	_arm(p, 1, 0.20 + 0.02 * br, -0.23 - 0.015 * s1, 0.40, 0.0, 0.1)
 	_foot(p, 0, 0.015, 0.0, 0.03, 0.0)
 	_foot(p, 1, 0.010, 0.0, -0.04, 0.0)
 	return p
@@ -328,7 +332,7 @@ func _pose_run(speed: float) -> PackedFloat32Array:
 	var k := clampf(speed / 9.0, 0.0, 1.8)
 	var k1 := minf(k, 1.0)
 	var ph := run_phase
-	var lean := 0.07 + 0.20 * minf(k, 1.5)
+	var lean := 0.06 + 0.16 * minf(k, 1.5)
 	p[RPITCH] = lean
 	p[RY] = -(0.015 + 0.03 * k1) + 0.022 * k1 * cos(2.0 * ph + 0.7)
 	p[RYAW] = -0.10 * k1 * sin(ph)
@@ -406,13 +410,14 @@ func _pose_swing(vel_s: Vector3) -> PackedFloat32Array:
 	p[HPITCH] = -0.22
 	p[LEGF] = 1.0
 	# legs trail on the way down, sweep through and kick forward on the way up, tuck at the top
-	var z := lerpf(-0.34, 0.36, asc)
-	var y := lerpf(0.05, 0.16, asc) + 0.26 * tuck
-	_foot(p, 0, 0.01, y + 0.05, z + 0.10, lerpf(0.9, 0.2, asc))
-	_foot(p, 1, 0.01, y, z - 0.10, lerpf(0.9, 0.3, asc))
+	var z := lerpf(-0.42, 0.44, asc)
+	var y := lerpf(0.10, 0.20, asc) + 0.26 * tuck
+	_foot(p, 0, 0.01, y + 0.10, z + 0.16, lerpf(0.9, 0.2, asc))
+	_foot(p, 1, 0.01, y, z - 0.14, lerpf(0.9, 0.3, asc))
+	p[RPITCH] = lerpf(-0.30, 0.25, asc)        # arch back on the drop, pike forward on the rise
 	# the free arm trails behind and out, like a counterweight
 	for s in 2:
-		_arm(p, s, lerpf(-0.75, -0.25, asc), 0.50, 0.22, 0.0, 0.3)
+		_arm(p, s, lerpf(-0.85, -0.2, asc), 0.60, 0.35, 0.0, 0.3)
 	return p
 
 
@@ -434,8 +439,8 @@ func _pose_geyser() -> PackedFloat32Array:
 	p[HPITCH] = -0.28
 	p[SROLL] = 0.10
 	p[LEGF] = 1.0
-	_arm(p, 0, 0.25, 2.25, 0.25, 0.0, -0.3)      # one hand high
-	_arm(p, 1, -0.35, 0.85, 0.20, 0.0, 0.3)      # one low and behind: a spiral
+	_arm(p, 0, 0.30, 2.45, 0.95, 0.0, -0.4)      # one hand high
+	_arm(p, 1, 0.75, 0.35, 1.05, 0.0, 0.3)      # one low and behind: a spiral
 	_foot(p, 0, 0.0, 0.34, 0.18, 0.7)
 	_foot(p, 1, 0.0, 0.02, -0.08, 1.0)
 	return p
@@ -760,8 +765,6 @@ func _spheres() -> void:
 	core.append([c_pel, 0.19])
 	core.append([c_chest, 0.19])
 	back.append([c_pel, 0.20])
-	back.append([xf * (pel.origin + acc[b_pelvis] * Vector3(0, -0.28, -0.03)), 0.215])
-	back.append([xf * (pel.origin + acc[b_pelvis] * Vector3(0, -0.56, -0.07)), 0.25])
 	back.append([c_chest, 0.19])
 	upper.append([c_head, 0.175])
 	upper.append([c_chest, 0.205])
@@ -797,6 +800,8 @@ func _cloth(dt: float, on_floor: bool) -> void:
 	for st in steps:
 		var k := float(st + 1) / steps
 		var x := prev_xf.interpolate_with(xf, k)
+		var pel_xf := x * Transform3D(acc[b_pelvis], G[b_pelvis].origin)
+		var pel_inv := pel_xf.affine_inverse()
 		for ch in chains:
 			var a: Transform3D = x * G[ch.anchor]
 			var kd: Dictionary = ch.k
@@ -813,6 +818,7 @@ func _cloth(dt: float, on_floor: bool) -> void:
 			var bend: float = 1.0 - exp(-kd.bend * h)
 			var flut: float = kd.flut * flutter
 			var cph: float = ch.phase
+			var cone: bool = ch.kind == "obi"
 			pos[0] = a * local[0]
 			for j in range(1, pos.size()):
 				var v := vel[j]
@@ -821,12 +827,12 @@ func _cloth(dt: float, on_floor: bool) -> void:
 				v += (Vector3(0, -grav, 0) + drag) * h
 				if flut > 0.01:
 					# a travelling ripple, so ribbons wave instead of trailing as rods
-					var wv := sin(t * 11.0 - j * 1.15 + cph)
-					v += (side_w * wv + Vector3.UP * (0.6 * cos(t * 8.0 - j * 0.9 + cph))) * (flut * 16.0 * h * float(j) / pos.size())
-				var q := pos[j] + v * h
-				# pull toward the tailored shape (strong near the body, loose at the tip)
+					var wv := sin(t * 8.0 - j * 0.9 + cph)
+					v += (side_w * wv + Vector3.UP * (0.6 * cos(t * 6.0 - j * 0.7 + cph))) * (flut * 5.0 * h * float(j) / pos.size())
+				# spring toward the tailored shape (strong near the body, loose at the tip)
 				var sk: float = stiff[mini(j - 1, stiff.size() - 1)]
-				q = q.lerp(a * local[j], 1.0 - exp(-sk * h))
+				v += (a * local[j] - pos[j]) * minf(sk * h, 0.5 / h)
+				var q := pos[j] + v * h
 				if j >= 2 and bend > 0.0:
 					q = q.lerp(pos[j - 1] * 2.0 - pos[j - 2], bend * 0.5)
 				# length
@@ -843,6 +849,20 @@ func _cloth(dt: float, on_floor: bool) -> void:
 					var ol := off.length_squared()
 					if ol < cr * cr and ol > 0.000001:
 						q = cp + off * (cr / sqrt(ol))
+				if cone:
+					# sashes lie on the coat: keep them outside a cone standing in for the skirt
+					var lp := pel_inv * q
+					var hh := -lp.y
+					if hh > -0.1 and hh < 0.9:
+						var rmin := lerpf(0.13, 0.41, clampf((hh + 0.1) / 0.9, 0.0, 1.0))
+						if lp.z > 0.0:
+							rmin *= 0.65
+						var ex := lp.x / 0.72        # the coat is narrower side to side
+						var rr := sqrt(ex * ex + lp.z * lp.z)
+						if rr < rmin and rr > 0.001:
+							lp.x *= lerpf(1.0, rmin / rr, 0.35)
+							lp.z *= rmin / rr
+							q = pel_xf * lp
 				if on_floor and q.y < floor_y:
 					q.y = floor_y
 				v = (q - pos[j]) / h
@@ -891,7 +911,7 @@ func _cloth_to_bones() -> void:
 			var ob := Basis(_arc(base.y.normalized(), d)) * base
 			if ch.ribbon:
 				# ribbons roll along their length when they fly, so a face always shows
-				var tw: float = flutter * (0.55 * j + 0.5 * sin(t * 6.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
+				var tw: float = flutter * (0.12 * j + 0.35 * sin(t * 5.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
 				ob = Basis(d, tw) * ob
 			G[b] = Transform3D(ob, p0)
 

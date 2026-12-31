@@ -5,9 +5,9 @@ shader_type spatial;
 // a pale core, a lilac body and a violet-grey ink edge, so it reads on bright and dark.
 render_mode unshaded, cull_disabled, depth_draw_never, skip_vertex_transform, shadows_disabled;
 
-uniform vec4 core : source_color = vec4(0.93, 0.89, 1.0, 1.0);
-uniform vec4 body : source_color = vec4(0.72, 0.62, 0.97, 1.0);
-uniform vec4 ink : source_color = vec4(0.37, 0.32, 0.60, 1.0);
+uniform vec4 core : source_color = vec4(0.97, 0.95, 1.0, 1.0);
+uniform vec4 body : source_color = vec4(0.70, 0.58, 0.97, 1.0);
+uniform vec4 ink : source_color = vec4(0.30, 0.25, 0.56, 1.0);
 uniform float width = 0.14;
 uniform float alpha = 1.0;
 // Visible window along the stroke, in UV.x.
@@ -21,8 +21,10 @@ uniform float dash_fill = 0.7;
 uniform float scroll = 0.0;
 uniform float edge = 0.34;        // share of the half width taken by the ink edge
 uniform float tip_bright = 0.8;
-uniform float far_boost = 0.0;
-uniform float near_fade = 2.6;   // fully visible beyond this distance from the lens    // > 0: widen with distance so it stays readable far away
+uniform float far_boost = 0.0;    // > 0: widen with distance so it stays readable far away
+uniform float near_fade = 2.6;    // fully visible beyond this distance from the lens
+uniform float max_ang = 0.05;     // widest the stroke may look: width <= distance * max_ang, so a
+                                  // stroke passing the lens never balloons into a soft slab
 
 varying float v_near;
 
@@ -36,6 +38,7 @@ void vertex() {
 	float l = length(side);
 	side = l > 0.0001 ? side / l : vec3(0.0);
 	float w = width * (1.0 + far_boost * max(dist - 12.0, 0.0));
+	w = min(w, dist * max_ang);
 	// Fade out right in front of the lens (the camera flies through its own wake).
 	v_near = smoothstep(near_fade * 0.3, near_fade, dist);
 	wp += side * (UV.y - 0.5) * w;

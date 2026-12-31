@@ -11,6 +11,9 @@ extends Node3D
 ## Model space: feet at y = 0, facing -Z, +X is the character's right.
 
 const Style = preload("res://scripts/style/style.gd")
+# Rendering pass options, see scripts/characters/figure.gd.
+const FIGURE := {"shade": 1.35, "sat": 1.15}
+const Figure = preload("res://scripts/characters/figure.gd")
 const GLB := "res://assets/characters/air/air.glb"
 
 const HIP_Y := 0.985
@@ -103,6 +106,7 @@ class Ribbon:
 	var seed := 0.0
 	var breeze := 0.5                    # the air around this character is never quite still
 	var floor_y := -1e9                  # world height the cloth may not sink below
+	var stiff := 0.0                     # 0..1: resists folding (coat cloth is heavier than scarf silk)
 	var slide_back := false              # collisions push the cloth straight back (keeps coat tails tidy)
 
 	func _init() -> void:
@@ -157,6 +161,18 @@ class Ribbon:
 						else:
 							pos[i - 1] += corr * 0.5
 							pos[i] -= corr * 0.5
+				if stiff > 0.0:
+					var min_l := seg * 2.0 * stiff
+					for i in range(2, n):
+						var d2 := pos[i] - pos[i - 2]
+						var l2 := d2.length()
+						if l2 < min_l and l2 > 1e-5:
+							var c2 := d2 * ((min_l - l2) / l2)
+							if i == 2:
+								pos[i] += c2
+							else:
+								pos[i - 2] -= c2 * 0.3
+								pos[i] += c2 * 0.7
 				for i in range(1, n):
 					var q := pos[i]
 					for k in range(0, spheres.size(), 2):
@@ -318,6 +334,7 @@ func setup(p) -> void:
 			if m is BaseMaterial3D:
 				colors[String(m.resource_name)] = m.albedo_color
 	Style.restyle(scene)
+	Figure.apply(scene, FIGURE)
 	if parts.has("swatch"):
 		parts["swatch"].visible = false
 	var cloth := {"double_sided": true, "local": true}
@@ -329,9 +346,10 @@ func setup(p) -> void:
 	scarf.breeze = 1.5
 	scarf.twist = 1.0
 	scarf.fork = 3
+	scarf.stiff = 0.5
 	scarf.push = 1.2
-	scarf.mat = Style.wash_ex(colors.get("scarf", Color(1.0, 0.97, 0.92)), bright)
-	scarf.mat_tip = Style.wash_ex(colors.get("accent", Color(1.0, 0.69, 0.12)), bright)
+	scarf.mat = Figure.mat(Style.wash_ex(colors.get("scarf", Color(1.0, 0.97, 0.92)), bright), FIGURE)
+	scarf.mat_tip = Figure.mat(Style.wash_ex(colors.get("accent", Color(1.0, 0.69, 0.12)), bright), FIGURE)
 	for i in scarf.n:
 		var u := float(i) / (scarf.n - 1)
 		scarf.widths.append(0.045 + 0.05 * sin(PI * minf(1.0, u * 1.5 + 0.1)) * (1.0 - 0.2 * u))
@@ -344,14 +362,15 @@ func setup(p) -> void:
 		tl.gravity = 24.0
 		tl.drag = 1.9
 		tl.slide_back = true
-		tl.flutter = 0.45
+		tl.stiff = 0.94
+		tl.flutter = 0.22
 		tl.push = 5.0
-		tl.root_hold = 0.75
+		tl.root_hold = 0.6
 		tl.seed = 1.3 + i * 2.1
-		tl.mat = Style.wash_ex(colors.get("tunic", Color(0.8, 0.7, 0.94)), cloth)
+		tl.mat = Figure.mat(Style.wash_ex(colors.get("tunic", Color(0.8, 0.7, 0.94)), cloth), FIGURE)
 		add_child(tl.inst)
 		tails.append(tl)
-	mat_membrane = Style.wash_ex(colors.get("membrane", Color(0.8, 0.74, 0.94)), cloth)
+	mat_membrane = Figure.mat(Style.wash_ex(colors.get("membrane", Color(0.8, 0.74, 0.94)), cloth), FIGURE)
 
 	membrane_mesh = ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
@@ -878,14 +897,18 @@ func _cloth(dt: float, vel: Vector3, on_floor: bool) -> void:
 			body_s, air)
 	scarf.build(inv, tb.x, t, air)
 	var legs := [pelvis.origin + pb.z * 0.02, 0.17]
+	var swing := [0.0, 0.0]
+	var k := 0
 	for sd in ["L", "R"]:
 		var th: Transform3D = w * parts["thigh_" + sd].global_transform
-		legs.append_array([th * Vector3(0, -0.2, 0), 0.12, th * Vector3(0, -0.42, 0), 0.11])
-		var sh: Transform3D = w * parts["shin_" + sd].global_transform
-		legs.append_array([sh * Vector3(0, -0.12, 0), 0.125])
+		legs.append_array([th * Vector3(0, -0.2, 0), 0.115])
+		# How far this thigh swings behind the hips: the tail on that side is lifted clear of it.
+		var dl: Vector3 = parts["thigh_" + sd].quaternion * Vector3.DOWN
+		swing[k] = clampf(atan2(dl.z, -dl.y), 0.0, 1.2)
+		k += 1
 	for i in 2:
 		var sg := -1.0 if i == 0 else 1.0
 		var anchor := pelvis * Vector3(sg * 0.066, 0.085, 0.10)
-		var dir := (pb * Vector3(sg * 0.12, -1.0, 0.55)).normalized()
+		var dir := (pb * Vector3(sg * 0.12, -1.0, 0.5 + 0.85 * tan(swing[i] * 0.8))).normalized()
 		tails[i].step(dt, t, anchor, dir, pb.x, pb.z, legs, air)
 		tails[i].build(inv, pb.x, t, air)

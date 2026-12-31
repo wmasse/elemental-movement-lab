@@ -3,6 +3,7 @@ extends "res://scripts/elements/base.gd"
 
 const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
 
+var build_cost := 4.0       # pillar and ramp are nearly free: earth is the builder
 var pillar_height := 6.0
 var pillar_width := 3.2
 var pillar_lift := 19.5    # just enough to ride the pillar up and land on top
@@ -74,6 +75,7 @@ func on_land(_vel: Vector3) -> void:
 	Fx.damage_radius(p.get_tree(), p.feet(), 7.0, 80.0, "slam")
 	var floor_n: Vector3 = p.get_floor_normal() if p.is_on_floor() else Vector3.UP
 	EarthFx.slam_land(p.get_parent(), p.feet(), floor_n, 7.0)
+	p.fx_event("slam", [p.feet(), floor_n])
 	var dir = p.wish_dir
 	if dir == Vector3.ZERO:
 		dir = p.flat_forward()
@@ -91,7 +93,7 @@ func _pillar() -> void:
 		res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 5.0)
 		if res.is_empty():
 			return
-	if not p.spend(30.0):
+	if not p.spend(build_cost):
 		return
 	var pos: Vector3 = res.position
 	var n: Vector3 = res.normal
@@ -112,9 +114,10 @@ func _pillar() -> void:
 	var size := Vector3(pillar_width, pillar_height, pillar_width)
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, pos - n * pillar_height * 0.5),
 		size, "earth", 150.0, -1.0, "pillar")
-	s.create_tween().tween_property(s, "global_position", pos + n * pillar_height * 0.5, 0.22)
+	Fx.rise(s, pos + n * pillar_height * 0.5, 0.22)
 	EarthFx.cast(p.get_parent(), p.hand_position(), pos)
 	EarthFx.build_burst(p.get_parent(), pos, n, pillar_width * 0.6)
+	p.fx_event("build", [pos, n, pillar_width * 0.6, Vector3.ZERO, 0.0])
 
 	# Standing on the spot it erupts from: get thrown along the surface normal.
 	var rel = p.feet() - pos
@@ -136,7 +139,8 @@ func _pillar() -> void:
 		p.add_collision_exception_with(s)
 		var body_id: int = p.get_instance_id()
 		var s_id: int = s.get_instance_id()
-		p.get_tree().create_timer(0.5).timeout.connect(func():
+		# Counted in physics ticks, like the rise itself, so a slow frame cannot end it early.
+		p.get_tree().create_timer(0.5, true, true).timeout.connect(func():
 			var b = instance_from_id(body_id)
 			var st = instance_from_id(s_id)
 			if b != null and st != null:
@@ -151,7 +155,7 @@ func _ramp() -> void:
 		res = p.ray(top, top + Vector3.DOWN * 10.0)
 		if res.is_empty():
 			return
-	if not p.spend(30.0):
+	if not p.spend(build_cost):
 		return
 	since_cast = 0.0
 	vis_target = res.position
@@ -161,6 +165,7 @@ func _ramp() -> void:
 	var center = res.position + slope_dir * (ramp_length * 0.5) - bs.y * (thick * 0.5) - Vector3.UP * 0.15
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, center - Vector3.UP * 3.0),
 		Vector3(ramp_width, thick, ramp_length), "earth", 150.0, -1.0, "ramp")
-	s.create_tween().tween_property(s, "global_position", center, 0.18)
+	Fx.rise(s, center, 0.18)
 	EarthFx.cast(p.get_parent(), p.hand_position(), res.position)
 	EarthFx.build_burst(p.get_parent(), res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5)
+	p.fx_event("build", [res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5])

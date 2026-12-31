@@ -12,6 +12,9 @@ extends Node3D
 ## driven by damped springs so they stream and lag behind the motion.
 
 const Style = preload("res://scripts/style/style.gd")
+# Rendering pass options, see scripts/characters/figure.gd.
+const FIGURE := {"shade": 1.2, "lift": 0.37, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
+const Figure = preload("res://scripts/characters/figure.gd")
 const GLB := "res://assets/characters/ice/ice.glb"
 
 # rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
@@ -30,7 +33,8 @@ const TAIL_N := {
 	"BR": Vector3(0.5, 0, 0.87), "BL": Vector3(-0.5, 0, 0.87),
 }
 
-static var _template: Node3D
+# No static template node: a Node held in a static is never freed and crashed the exported
+# build on exit (heap corruption). The glb is small, so it is simply loaded per instance.
 
 var player
 var rig: Node3D
@@ -81,15 +85,14 @@ func setup(p) -> void:
 	rig = Node3D.new()
 	rig.position = Vector3(0, -0.9, 0)
 	add_child(rig)
-	if _template == null or not is_instance_valid(_template):
-		_template = _load_glb(GLB)
-	if _template == null:
+	var model: Node3D = _load_glb(GLB)
+	if model == null:
 		push_warning("ice character: could not load " + GLB)
 		return
-	var model: Node3D = _template.duplicate()
 	rig.add_child(model)
 	Style.restyle(model)
 	_materials(model)
+	Figure.apply(model, FIGURE)
 	for name: String in ["pelvis", "torso", "head", "arm_u_R", "arm_l_R", "hand_R", "arm_u_L", "arm_l_L", "hand_L",
 			"leg_u_R", "leg_l_R", "foot_R", "blade_R", "leg_u_L", "leg_l_L", "foot_L", "blade_L"]:
 		n[name] = model.find_child(name, true, false)

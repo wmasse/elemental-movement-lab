@@ -46,8 +46,8 @@ void sky() {
 
 	vec3 sd = normalize(sun_dir);
 	float sdot = dot(dir, sd);
-	col = mix(col, mix(col, sun_col, 0.35), smoothstep(0.972, 0.974, sdot));
-	col = mix(col, sun_col, smoothstep(0.9930, 0.9936, sdot));
+	col = mix(col, mix(col, sun_col, 0.28), smoothstep(0.9960, 0.9964, sdot));
+	col = mix(col, sun_col, smoothstep(0.9984, 0.9987, sdot));
 
 	if (dir.y > -0.02) {
 		for (int layer = 0; layer < 3; layer++) {

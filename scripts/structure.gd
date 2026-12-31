@@ -7,6 +7,8 @@ extends StaticBody3D
 
 signal destroyed(melted: bool)  # emitted once when the piece starts to break or melt
 
+const NetHook = preload("res://scripts/net/hook.gd")   # multiplayer bridge; does nothing in solo play
+
 var element := "earth"
 var kind := ""
 var size := Vector3.ONE
@@ -20,6 +22,11 @@ var dying := false
 func _ready() -> void:
 	add_to_group("structure")
 	add_to_group(element)
+
+
+func _exit_tree() -> void:
+	if not dying and is_queued_for_deletion():
+		NetHook.freed(self)
 
 
 func _physics_process(delta: float) -> void:
@@ -48,9 +55,12 @@ func hit(amount: float, by: String) -> void:
 				hp -= amount
 				if hp <= 0.0:
 					destroy(false)
+				else:
+					NetHook.damaged(self)
 
 
 func freeze() -> void:
+	NetHook.froze(self)
 	var fx = load("res://scripts/fx.gd")
 	remove_from_group(element)
 	element = "ice"
@@ -68,10 +78,12 @@ func destroy(leave_puddle := false) -> void:
 	if dying:
 		return
 	dying = true
+	NetHook.destroyed(self, leave_puddle)
 	for c in get_children():
 		if c is CollisionShape3D:
 			c.set_deferred("disabled", true)
-	if leave_puddle:
+	# Online, only the player who melted the piece makes the puddle; it then appears for everyone.
+	if leave_puddle and not NetHook.applying():
 		_try_puddle()
 	destroyed.emit(leave_puddle)
 	var t := create_tween()

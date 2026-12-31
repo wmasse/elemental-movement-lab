@@ -42,6 +42,7 @@ const GENERAL := [
 	["Backspace", "Restart run"],
 	["R", "Respawn"], ["T", "Clear builds"], ["F", "Infinite energy"],
 	["Esc", "Free the mouse"], ["H", "Hide this list"],
+	["F1", "Play together"],
 ]
 
 var player
@@ -65,6 +66,7 @@ var el_pop := 0.0
 var clock := 0.0
 var finish_t := 0.0
 var _h_was_down := false
+var _ext                # scripts/ultimates/hud_ext.gd: ult meter + pickup buffs (null if absent)
 
 
 func _ready() -> void:
@@ -268,6 +270,11 @@ func _draw_hud() -> void:
 	_draw_marker()
 	_draw_crosshair()
 	_draw_badge(main_c, acc_c)
+	# Ult meter + pickup buff chips, under the energy cells. Guarded: no file, no change.
+	if _ext == null and ResourceLoader.exists("res://scripts/ultimates/hud_ext.gd"):
+		_ext = load("res://scripts/ultimates/hud_ext.gd").new()
+	if _ext != null:
+		_ext.draw(self, main_c, acc_c)
 	_draw_speed(main_c, acc_c)
 	if mode != null and not mode.points.is_empty():
 		_draw_clock(main_c)

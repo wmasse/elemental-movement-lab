@@ -4,3 +4,5 @@
 # Dev capture scripts and agent brief hold machine-specific paths
 tools/*_capture.gd
 tools/AGENT_BRIEF.md
+# Installer / export output
+build/

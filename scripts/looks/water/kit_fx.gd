@@ -7,13 +7,16 @@ const WaterFx = preload("res://scripts/looks/water/water_fx.gd")
 const Tendril = preload("res://scripts/looks/water/tendril.gd")
 const Drops = preload("res://scripts/looks/water/drops.gd")
 const Geyser = preload("res://scripts/looks/water/geyser.gd")
+const Wake = preload("res://scripts/looks/water/wake.gd")
 
 const SPRAY_FROM := 13.0       # speed (m/s) where the spray trail starts
 
 var p
 var tendril
 var drops
+var wake
 var _spray := 0.0
+var _last_at := Vector3.ZERO
 
 
 func setup(player) -> void:
@@ -25,6 +28,8 @@ func setup(player) -> void:
 	tendril = Tendril.new()
 	tendril.drops = drops
 	add_child(tendril)
+	wake = Wake.new()
+	add_child(wake)
 
 
 func _ready() -> void:
@@ -40,6 +45,7 @@ func cast(anchor: Vector3, zip: bool) -> void:
 	if not hit.is_empty():
 		n = hit.normal
 	tendril.world = p.get_parent()
+	tendril.ray_fn = p.ray
 	tendril.cast(hand, anchor, n, zip)
 
 
@@ -64,18 +70,39 @@ func geyser(base: Vector3, grounded: bool) -> void:
 
 func update(delta: float, tension: float, zip: bool) -> void:
 	tendril.update(delta, p.hand_position(), tension, zip)
-	# light spray off a fast-moving waterbender
+	# Spray off a fast-moving waterbender: two fans of beads thrown out to the sides (a wake the chase
+	# camera sees on both sides of the body) plus a few off the hands and hem.
 	var v: Vector3 = p.velocity
 	var sp := v.length()
 	if sp > SPRAY_FROM:
-		_spray += delta * clampf((sp - SPRAY_FROM) * 1.8, 0.0, 36.0)
+		var amt := clampf((sp - SPRAY_FROM) / 14.0, 0.0, 1.0)
+		_spray += delta * lerpf(14.0, 80.0, amt)
 		var at: Vector3 = p.visual_position()
-		var back := -v / sp
+		var fwd := v / sp
+		var side := fwd.cross(Vector3.UP)
+		if side.length() < 0.1:
+			side = Vector3.RIGHT
+		side = side.normalized()
+		var up := side.cross(fwd)
+		var hand: Vector3 = p.hand_position()
 		while _spray >= 1.0:
 			_spray -= 1.0
-			var off := Vector3(randf_range(-0.35, 0.35), randf_range(-0.85, 0.3), randf_range(-0.35, 0.35))
-			drops.emit(at + off + back * 0.3,
-				v * randf_range(0.25, 0.55) + Vector3(randf_range(-1.5, 1.5), randf_range(0.5, 2.5), randf_range(-1.5, 1.5)),
-				randf_range(0.06, 0.15), randf_range(0.35, 0.6), randf_range(0.3, 1.0))
+			var sgn := 1.0 if randf() < 0.5 else -1.0
+			var from := at + side * sgn * randf_range(0.25, 0.5) + up * randf_range(-0.8, 0.35)
+			if randf() < 0.25:
+				from = hand + Vector3(randf_range(-0.1, 0.1), randf_range(-0.1, 0.1), randf_range(-0.1, 0.1))
+			# carried along with most of the player's speed, so the beads peel away sideways
+			# instead of flying straight back into the lens
+			var vel := v * randf_range(0.62, 0.9) + side * sgn * randf_range(1.5, 5.0) * (0.6 + amt) \
+					+ up * randf_range(-0.5, 3.2)
+			drops.emit(from, vel, randf_range(0.07, 0.14) * (0.8 + 0.4 * amt), randf_range(0.4, 0.75), randf_range(0.25, 1.0))
 	else:
 		_spray = 0.0
+	var here: Vector3 = p.visual_position()
+	if here.distance_to(_last_at) > 6.0:
+		wake.clear()               # respawn / teleport: do not smear a ribbon across the map
+	_last_at = here
+	var wk := clampf((sp - SPRAY_FROM) / 12.0, 0.0, 1.0)
+	if tendril.state != 0:
+		wk = 0.0                   # on the rope the tendril is the star (and an arc throws the fins about)
+	wake.update(delta, here, v, wk)

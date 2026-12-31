@@ -47,7 +47,7 @@ func enter() -> void:
 
 func exit() -> void:
 	trailing = false
-	IceFx.get_inst().kit_stop()
+	IceFx.get_inst().kit_stop(p)
 
 
 func frame(delta: float) -> void:
@@ -91,6 +91,7 @@ func physics(delta: float) -> void:
 			d = p.flat_forward()
 		p.set_hv(d * maxf(p.hv().length(), clampf(p.hv().length() + dash_add, dash_speed, dash_cap)))
 		IceFx.get_inst().dash(p, d)
+		p.fx_event("dash", [d])
 
 
 func _start_trail() -> void:
@@ -126,13 +127,17 @@ func _extend(delta: float) -> void:
 		# Hug the ground instead of burrowing under it.
 		var g = p.ray(nh + Vector3.UP * 1.5, nh + Vector3.DOWN * 0.5)
 		if not g.is_empty() and not g.collider.is_in_group("ice"):
-			nh.y = maxf(nh.y, g.position.y + 0.06)
+			# ...but never steeper than the path can climb: against a rock wall the piece would
+			# otherwise tilt up through whoever is standing on it.
+			nh.y = minf(maxf(nh.y, g.position.y + 0.06), maxf(nh.y, head.y + SEG * tan(max_pitch)))
 		var d2 = (nh - head).normalized()
 		var bs = Basis.looking_at(d2, Vector3.UP)
 		var center = (head + nh) * 0.5 - bs.y * 0.15
 		# Visual only: tell the look how this piece joins the previous one.
 		var under = p.ray(center + Vector3.UP * 0.3, center + Vector3.DOWN * 4.0)
 		var clearance := 99.0 if under.is_empty() else float(center.y - under.position.y)
+		# For other players: enough to rebuild the same joined-up piece on their screen.
+		Fx.build_extra = [_chain == null, Transform3D(bs, nh), head.distance_to(nh), clearance]
 		_chain = IceLook.path_next(_chain, Transform3D(bs, nh), Transform3D(bs, center), head.distance_to(nh), clearance)
 		Fx.box_structure(p.structures_root, Transform3D(bs, center),
 			Vector3(trail_width, 0.3, SEG + 0.4), "ice", 1.0, trail_life, "path")
@@ -162,6 +167,7 @@ func _wall() -> void:
 	since_cast = 0.0
 	vis_target = center
 	IceFx.get_inst().cast_wall(p, center, bs, wall_width, wall_height)
+	p.fx_event("wall", [center, bs, wall_width, wall_height])
 
 
 func _sheet() -> void:
@@ -177,3 +183,4 @@ func _sheet() -> void:
 	since_cast = 0.0
 	vis_target = res.position
 	IceFx.get_inst().cast_sheet(p, res.position, sheet_radius)
+	p.fx_event("sheet", [res.position, sheet_radius])

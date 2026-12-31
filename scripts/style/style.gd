@@ -30,6 +30,15 @@ extends RefCounted
 ##                                       otherwise the pattern swims across it
 ##       "double_sided": bool (false)    no backface culling (cloth, capes, leaves)
 ##       "ink": bool (true)              false = the outline pass ignores this surface
+##       "figure": bool (false)          CHARACTERS: outline this surface with "figure lines":
+##                                       width fixed in the world (~1.1 cm, never wider than a
+##                                       normal line), fully opaque, inner creases fading as
+##                                       the figure gets small on screen. Normal lines keep
+##                                       their pixel width, which at gameplay distance covers
+##                                       a small hero in wide half-transparent bands and made
+##                                       the heroes look see-through. The map is unaffected.
+##                                       (Implemented as ink = 0.6 in the roughness channel;
+##                                       scripts/characters/figure.gd applies it to a rig.)
 ##       "priority": int (0)             render_priority (transparent sorting)
 ##
 ##   Style.wash_unique(color, opts := {}) -> ShaderMaterial
@@ -209,6 +218,8 @@ static func _make(color: Color, opts: Dictionary) -> ShaderMaterial:
 		m.set_shader_parameter("variation", float(opts["variation"]))
 	if not opts.get("ink", true):
 		m.set_shader_parameter("ink", 0.0)
+	elif opts.get("figure", false):
+		m.set_shader_parameter("ink", 0.6)
 	if opts.has("priority"):
 		m.render_priority = int(opts["priority"])
 	return m

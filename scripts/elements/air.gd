@@ -20,7 +20,7 @@ const AirFx = preload("res://scripts/looks/air/air_fx.gd")
 const AirTrail = preload("res://scripts/looks/air/trail.gd")
 var _trails: Array = []       # [left hand, right hand, body]
 var _wisp_t := 0.0
-var _wisp_side := 1.0
+var _glide_mix := 0.0
 
 
 func title() -> String:
@@ -50,9 +50,10 @@ func enter() -> void:
 		_trails[i].swirl_speed = -15.0 if i == 0 else 15.0
 		_trails[i].swirl_phase = i * 2.0
 	_trails[2].life = 0.22
-	_trails[2].width = 0.1
-	_trails[2].swirl_radius = 0.45
-	_trails[2].swirl_speed = 24.0
+	_trails[2].width = 0.34
+	_trails[2].swirl_radius = 0.5
+	_trails[2].swirl_speed = 20.0
+	_trails[2].spread0 = 0.7
 
 
 func exit() -> void:
@@ -76,27 +77,32 @@ func frame(delta: float) -> void:
 	var ax := fwd.cross(Vector3.UP)
 	ax = ax.normalized() if ax.length() > 0.05 else right
 	var ay := ax.cross(fwd).normalized()
+	# Ribbons are held to about 4.5 m whatever the speed, so they end before the chase camera
+	# (5.5 m behind) instead of running into the lens.
+	var keep := clampf(4.5 / maxf(speed, 1.0), 0.12, 0.5)
+	var fast: bool = speed > 13.0 and not gliding
+	_glide_mix = move_toward(_glide_mix, 1.0 if gliding else 0.0, delta * 5.0)
 	for i in 2:
 		var sgn := -1.0 if i == 0 else 1.0
-		_trails[i].on = gliding and speed > 3.0
-		_trails[i].push(pos + right * sgn * 0.85 + Vector3(0, 0.35, 0), delta, ax, ay)
-	var fast: bool = speed > 13.0 and not gliding
+		_trails[i].on = (gliding and speed > 3.0) or fast
+		_trails[i].life = keep
+		_trails[i].width = lerpf(0.28, 0.36, _glide_mix)
+		_trails[i].strength = lerpf(clampf((speed - 13.0) / 10.0, 0.4, 0.8), 0.9, _glide_mix)
+		_trails[i].push(pos + right * sgn * lerpf(0.5, 0.85, _glide_mix) + Vector3(0, lerpf(0.45, 0.35, _glide_mix), 0), delta, ax, ay)
 	_trails[2].on = fast
-	_trails[2].strength = clampf((speed - 13.0) / 10.0, 0.35, 0.75)
+	_trails[2].life = keep
+	_trails[2].strength = clampf((speed - 13.0) / 10.0, 0.35, 0.8)
 	_trails[2].push(pos + Vector3(0, 0.1, 0), delta, ax, ay)
 
+	# Wind lines: curled streaks left in the world AHEAD and to the sides, so you (and then the
+	# camera) fly past them rather than through them.
 	_wisp_t -= delta
-	if _wisp_t <= 0.0 and speed > 3.0:
-		var back := -vel / speed
-		if gliding:
-			_wisp_t = 0.3
-			_wisp_side = -_wisp_side
-			var at: Vector3 = pos + right * _wisp_side * randf_range(0.9, 1.5) + Vector3(0, randf_range(0.0, 0.7), 0)
-			AirFx.wisp(p.get_parent(), at, back, randf_range(2.6, 3.8), 0.13, 0.9, 0.8)
-		elif fast:
-			_wisp_t = 0.42
-			var side := right * randf_range(-1.3, 1.3) + Vector3(0, randf_range(-0.2, 1.0), 0)
-			AirFx.wisp(p.get_parent(), pos + side, back, randf_range(2.2, 3.2), 0.1, 0.8, 0.6)
+	if _wisp_t <= 0.0 and speed > 3.0 and (gliding or fast):
+		_wisp_t = 0.3 if gliding else 0.2
+		var a := randf() * TAU
+		var rad := randf_range(1.7, 3.0) if gliding else randf_range(2.4, 3.8)
+		var off := (ax * cos(a) + ay * maxf(sin(a), -0.2)) * rad
+		AirFx.wisp(p.get_parent(), pos + fwd * speed * 0.3 + off, -fwd, randf_range(2.6, 3.8), 0.15 if gliding else 0.11, 0.9, 0.5, a + PI * 0.5)
 
 
 func gravity_scale() -> float:
@@ -114,6 +120,7 @@ func air_jump() -> bool:
 		var sp = maxf(p.hv().length() + air_jump_push, 8.0)
 		p.set_hv(p.hv().lerp(p.wish_dir * sp, 0.6))
 	AirFx.jump(p.get_parent(), p.feet(), p.velocity)
+	p.fx_event("jump", [p.feet(), p.velocity])
 	return true
 
 
@@ -136,6 +143,7 @@ func physics(delta: float) -> void:
 		var d = p.cam_forward()
 		p.velocity = d * maxf(p.velocity.length() + 5.0, dash_speed)
 		AirFx.dash(p.get_parent(), p.global_position, d, p.velocity.length())
+		p.fx_event("dash", [p.global_position, d, p.velocity.length()])
 
 	var can_glide: bool = gliding or p.infinite_energy or p.energy >= 5.0  # needs a little energy to start
 	gliding = Input.is_action_pressed("ability_2") and not p.is_on_floor() and can_glide and p.drain(8.0 * delta)

@@ -3,6 +3,7 @@ extends RefCounted
 
 const StructureScript = preload("res://scripts/structure.gd")
 const UpdraftScript = preload("res://scripts/updraft.gd")
+const NetHook = preload("res://scripts/net/hook.gd")   # multiplayer bridge; does nothing in solo play
 
 const COLORS := {
 	"earth": Color(0.56, 0.41, 0.26),
@@ -13,6 +14,10 @@ const COLORS := {
 }
 const ALPHA := {"earth": 1.0, "ice": 0.8, "air": 0.3, "fire": 0.9, "water": 0.6}
 const MAX_STRUCTURES := 220
+
+## Optional visual data for the piece about to be built, sent to other players with it
+## (the ice kit uses it so remote ice paths join up like local ones). Cleared on use.
+static var build_extra = null
 
 
 static func mat(color: Color, alpha := 1.0, glow := 0.0) -> StandardMaterial3D:
@@ -81,10 +86,15 @@ static func _finish(root: Node, s: Node3D, xf: Transform3D) -> void:
 	root.add_child(s)
 	s.global_transform = xf
 	s.reset_physics_interpolation()
-	if root.get_child_count() > MAX_STRUCTURES:
-		var oldest = root.get_child(0)
-		if oldest.has_method("destroy"):
-			oldest.destroy(false)
+	NetHook.built(s, xf, build_extra)
+	build_extra = null
+	# Online, only the machine that built the piece trims the oldest one (everyone is told).
+	if root.get_child_count() > MAX_STRUCTURES and not NetHook.applying():
+		# The oldest piece that is not already on its way out (so fast building cannot outrun the cap).
+		for oldest in root.get_children():
+			if oldest.has_method("destroy") and not oldest.dying:
+				oldest.destroy(false)
+				break
 
 
 ## kind: what the piece is, so looks can style it ("pillar", "ramp", "path", "wall", ...).
@@ -146,6 +156,22 @@ static func updraft(root: Node, pos: Vector3) -> void:
 	a.get_node("Visual").position = Vector3(0, 12, 0)
 	root.add_child(a)
 	a.global_position = pos
+	NetHook.built(a, Transform3D(Basis.IDENTITY, pos))
+
+
+## Slide a freshly built piece into place (earth rising out of the ground).
+static func rise(s: Node3D, to: Vector3, dur: float) -> void:
+	NetHook.rising(s, to, dur)
+	# Moved on physics ticks, in step with the bodies it can touch: at a low frame rate an
+	# idle-time tween would jump the piece metres at once, straight through a player.
+	s.create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS).tween_property(s, "global_position", to, dur)
+
+
+## Remove built pieces. Solo: all of them. In an online game: only the ones you built.
+static func clear_builds(root: Node) -> void:
+	for c in root.get_children():
+		if not NetHook.keeps(c):
+			c.queue_free()
 
 
 ## Hit every built structure near a point. `by` is fire / earth / slam / ice.

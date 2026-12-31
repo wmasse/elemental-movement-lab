@@ -230,6 +230,26 @@ func _points() -> Array:
 	return [hands[0], hands[1], feet[0], feet[1]]
 
 
+## Flame directions for [left hand, right hand, left foot, right foot] while thrusting along `axis`.
+## The flames do not point straight back: the chase camera sits exactly behind the thrust, and a flame
+## seen end-on is a ringed disc. Hands fan out sideways and feet out and down, so from behind they
+## are long tongues in a V that frame the character instead of covering it.
+func _splay(axis: Vector3, hand_out: float, hand_down: float, foot_out: float, foot_down: float) -> Array:
+	var right := axis.cross(Vector3.UP)
+	if right.length_squared() < 0.01:
+		right = p.model.get_global_transform_interpolated().basis.x
+	right = right.normalized()
+	var down := axis.cross(right).normalized()
+	if down.y > 0.0:
+		down = -down
+	return [
+		(-axis - right * hand_out + down * hand_down).normalized(),
+		(-axis + right * hand_out + down * hand_down).normalized(),
+		(-axis - right * foot_out + down * foot_down).normalized(),
+		(-axis + right * foot_out + down * foot_down).normalized(),
+	]
+
+
 # ---------------------------------------------------------------- per frame
 
 func update(delta: float) -> void:
@@ -260,29 +280,34 @@ func update(delta: float) -> void:
 	# Target strength and direction for hands (0, 1) and feet (2, 3).
 	var hp := 0.0
 	var fp := 0.0
-	var hd := Vector3.DOWN
 	var fd := Vector3.DOWN
+	var dirs := [Vector3.DOWN, Vector3.DOWN, Vector3.DOWN, Vector3.DOWN]
+	var foot_size := 1.0
 	if burn_on:
 		hp = 1.5
 		fp = 1.3
-		hd = -kit.burn_dir
-		fd = hd
+		dirs = _splay(kit.burn_dir, 0.42, 0.06, 0.2, 0.34)
 	else:
 		if jet_on:
 			var spool := clampf(kit.jet_time / kit.jet_spool, 0.0, 1.0)
 			# Ignition overshoots, then the flame grows as the jet spools up.
 			hp = lerpf(0.42, 1.0, spool * spool * (3.0 - 2.0 * spool)) + _kick * _kick * 0.6
-			hd = -kit.jet_dir
-			fp = 0.34 * spool
-			fd = hd
+			fp = 0.4 * spool
+			dirs = _splay(kit.jet_dir, 0.58, 0.1, 0.22, 0.3)
 		if hover_on:
 			# Hover sputters: short, uneven coughs rather than a clean burn.
 			var cough := 0.8 + 0.2 * sin(_t * 29.0) * sin(_t * 17.3) - 0.22 * maxf(0.0, sin(_t * 7.1) * sin(_t * 11.7) - 0.55) * 2.2
-			fp = 0.78 * cough
+			fp = 1.0 * cough
+			foot_size = 1.3
 			fd = (Vector3.DOWN - p.hv() * 0.012).normalized()
+			# Feet thrust down and a little apart, so two separate tongues show under the body.
+			var rt: Vector3 = p.model.get_global_transform_interpolated().basis.x.normalized()
+			dirs[2] = (fd - rt * 0.16).normalized()
+			dirs[3] = (fd + rt * 0.16).normalized()
 			if not jet_on:
-				hp = 0.3 * cough
-				hd = fd
+				hp = 0.42 * cough
+				dirs[0] = (fd - rt * 0.3).normalized()
+				dirs[1] = (fd + rt * 0.3).normalized()
 	# A starving flame cuts in and out.
 	var starve := 1.0
 	if low > 0.0:
@@ -293,7 +318,8 @@ func update(delta: float) -> void:
 	for i in 4:
 		var e: Dictionary = _em[i]
 		var target := (hp if i < 2 else fp) * starve
-		var dir := hd if i < 2 else fd
+		var dir: Vector3 = dirs[i]
+		var esize: float = e.size * (foot_size if i >= 2 else 1.0)
 		var rate := 16.0 if target > e.pw else 9.0
 		e.pw = lerpf(e.pw, target, 1.0 - exp(-rate * delta))
 		any = maxf(any, e.pw)
@@ -317,7 +343,7 @@ func update(delta: float) -> void:
 		var bend: Vector3 = (bs.inverse() * (e.tail - e.dir)) * 0.9
 		bend.z = 0.0
 		var pw: float = e.pw
-		var rad: float = FLAME_RADIUS * e.size * lerpf(1.0, 0.5, low) * (0.7 + 0.3 * minf(pw, 1.0)) * (1.0 + 0.2 * maxf(pw - 1.0, 0.0))
+		var rad: float = FLAME_RADIUS * esize * lerpf(1.0, 0.5, low) * (0.7 + 0.3 * minf(pw, 1.0)) * (1.0 + 0.2 * maxf(pw - 1.0, 0.0))
 		var cols := [
 			[PLASMA_A.lerp(LOW_PLASMA_A, low), PLASMA_B.lerp(LOW_PLASMA_B, low)],
 			[BODY_A.lerp(LOW_BODY_A, low), BODY_B.lerp(LOW_BODY_B, low)],
@@ -327,17 +353,17 @@ func update(delta: float) -> void:
 			var m: ShaderMaterial = e.mats[li]
 			var L: Dictionary = LAYERS[li]
 			m.set_shader_parameter("power", pw)
-			m.set_shader_parameter("len", FLAME_LEN * e.size * L.l)
+			m.set_shader_parameter("len", FLAME_LEN * esize * L.l)
 			m.set_shader_parameter("radius", rad * L.r)
 			m.set_shader_parameter("bend", bend)
 			m.set_shader_parameter("col_a", cols[li][0])
 			m.set_shader_parameter("col_b", cols[li][1])
 		halo.visible = true
-		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * e.size), pts[i] + e.dir * 0.25)
+		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * esize), pts[i] + e.dir * 0.25)
 		e.halo_mat.set_shader_parameter("intensity", (0.22 + 0.2 * minf(pw, 1.5) + (_kick * 0.5 if i < 2 else 0.0)) * (1.0 - low * 0.6))
 		e.halo_mat.set_shader_parameter("col", Color(1.0, 0.42, 0.25).lerp(Color(0.8, 0.12, 0.1), low))
 
-	_update_trail(delta, any, centre, burn_on)
+	_update_trail(delta, any if (jet_on or burn_on) else 0.0, centre, burn_on)
 	_update_hoops(delta, burn_on, centre)
 	_update_lines(delta, burn_on, jet_on, centre)
 	_update_ripple(delta, hover_on and not burn_on, centre)
@@ -351,8 +377,11 @@ func _update_trail(delta: float, any: float, centre: Vector3, burn_on: bool) -> 
 	while not _pts.is_empty() and _pts[0].age > _pts[0].life:
 		_pts.pop_front()
 	var on := any > 0.2
+	# A respawn, restart or a remote copy snapping to a new place must not draw a ribbon across the map.
+	if not _pts.is_empty() and _pts[-1].pos.distance_to(centre) > 5.0 + p.velocity.length() * 0.2:
+		_trail_on = false
 	var life := 1.7 if burn_on else 1.15
-	var width := 0.5 if burn_on else 0.26
+	var width := 0.62 if burn_on else 0.34
 	if on:
 		if not _trail_on or _pts.size() < 2:
 			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": true})
@@ -478,7 +507,7 @@ func _update_ripple(delta: float, hover_on: bool, centre: Vector3) -> void:
 		return
 	_ripple_mi.visible = true
 	var n: Vector3 = hit.normal
-	var size := 5.5
+	var size := 7.0
 	_ripple_mi.global_transform = Transform3D(_basis_y(n).scaled(Vector3(size, 1.0, size)), hit.position + n * 0.06)
 	_ripple_mat.set_shader_parameter("amount", _ripple_amt)
 
@@ -511,6 +540,25 @@ func _flash(pos: Vector3, size: float, dur: float, col: Color, star := 1.0) -> v
 	tw.tween_property(mi, "scale", Vector3.ONE * size, dur).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
 	tw.tween_method(func(v: float) -> void: m.set_shader_parameter("intensity", v), 1.0, 0.0, dur).set_ease(Tween.EASE_IN)
 	tw.chain().tween_callback(mi.queue_free)
+
+
+## A small two-shell flame tongue flung along `dir`, tail trailing, dying as it goes.
+func _dart(pos: Vector3, dir: Vector3, dist: float, dur: float, size: float) -> void:
+	var root := Node3D.new()
+	add_child(root)
+	root.global_transform = Transform3D(_basis_z(-dir), pos)
+	var tw := root.create_tween()
+	tw.set_parallel(true)
+	var shells := [[1.0, PLASMA_A, PLASMA_B, 0.05], [0.62, BODY_A, CORE_B, 0.0]]
+	for i in 2:
+		var sh: Array = shells[i]
+		var m := _mat(FlameShader, {"seed": randf() * 9.0, "lobes": 3.0, "twist": 0.5, "base_len": 0.5, "soft": sh[3],
+				"split": 0.55, "alpha": 1.0, "speed": 1.4, "licks": 0.0, "len": 1.9 * size * (1.0 if i == 0 else 0.8),
+				"radius": 0.24 * size * sh[0], "col_a": sh[1], "col_b": sh[2], "power": 1.0, "wobble": 0.2})
+		_mesh_node(_tube, m, 3 + i, root)
+		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("power", v), 1.15, 0.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_property(root, "global_position", pos + dir * dist + Vector3.UP * 0.8, dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.chain().tween_callback(root.queue_free)
 
 
 func _ignite(pos: Vector3, dir: Vector3) -> void:
@@ -562,6 +610,14 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 		# The curl speeds up as it dies instead of slowing down.
 		tw.tween_method(func(v: float) -> void: m.set_shader_parameter("swirl", v), 0.0, 2.6, end).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tw.chain().tween_callback(root.queue_free)
+
+	# Resolution: a handful of flame darts thrown clear of the ball. They are still flying, shrinking,
+	# after the shells have been eaten, so the blast ends on drawn shapes instead of scraps.
+	for i in 7:
+		var ang := (float(i) + randf() * 0.7) / 7.0 * TAU
+		var elev := randf_range(0.25, 1.1) if normal.length() > 0.5 else randf_range(-1.2, 1.2)
+		var d: Vector3 = (root.global_transform.basis * Vector3(cos(ang) * cos(elev), sin(elev), sin(ang) * cos(elev))).normalized()
+		_dart(point + up * 0.3 + d * 1.2, d, randf_range(4.2, 6.4), randf_range(0.62, 0.92), 0.75 + randf() * 0.5)
 
 	# Shock ring out to the 6 m edge of the blast, lying on the surface it hit.
 	_ring(point + up * 0.2, up, 1.0, 6.0, 0.42, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.04, 1)

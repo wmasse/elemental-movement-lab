@@ -52,7 +52,7 @@ void vertex() {
 	float v = UV.y;
 	float t = TIME * speed + seed * 13.1;
 	// Pinched at the nozzle, swells, then narrows toward the tail.
-	float prof = mix(0.45, 1.0, smoothstep(0.0, 0.16, v)) * mix(1.0, 0.5, smoothstep(0.15, 1.0, v));
+	float prof = mix(0.3, 1.0, smoothstep(0.0, 0.2, v)) * mix(1.0, 0.42, smoothstep(0.2, 1.0, v));
 	float lick = pnoise(vec2(UV.x * 6.0, v * 3.0 - t * 2.4), 6.0);
 	float r = radius * prof * (1.0 + (lick - 0.5) * 0.8 * v);
 	float L = len * power;

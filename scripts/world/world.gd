@@ -3,29 +3,41 @@ extends Node3D
 ##
 ## Layout (x = east, z = south; the player spawns at the origin facing north, -Z):
 ##   plaza            (0, 0)         flat inlaid circle, radius 30
-##   kicker wedges    (0,-30) (16,-40) and (30,127)
+##   kicker wedges    (0,-30) (16,-41) and (40,128)
 ##   North Gate arch  (0,-62)        apex 27 m
-##   The Needle       (-80,-75)      72 m spire with a 22-island spiral staircase around it
+##   The Needle       (-80,-75)      72 m spire with a 25-island spiral staircase around it
 ##   Slot canyon      x ~ -100, z 64 .. -28, cut through the West Mesa (30 m walls)
 ##   Oasis            (-55, 95)      shallow pool with palms
 ##   Salt flats       x -40..50, z 40..110   open and dead flat
-##   Great Dune       crest (102,-25) y ~ 25; north ramp up, long chute south to (50,124)
+##   Great Dune       crest (116,-25) y ~ 25; north ramp up from (109,-125), chute south to (62,124)
 ##   Table mesa       (48,-128)      flat-topped, 30 m
-##   anchor spires    rings at r ~ 62 / 102 / 135 around the plaza, 24-50 m tall
-## Public: spawn_point(), course_points(), height_at(x, z).
+##   anchor spires    ~33 spires / hoodoos, 24-50 m tall, about 27-35 m apart everywhere else
+##   ruins            hex columns on the table mesa top, by the West Gate arch, south of the oasis
+##   cloth            element banners on the plaza stones, pennant lines, four kites (no collision)
+## Course (20 gates, a loop): plaza -> kicker -> North Gate -> round the table mesa -> up the
+## dune's west flank -> crest -> chute -> salt flats -> oasis -> slot canyon (south mouth, east
+## bend, west bend) -> the Needle's staircase (islands 4, 9, 14, 19, 24) -> dive -> plaza.
+## The layout is drawn from _rng; all later detail (rock slabs, drips, flora, ruins, cloth) from
+## _rng2, so adding detail never moves a rock.
+## Public: spawn_point(), course_points(), course_is_loop(), course_medals(), height_at(x, z).
+## Dev: run with "-- --wstats" to print triangle counts per mesh.
 
 const Style = preload("res://scripts/style/style.gd")
 
 const HORIZON := Color(0.98, 0.89, 0.76)
-const ZENITH := Color(0.33, 0.60, 0.72)
-const HAZE := Color(0.86, 0.86, 0.90)
-const SUN_DIR := Vector3(-0.5, 0.72, 0.48)
+const ZENITH := Color(0.30, 0.55, 0.72)
+# Distance goes cooler and a little lighter, never white: far rock keeps its bands (a pale haze
+# on top of pre-hazed colours used to bleach the high views).
+const HAZE := Color(0.76, 0.78, 0.90)
+# Sun from the south-south-west and fairly high: it looks down the slot canyon (which runs
+# north-south) instead of across it, and keeps the oasis out of the mesa's shadow.
+const SUN_DIR := Vector3(-0.2, 0.78, 0.6)
 
 const PAL := {
-	"sand_w": Color(0.70, 0.60, 0.50),
-	"sand_b": Color(0.85, 0.73, 0.58),
-	"sand_a": Color(0.91, 0.81, 0.65),
-	"sand_c": Color(0.96, 0.89, 0.75),
+	"sand_w": Color(0.69, 0.58, 0.48),
+	"sand_b": Color(0.83, 0.70, 0.54),
+	"sand_a": Color(0.90, 0.78, 0.61),
+	"sand_c": Color(0.95, 0.86, 0.70),
 	"inlay": Color(0.90, 0.81, 0.68),
 	"inlay_d": Color(0.70, 0.56, 0.53),
 	"r0": Color(0.91, 0.84, 0.73),   # bleached bone
@@ -34,12 +46,21 @@ const PAL := {
 	"r3": Color(0.49, 0.37, 0.42),   # thin dark varnish band
 	"r4": Color(0.64, 0.51, 0.56),   # plum grey
 	"cap": Color(0.94, 0.88, 0.77),
+	"cap_in": Color(0.87, 0.77, 0.63),   # weathered middle of a mesa top; the pale lip stays "cap"
 	"sage": Color(0.60, 0.70, 0.54),
 	"teal": Color(0.27, 0.52, 0.48),
 	"trunk": Color(0.58, 0.45, 0.41),
 	"water": Color(0.36, 0.76, 0.72),
 	"shore": Color(0.80, 0.90, 0.84),
+	"bloom": Color(0.90, 0.47, 0.44),
+	"straw": Color(0.80, 0.66, 0.40),
+	"ruin": Color(0.93, 0.89, 0.82),
+	"ruin_d": Color(0.62, 0.52, 0.55),
+	"rope": Color(0.35, 0.27, 0.30),
 }
+# Cloth colours: one per element, as on the plaza star.
+const CLOTH := [Color(0.80, 0.42, 0.27), Color(0.45, 0.82, 0.88), Color(0.70, 0.62, 0.90),
+	Color(0.96, 0.62, 0.20), Color(0.20, 0.36, 0.78), Color(0.95, 0.90, 0.80)]
 # How far each strata colour is recessed (m). Hard dark bands stick out, soft ones weather back.
 const LEDGE := [0.0, 0.28, 0.5, -0.4, 0.34]
 
@@ -54,6 +75,9 @@ const DUNE_H := [0.0, 13.0, 27.0, 14.0, 6.5, 1.5, 0.0]
 const P_SPIRE := [[0.0, 1.4], [0.07, 1.08], [0.3, 0.86], [0.6, 0.63], [0.85, 0.43], [1.0, 0.24]]
 const P_HOODOO := [[0.0, 1.35], [0.1, 0.95], [0.3, 0.7], [0.44, 0.82], [0.6, 0.55], [0.72, 0.64],
 	[0.8, 0.5], [0.83, 1.02], [0.93, 1.08], [1.0, 0.78]]
+# near spires: three near-vertical tiers with hard shoulders (a weathered pinnacle, not a cone)
+const P_PINN := [[0.0, 1.45], [0.05, 1.1], [0.1, 0.96], [0.36, 0.9], [0.41, 0.72], [0.66, 0.66],
+	[0.71, 0.49], [0.9, 0.43], [0.94, 0.27], [1.0, 0.2]]
 const P_TOWER := [[0.0, 1.35], [0.08, 1.06], [0.5, 0.96], [0.9, 0.89], [1.0, 0.85]]
 const P_MESA := [[0.0, 1.22], [0.06, 1.1], [0.16, 1.02], [0.6, 0.98], [1.0, 0.94]]
 const P_WALL := [[0.0, 1.03], [0.1, 1.0], [1.0, 0.93]]
@@ -69,18 +93,26 @@ var _bufs := {}
 var _col_rock := PackedVector3Array()
 var _col_ground := PackedVector3Array()
 var _rng := RandomNumberGenerator.new()
+var _rng2 := RandomNumberGenerator.new()   # detail only: never touches the layout's random sequence
+var _cloth := Buf.new()
+var _cloth_c := PackedColorArray()
+var _cloth_uv := PackedVector2Array()
 var _noise := FastNoiseLite.new()
 var _band_y := PackedFloat32Array()
 var _band_c := PackedInt32Array()
 var _feet: Array = []      # Vector3(x, z, radius) of every solid rock footprint
 var _spires: Array = []    # Vector3(x, top_y, z) of the anchor spires
 var _islands: Array = []   # top centres of the spiral islands
+var _anchors_extra: Array = []   # arch crowns and other high swing points that are not spires
 var _dune_len: Array = []
 var _ld := 0.0             # last dune query: signed lateral distance
 var _lh := 0.0             # last dune query: ridge height
 var _shrubs: Array = []
 var _tufts: Array = []
 var _boulders: Array = []
+var _tufts_extra: Array = []
+var _stones: Array = []    # tops of the five plaza standing stones
+var _course_xz := PackedVector2Array()
 
 
 func spawn_point() -> Vector3:
@@ -98,24 +130,39 @@ func dune_point(s: float) -> Vector3:
 
 
 func course_points() -> Array:
+	# Every gate sits 1.5 m above something you can stand on, in open air (checked with ray and
+	# containment queries by tools/world_capture.gd --gates): never inside or against rock.
 	var pts: Array = []
-	for p in [Vector2(0, -16), Vector2(0, -62), Vector2(58, -92), _dune_point(14.0, 0.0)]:
-		pts.append(Vector3(p.x, _h(p.x, p.y) + 1.5, p.y))
-	pts.insert(1, Vector3(0, 6.3, -36.0))                       # lip of the first kicker
-	for p in [_dune_point(100.0, 0.0), _dune_point(165.0, 0.0), _dune_point(236.0, 0.0), Vector2(8, 96),
-			Vector2(-52, 80), Vector2(-100, 60), Vector2(-100, 18), Vector2(-100, -24)]:
-		pts.append(Vector3(p.x, _h(p.x, p.y) + 1.5, p.y))
-	if _islands.size() >= 25:
-		pts.append(_islands[11] + Vector3(0, 1.5, 0))
-		pts.append(_islands[24] + Vector3(0, 1.5, 0))
-	pts.append(Vector3(-34, 1.5, -30))
+	pts.append(_gate(Vector2(0, -16)))
+	pts.append(Vector3(0, 6.3, -36.0))                          # lip of the first kicker
+	pts.append(_gate(Vector2(0, -62)))                          # under the North Gate
+	pts.append(_gate(Vector2(58, -92)))                         # round the table mesa
+	# up the dune's west flank to where its ridge comes clear of the rim wall, then the ride
+	for s in [60.0, 100.0, 165.0, 236.0]:
+		pts.append(_gate(_dune_point(s, 0.0)))
+	pts.append(_gate(Vector2(8, 96)))                           # salt flats, past the lone hoodoo
+	pts.append(_gate(Vector2(-52, 80)))                         # oasis shore
+	pts.append(_gate(Vector2(-103, 77)))                        # south mouth of the slot canyon
+	pts.append(_gate(Vector2(-91.5, 41)))                       # the slot's east bend
+	pts.append(_gate(Vector2(-108.5, -5)))                      # the west bend, past the chockstone
+	# the Needle's staircase, joined at the island that hangs over the slot's north mouth:
+	# every fifth island, so each gate is in plain view of the last and well clear of the rim
+	for i in [4, 9, 14, 19, 24]:
+		if i < _islands.size():
+			pts.append(_islands[i] + Vector3(0, 1.5, 0))
+	pts.append(Vector3(-30, 1.5, -36))                          # the dive back down
 	pts.append(Vector3(0, 1.5, 8))
 	return pts
+
+
+func _gate(p: Vector2) -> Vector3:
+	return Vector3(p.x, _h(p.x, p.y) + 1.5, p.y)
 
 
 func _ready() -> void:
 	var t0 := Time.get_ticks_msec()
 	_rng.seed = 20261231
+	_rng2.seed = 4242
 	_noise.seed = 7
 	_noise.frequency = 0.011
 	_noise.fractal_octaves = 2
@@ -135,13 +182,19 @@ func _ready() -> void:
 	_build_far()
 	_build_oasis()
 	_scatter_props()
+	_build_ruins()
+	_scatter_flora()
+	_build_cloth()
 
 	_commit("ground", false, true)
 	_commit("decal", false, false)
 	_commit("rock", true, true)
+	_commit("rockd", false, false)
 	_commit("far", false, false)
 	_commit("veg", true, false)
 	_commit("water", false, false)
+	_commit("prop", true, false)
+	_commit_cloth()
 	_body("Ground", _col_ground)
 	_body("Rocks", _col_rock)
 	print("World built in ", Time.get_ticks_msec() - t0, " ms: ",
@@ -190,9 +243,9 @@ func _build_sky() -> void:
 	# Distance haze is drawn by the Style pass: tune it for a 300 m basin with far backdrops.
 	for m in style_script.get_script_method_list():
 		if m["name"] == "set_sky_colors":
-			style_script.call("set_sky_colors", HORIZON.lerp(HAZE, 0.35), ZENITH)
+			style_script.call("set_sky_colors", HORIZON.lerp(HAZE, 0.6), ZENITH.lerp(HAZE, 0.3))
 		elif m["name"] == "set_haze":
-			style_script.call("set_haze", 0.0016, 70.0, 0.8)
+			style_script.call("set_haze", 0.0010, 105.0, 0.62)
 		elif m["name"] == "set_shadow_tint":
 			# a lighter, warmer violet than the default: sun-bleached rock, not gloomy
 			style_script.call("set_shadow_tint", Color(0.74, 0.71, 0.88))
@@ -214,7 +267,7 @@ func _color(key: String) -> Color:
 	var c: Color = PAL[parts[0]]
 	if parts.size() > 1:
 		# Atmospheric perspective baked in: farther = lighter, cooler, less saturated.
-		c = c.lerp(HAZE, 0.42 if parts[1] == "1" else 0.68)
+		c = c.lerp(HAZE, 0.30 if parts[1] == "1" else 0.52)
 	return c
 
 
@@ -241,7 +294,7 @@ func _emit(buf: Buf, a: Vector3, b: Vector3, c: Vector3, out: Vector3, collide: 
 		_col_rock.append(b)
 
 
-func _commit(group: String, shadows: bool, receive_only_note: bool) -> void:
+func _commit(group: String, shadows: bool, _unused: bool) -> void:
 	if not _bufs.has(group):
 		return
 	var mesh := ArrayMesh.new()
@@ -256,6 +309,11 @@ func _commit(group: String, shadows: bool, receive_only_note: bool) -> void:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		var alpha := 0.82 if key == "water" else 1.0
 		mesh.surface_set_material(mesh.get_surface_count() - 1, Style.wash(_color(key), alpha))
+	if OS.get_cmdline_user_args().has("--wstats"):
+		var tris := 0
+		for si in mesh.get_surface_count():
+			tris += mesh.surface_get_array_len(si) / 3
+		print("World mesh ", group, ": ", tris, " tris, ", mesh.get_surface_count(), " surfaces")
 	var mi := MeshInstance3D.new()
 	mi.name = "Mesh_" + group
 	mi.mesh = mesh
@@ -325,8 +383,10 @@ func _rock(pts: PackedVector2Array, y0: float, y1: float, prof: Array, size: flo
 	var lean: Vector2 = o.get("lean", Vector2.ZERO)
 	var ledge_k: float = o.get("ledge", 1.0)
 	var cap_key: String = o.get("cap", "cap")
+	var wobble: float = o.get("wobble", 0.0)
 	var wob := _rng.randf_range(-0.9, 0.9)
 	var n := pts.size()
+	var det: float = o.get("detail", 1.0 if far == 0 else 0.0)
 
 	var area := 0.0
 	for i in n:
@@ -358,6 +418,18 @@ func _rock(pts: PackedVector2Array, y0: float, y1: float, prof: Array, size: flo
 		bi += 1
 	ys.append(y1)
 
+	# joints that run down a face through several beds
+	var cracks: Array = []
+	if det > 0.0:
+		for i in n:
+			var el := pts[i].distance_to(pts[(i + 1) % n])
+			var list: Array = []
+			if el > 4.0:
+				for c in int(el / 8.0 * det + _rng2.randf()):
+					var j0 := _rng2.randi_range(0, maxi(ys.size() - 3, 0))
+					list.append([_rng2.randf_range(0.1, 0.9), j0, j0 + _rng2.randi_range(2, 5), _rng2.randf_range(-0.012, 0.012)])
+			cracks.append(list)
+
 	var span := maxf(y1 - y0, 0.001)
 	for j in ys.size() - 1:
 		var ya: float = ys[j]
@@ -371,9 +443,11 @@ func _rock(pts: PackedVector2Array, y0: float, y1: float, prof: Array, size: flo
 		var ib := size * (1.0 - _prof(prof, tb)) + ledge + 0.1 * ledge_k
 		var ra := PackedVector3Array()
 		var rb := PackedVector3Array()
+		# each bed sits a little off-centre on the one below: an uneven totem, not a lathe turning
+		var sh := Vector2.from_angle(_rng.randf() * TAU) * wobble * _rng.randf() * float(j > 0)
 		for i in n:
-			var pa := pts[i] - vn[i] * ia + lean * ta * ta
-			var pb := pts[i] - vn[i] * ib + lean * tb * tb
+			var pa := pts[i] - vn[i] * ia + lean * ta * ta + sh
+			var pb := pts[i] - vn[i] * ib + lean * tb * tb + sh
 			ra.append(Vector3(pa.x, ya, pa.y))
 			rb.append(Vector3(pb.x, yb2, pb.y))
 		for i in n:
@@ -382,12 +456,157 @@ func _rock(pts: PackedVector2Array, y0: float, y1: float, prof: Array, size: flo
 			var out := Vector3(e.y, 0.0, -e.x) * sgn
 			_emit(buf, ra[i], ra[i2], rb[i2], out, collide)
 			_emit(buf, ra[i], rb[i2], rb[i], out, collide)
+			if det > 0.0:
+				_face_detail(cidx, ra[i], ra[i2], rb[i2], rb[i], out, cracks[i], j, det)
 		var last := j == ys.size() - 2
 		var top_buf := _buf(group, cap_key + suffix) if last else buf
 		for k in range(0, tri.size(), 3):
 			_emit(top_buf, rb[tri[k]], rb[tri[k + 1]], rb[tri[k + 2]], Vector3.UP, collide)
 			if far == 0:
 				_emit(buf, ra[tri[k]], ra[tri[k + 1]], ra[tri[k + 2]], Vector3.DOWN, collide)
+		# big flat tops get a darker weathered middle inside a pale lip, so from above a mesa
+		# reads as a drawn shape instead of one blank cream slab
+		if last and size >= 9.0 and cap_key == "cap":
+			var inb := _buf("far" if far > 0 else "decal", "cap_in" + suffix)
+			var lip := 2.4 if far == 0 else 5.0
+			var inner := PackedVector3Array()
+			for i in n:
+				var q := pts[i] - vn[i] * (ib + lip) + lean * tb * tb + sh
+				inner.append(Vector3(q.x, yb2 + (0.05 if far == 0 else 0.4), q.y))
+			for k in range(0, tri.size(), 3):
+				_emit(inb, inner[tri[k]], inner[tri[k + 1]], inner[tri[k + 2]], Vector3.UP, false)
+
+
+## Erosion detail on one bed of one wall face (a, b = bottom corners; c, d = top, c above b).
+## Visual only. Three things, largest first: slabs standing a little proud of the face (the ink
+## pass draws their edges, which reads as jointing), drip streaks of varnish hanging from the
+## bed above, and thin dark joints that carry on through several beds.
+func _face_detail(cidx: int, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+		out: Vector3, cracks: Array, j: int, det: float) -> void:
+	var w := a.distance_to(b)
+	var hgt := d.y - a.y
+	if w < 3.2 or hgt < 0.85:
+		return
+	# the backs of the rim mesas face away from the basin: nobody sees them
+	var mid := (a + b + c + d) * 0.25
+	if mid.x * mid.x + mid.z * mid.z > 150.0 * 150.0 and out.x * mid.x + out.z * mid.z > 0.0:
+		return
+	var buf := _buf("rockd", "r%d" % cidx)
+	var nrm := (b - a).cross(d - a).normalized()
+	if nrm.dot(out) < 0.0:
+		nrm = -nrm
+	var along := (b - a).normalized()
+	var pt := func(u: float, v: float) -> Vector3:
+		return a.lerp(b, u).lerp(d.lerp(c, u), v)
+	# 1. slabs
+	var x := _rng2.randf_range(0.2, 4.0)
+	while x < w - 1.8:
+		var fw := minf(_rng2.randf_range(1.4, 6.0), w - x - 0.3)
+		if _rng2.randf() < 0.45 * det and fw > 1.2 and hgt > 1.1:
+			var proud := _rng2.randf_range(0.16, 0.42) * minf(1.0, hgt / 2.0 + 0.4)
+			var v0 := 0.0
+			var v1 := 1.0
+			var r := _rng2.randf()
+			if r < 0.28 and hgt > 2.0:
+				v1 = _rng2.randf_range(0.45, 0.75)      # broken-off lower block: a small ledge
+			elif r < 0.5 and hgt > 2.0:
+				v0 = _rng2.randf_range(0.25, 0.5)       # overhanging upper block
+			var u0 := x / w
+			var u1 := (x + fw) / w
+			var bev := minf(0.14, fw * 0.1) / w
+			var bv := minf(0.12, hgt * 0.08) / hgt
+			var q0: Vector3 = pt.call(u0, v0)
+			var q1: Vector3 = pt.call(u1, v0)
+			var q2: Vector3 = pt.call(u1, v1)
+			var q3: Vector3 = pt.call(u0, v1)
+			var off := nrm * proud
+			var f0: Vector3 = pt.call(u0 + bev, v0 + bv * float(v0 > 0.0)) + off
+			var f1: Vector3 = pt.call(u1 - bev, v0 + bv * float(v0 > 0.0)) + off
+			var f2: Vector3 = pt.call(u1 - bev, v1 - bv * float(v1 < 1.0)) + off
+			var f3: Vector3 = pt.call(u0 + bev, v1 - bv * float(v1 < 1.0)) + off
+			_emit(buf, f0, f1, f2, nrm, false)
+			_emit(buf, f0, f2, f3, nrm, false)
+			_emit(buf, q0, f0, f3, -along, false)
+			_emit(buf, q0, f3, q3, -along, false)
+			_emit(buf, q1, f1, f2, along, false)
+			_emit(buf, q1, f2, q2, along, false)
+			_emit(buf, q3, f3, f2, Vector3.UP, false)
+			_emit(buf, q3, f2, q2, Vector3.UP, false)
+			_emit(buf, q0, f0, f1, Vector3.DOWN, false)
+			_emit(buf, q0, f1, q1, Vector3.DOWN, false)
+		x += fw + _rng2.randf_range(0.6, 5.0)
+	# 2. varnish drips from the top of the bed (dark on pale rock, pale on dark)
+	if cidx != 3 and hgt > 1.6:
+		var sbuf := _buf("rockd", "r4" if cidx <= 1 else ("r1" if cidx == 2 else "r2"))
+		var lift := nrm * 0.05
+		for k in int(w / 10.0 * det + _rng2.randf() * 0.9):
+			var u := _rng2.randf_range(0.05, 0.95)
+			var sw := _rng2.randf_range(0.1, 0.5) / w
+			var ln := _rng2.randf_range(0.3, 1.0)
+			var t0: Vector3 = pt.call(clampf(u - sw, 0.0, 1.0), 1.0) + lift
+			var t1: Vector3 = pt.call(clampf(u + sw, 0.0, 1.0), 1.0) + lift
+			var m0: Vector3 = pt.call(clampf(u - sw * 0.7, 0.0, 1.0), 1.0 - ln * 0.55) + lift
+			var m1: Vector3 = pt.call(clampf(u + sw * 0.5, 0.0, 1.0), 1.0 - ln * 0.7) + lift
+			var tip: Vector3 = pt.call(clampf(u + sw * _rng2.randf_range(-0.4, 0.4), 0.0, 1.0), 1.0 - ln) + lift
+			_emit(sbuf, t0, t1, m1, nrm, false)
+			_emit(sbuf, t0, m1, m0, nrm, false)
+			_emit(sbuf, m0, m1, tip, nrm, false)
+	# 3. joints
+	if cidx != 3:
+		var cbuf := _buf("rockd", "r3")
+		var lift2 := nrm * 0.06
+		for cr in cracks:
+			if j < cr[1] or j > cr[2]:
+				continue
+			var u: float = cr[0] + cr[3] * (j - cr[1])
+			var hw := (0.07 + 0.05 * float((j - int(cr[1])) % 2)) / w
+			var kink := _rng2.randf_range(-0.22, 0.22) / w
+			if u < 0.04 or u > 0.96:
+				continue
+			var p0: Vector3 = pt.call(u - hw, 0.0) + lift2
+			var p1: Vector3 = pt.call(u + hw, 0.0) + lift2
+			var p2: Vector3 = pt.call(u + kink + hw, 0.5) + lift2
+			var p3: Vector3 = pt.call(u + kink - hw, 0.5) + lift2
+			var p4: Vector3 = pt.call(u + cr[3] + hw * 0.6, 1.0) + lift2
+			var p5: Vector3 = pt.call(u + cr[3] - hw * 0.6, 1.0) + lift2
+			_emit(cbuf, p0, p1, p2, nrm, false)
+			_emit(cbuf, p0, p2, p3, nrm, false)
+			_emit(cbuf, p3, p2, p4, nrm, false)
+			_emit(cbuf, p3, p4, p5, nrm, false)
+
+
+## Triangle whose colour follows the strata it passes through (arches and rock bridges), instead
+## of one colour per tube segment.
+func _emit_banded(group: String, a: Vector3, b: Vector3, c: Vector3, out: Vector3, collide: bool) -> void:
+	var n := (b - a).cross(c - a)
+	if n.length_squared() < 1e-9:
+		return
+	n = n.normalized()
+	if n.dot(out) < 0.0:
+		n = -n
+		var t := b
+		b = c
+		c = t
+	if collide:
+		_col_rock.append(a)
+		_col_rock.append(c)
+		_col_rock.append(b)
+	var lo := minf(a.y, minf(b.y, c.y))
+	var hi := maxf(a.y, maxf(b.y, c.y))
+	var k := _band_index(lo)
+	while k < _band_y.size() - 1 and _band_y[k] < hi:
+		var poly := [[a, n, a.y], [b, n, b.y], [c, n, c.y]]
+		poly = _clip(poly, _band_y[k], true)
+		poly = _clip(poly, _band_y[k + 1], false)
+		var buf := _buf(group, "r%d" % _band_c[k])
+		for q in range(1, poly.size() - 1):
+			buf.v.append(poly[0][0])
+			buf.v.append(poly[q + 1][0])
+			buf.v.append(poly[q][0])
+			buf.n.append(n)
+			buf.n.append(n)
+			buf.n.append(n)
+		k += 1
 
 
 ## A swept rock tube (arches, bridges, trunks). `side` is any vector not parallel to the path.
@@ -421,14 +640,21 @@ func _tube(path: Array, radii: Array, sides: int, side: Vector3, o := {}) -> voi
 			var c: Vector3 = rings[i + 1][k2]
 			var d: Vector3 = rings[i + 1][k]
 			var out := (a + b + c + d) * 0.25 - mid
-			_emit(buf, a, b, c, out, collide)
-			_emit(buf, a, c, d, out, collide)
+			if fixed == "":
+				_emit_banded(group, a, b, c, out, collide)
+				_emit_banded(group, a, c, d, out, collide)
+			else:
+				_emit(buf, a, b, c, out, collide)
+				_emit(buf, a, c, d, out, collide)
 	for e in [0, last]:
 		var key2 := fixed if fixed != "" else "r%d" % _band_c[_band_index(path[e].y)]
 		var buf2 := _buf(group, key2)
 		var dir: Vector3 = path[e] - path[1 if e == 0 else last - 1]
 		for k in range(1, sides - 1):
-			_emit(buf2, rings[e][0], rings[e][k], rings[e][k + 1], dir, collide)
+			if fixed == "":
+				_emit_banded(group, rings[e][0], rings[e][k], rings[e][k + 1], dir, collide)
+			else:
+				_emit(buf2, rings[e][0], rings[e][k], rings[e][k + 1], dir, collide)
 
 
 # ------------------------------------------------------------------ ground
@@ -654,16 +880,20 @@ func _build_plaza() -> void:
 	for i in 5:
 		var a := -PI * 0.5 + TAU * (i + 0.5) / 5.0
 		var c := Vector2(cos(a), sin(a)) * 33.5
-		_rock(_blob(c, 1.25, 1.0, a, 6, 0.1), -1.0, _rng.randf_range(4.6, 6.2), P_TOWER, 1.1, {"ledge": 0.25})
+		var top := _rng.randf_range(4.6, 6.2)
+		_rock(_blob(c, 1.25, 1.0, a, 6, 0.1), -1.0, top, P_TOWER, 1.1, {"ledge": 0.25, "detail": 0.0})
+		_stones.append(Vector3(c.x, top, c.y))
 		_feet.append(Vector3(c.x, c.y, 1.5))
 
 
 func _spire(x: float, z: float, height: float, radius: float, kind: int, o := {}) -> void:
-	var prof: Array = [P_SPIRE, P_HOODOO, P_TOWER][kind]
+	var prof: Array = [P_PINN, P_HOODOO, P_TOWER][kind]
 	var base := _h(x, z)
 	var opts := o.duplicate()
 	if not opts.has("ledge"):
 		opts["ledge"] = clampf(radius / 6.0, 0.25, 1.0)
+	if not opts.has("wobble"):
+		opts["wobble"] = radius * (0.16 if kind == 1 else 0.1)
 	var sides := 7 + _rng.randi_range(0, 2)
 	_rock(_blob(Vector2(x, z), radius, radius * _rng.randf_range(0.78, 1.0), _rng.randf() * TAU, sides, 0.13),
 		base - 3.0, base + height, prof, radius, opts)
@@ -687,6 +917,7 @@ func _arch(a: Vector2, b: Vector2, apex: float, r_base: float, r_top: float) -> 
 		path.append(Vector3(p.x, lerpf(ya, yb, u) - 2.5 + (apex + 2.5) * s, p.y))
 		radii.append(lerpf(r_base, r_top, pow(sin(th), 0.8)))
 	var along := (b - a).normalized()
+	_anchors_extra.append(path[n / 2])
 	_tube(path, radii, 7, Vector3(-along.y, 0, along.x), {"flat": 0.8})
 	for p in [a, b]:
 		_rock(_blob(p, r_base * 1.7, r_base * 1.4, _rng.randf() * TAU, 7, 0.12),
@@ -748,7 +979,7 @@ func _build_landmarks() -> void:
 			rad = 8.5
 		var c := NEEDLE + Vector2(cos(a), sin(a)) * (30.0 if i < 24 else 32.0)
 		_rock(_blob(c, rad, rad, _rng.randf() * TAU, 9, 0.07), top - rad * 1.25, top, P_ISLE, rad,
-			{"ledge": 0.3})
+			{"ledge": 0.3, "detail": 0.0})
 		_islands.append(Vector3(c.x, top, c.y))
 		if i % 3 == 1:
 			_shrubs.append(Vector3(c.x + rad * 0.55, top, c.y - rad * 0.3))
@@ -759,7 +990,7 @@ func _build_landmarks() -> void:
 	while z >= -34.0:
 		path.append(Vector2(-100.0 + 8.5 * sin((z - 18.0) / 46.0 * PI), z))
 		z -= 6.5
-	var gap := 3.6
+	var gap := 4.4
 	var east := PackedVector2Array()
 	var west := PackedVector2Array()
 	for p in path:
@@ -1093,6 +1324,511 @@ func _scatter_props() -> void:
 	_multimesh("Tufts", tuft, PAL["teal"].lerp(PAL["sage"], 0.35), xf)
 
 
+# ------------------------------------------------------------------ second pass: ruins, flora, cloth
+# Everything below draws from _rng2 and is placed after the layout exists, so it can never move
+# a spire or an arch. Props stay off the racing line (see _lane_ok) and only the stone columns
+# have collision.
+
+## True when (x, z) is at least `margin` metres from the course line and from the dune chute.
+func _lane_ok(x: float, z: float, margin: float) -> bool:
+	if _course_xz.is_empty():
+		for p in course_points():
+			_course_xz.append(Vector2(p.x, p.z))
+	var q := Vector2(x, z)
+	var n := _course_xz.size()
+	for i in n:
+		var a := _course_xz[i]
+		var b := _course_xz[(i + 1) % n]
+		var ab := b - a
+		var t := clampf((q - a).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+		if q.distance_to(a + ab * t) < margin:
+			return false
+	if _dune(x, z) > 0.2 and absf(_ld) < 24.0:
+		return false
+	return true
+
+
+func _in_rock_foot(x: float, z: float, k: float) -> bool:
+	for f in _feet:
+		if Vector2(x - f.x, z - f.y).length() < f.z * k:
+			return true
+	return false
+
+
+## Upright prism with a flat or tilted top. `tilt` (x, z slope) breaks the top off at an angle.
+func _prism(group: String, key: String, c: Vector3, r: float, h: float, sides: int, rot: float,
+		collide: bool, tilt := Vector2.ZERO, r_top := -1.0) -> void:
+	var buf := _buf(group, key)
+	if r_top < 0.0:
+		r_top = r
+	var lo := PackedVector3Array()
+	var hi := PackedVector3Array()
+	for k in sides:
+		var a := rot + TAU * k / sides
+		var d := Vector3(cos(a), 0, sin(a))
+		lo.append(c + d * r)
+		hi.append(c + d * r_top + Vector3.UP * (h + (d.x * tilt.x + d.z * tilt.y) * r_top))
+	var top_c := c + Vector3.UP * h
+	for k in sides:
+		var k2 := (k + 1) % sides
+		var out := (lo[k] + lo[k2]) * 0.5 - c
+		_emit(buf, lo[k], lo[k2], hi[k2], out, collide)
+		_emit(buf, lo[k], hi[k2], hi[k], out, collide)
+		_emit(buf, top_c, hi[k], hi[k2], Vector3.UP, collide)
+
+
+## A six-sided column of the old builders (the earth kit's hexagons, long weathered).
+func _column(x: float, z: float, y: float, h: float, r: float, broken: bool) -> Vector3:
+	var rot := _rng2.randf() * TAU
+	_prism("prop", "ruin_d", Vector3(x, y - 0.6, z), r * 1.45, 1.0, 6, rot, true)
+	var tilt := Vector2.ZERO
+	if broken:
+		tilt = Vector2.from_angle(_rng2.randf() * TAU) * _rng2.randf_range(0.35, 0.8)
+	_prism("prop", "ruin", Vector3(x, y + 0.4, z), r, h - 0.4, 6, rot, true, tilt, r * 0.93)
+	# two thin dark drums: the joints between column sections
+	for t in [0.36, 0.7]:
+		if h * t > 1.2 and (not broken or t < 0.5):
+			_prism("prop", "ruin_d", Vector3(x, y + h * t, z), r * 1.02, 0.14, 6, rot, false)
+	if not broken:
+		_prism("prop", "ruin_d", Vector3(x, y + h, z), r * 1.02, 0.3, 6, rot, true, Vector2.ZERO, r * 1.3)
+		_prism("prop", "ruin", Vector3(x, y + h + 0.3, z), r * 1.3, 0.28, 6, rot, true)
+		return Vector3(x, y + h + 0.58, z)
+	return Vector3(x, y + h, z)
+
+
+func _lintel(a: Vector3, b: Vector3) -> void:
+	var d := (b - a)
+	d.y = 0.0
+	var side := Vector3(-d.z, 0, d.x).normalized() * 0.55
+	var ext := d.normalized() * 0.7
+	var buf := _buf("prop", "ruin")
+	var p := [a - ext - side, b + ext - side, b + ext + side, a - ext + side]
+	var q: Array = []
+	for v in p:
+		q.append(v + Vector3.UP * 0.7)
+	var mid: Vector3 = (a + b) * 0.5 + Vector3.UP * 0.35
+	for k in 4:
+		var k2 := (k + 1) % 4
+		var out: Vector3 = (p[k] + p[k2]) * 0.5 - mid
+		_emit(buf, p[k], p[k2], q[k2], out, true)
+		_emit(buf, p[k], q[k2], q[k], out, true)
+	_emit(buf, q[0], q[1], q[2], Vector3.UP, true)
+	_emit(buf, q[0], q[2], q[3], Vector3.UP, true)
+	_emit(buf, p[0], p[1], p[2], Vector3.DOWN, true)
+	_emit(buf, p[0], p[2], p[3], Vector3.DOWN, true)
+
+
+func _build_ruins() -> void:
+	# 1. A ring on top of the table mesa: something to find for whoever climbs it.
+	var tops: Array = []
+	for i in 7:
+		var a := TAU * i / 7.0 + 0.3
+		var broken := i == 2 or i == 5
+		tops.append(_column(48.0 + cos(a) * 8.5, -128.0 + sin(a) * 7.0, 30.0,
+			3.2 if broken else 5.6, 0.8, broken))
+	_lintel(tops[0], tops[1])
+	_lintel(tops[3], tops[4])
+	_flat_ring("inlay_d", 3.4, 3.9, 30.06, 7, Vector2(48, -128))
+	# 2. A short avenue from the plaza to the West Gate arch (10 m wide: room to run through).
+	var k := 0
+	for xz in [Vector2(-37, 1.5), Vector2(-37, 12.5), Vector2(-42.5, 1.5), Vector2(-42.5, 12.5)]:
+		_column(xz.x, xz.y, _h(xz.x, xz.y), 2.2 if k == 1 else 5.0, 0.75, k == 1)
+		_feet.append(Vector3(xz.x, xz.y, 1.2))
+		k += 1
+	# 3. Three columns on the quiet south shore of the oasis.
+	k = 0
+	for deg in [72.0, 97.0, 121.0]:
+		var c := OASIS + Vector2.from_angle(deg_to_rad(deg)) * 30.0
+		if not _in_rock_foot(c.x, c.y, 1.0) and _lane_ok(c.x, c.y, 8.0):
+			_column(c.x, c.y, _h(c.x, c.y), [5.2, 2.6, 4.4][k], 0.8, k == 1)
+			_feet.append(Vector3(c.x, c.y, 1.2))
+		k += 1
+
+
+## Thin three-sided spikes fanned around a centre: grass, agave, ocotillo, reeds.
+## Returns [mesh, tips].
+func _spike_mesh(count: int, ring_r: float, tip_r: float, tip_h: float, w: float, alt: float) -> Array:
+	var tb := Buf.new()
+	var tips: Array = []
+	for k in count:
+		var a := TAU * k / count + 0.4 + _rng2.randf_range(-0.15, 0.15)
+		var dir := Vector3(cos(a), 0, sin(a))
+		var base := dir * ring_r
+		var tip := dir * tip_r * _rng2.randf_range(0.8, 1.15) + Vector3.UP * tip_h * (1.0 - alt * (k % 2))
+		tips.append(tip)
+		var side := Vector3(-dir.z, 0, dir.x)
+		var c0 := base + side * w
+		var c1 := base - side * w
+		var c2 := base + dir * w * 0.5 + Vector3.UP * w * 0.9
+		for t in [[c0, c1], [c1, c2], [c2, c0]]:
+			var mid: Vector3 = (t[0] + t[1]) * 0.5 - (c0 + c1 + c2) / 3.0
+			var n: Vector3 = (t[1] - t[0]).cross(tip - t[0])
+			if n.dot(mid) < 0.0:
+				n = -n
+				tb.v.append_array([t[0], t[1], tip])
+			else:
+				tb.v.append_array([t[0], tip, t[1]])
+			n = n.normalized()
+			tb.n.append_array([n, n, n])
+	return [_buf_mesh(tb), tips]
+
+
+## Small double pyramids at the given points (blossoms, cattail heads).
+func _bud_mesh(points: Array, r: float, h: float) -> ArrayMesh:
+	var tb := Buf.new()
+	for p in points:
+		var ring: Array = []
+		for k in 4:
+			var a := TAU * k / 4.0
+			ring.append(p + Vector3(cos(a) * r, 0, sin(a) * r))
+		for k in 4:
+			for apex in [p + Vector3.UP * h, p - Vector3.UP * h * 0.6]:
+				var a0: Vector3 = ring[k]
+				var a1: Vector3 = ring[(k + 1) % 4]
+				var n: Vector3 = (a1 - a0).cross(apex - a0)
+				if n.dot((a0 + a1) * 0.5 - p) < 0.0:
+					n = -n
+					tb.v.append_array([a0, a1, apex])
+				else:
+					tb.v.append_array([a0, apex, a1])
+				n = n.normalized()
+				tb.n.append_array([n, n, n])
+	return _buf_mesh(tb)
+
+
+func _buf_mesh(b: Buf) -> ArrayMesh:
+	var m := ArrayMesh.new()
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = b.v
+	arr[Mesh.ARRAY_NORMAL] = b.n
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	return m
+
+
+func _xf(p: Vector3, s: float, squash := 1.0) -> Transform3D:
+	return Transform3D(Basis().rotated(Vector3.UP, _rng2.randf() * TAU).scaled(Vector3(s, s * squash, s)), p)
+
+
+func _scatter_flora() -> void:
+	var agave: Array = []
+	var barrel: Array = []
+	var ocotillo: Array = []
+	var bush: Array = []
+	var reed: Array = []
+	var cairn: Array = []
+	for i in 2600:
+		var x := _rng2.randf_range(-146.0, 146.0)
+		var z := _rng2.randf_range(-146.0, 146.0)
+		var roll := _rng2.randf()
+		var s := _rng2.randf_range(0.75, 1.5)
+		if x * x + z * z < 43.0 * 43.0 or x * x + z * z > 150.0 * 150.0:
+			continue
+		if x > -148.0 and x < -56.0 and z > -40.0 and z < 76.0:
+			continue                                              # the canyon mesa (tops done below)
+		if x > -44.0 and x < 54.0 and z > 38.0 and z < 112.0:
+			continue                                              # salt flats stay bare
+		if Vector2(x, z).distance_to(OASIS) < 21.0 or Vector2(x, z).distance_to(NEEDLE) < 14.0:
+			continue
+		# plants grow in drifts, not evenly: only where a slow noise is high
+		if _noise.get_noise_2d(x * 1.6 + 300.0, z * 1.6 - 120.0) < 0.12:
+			continue
+		if _in_rock_foot(x, z, 0.98) or not _lane_ok(x, z, 9.0):
+			continue
+		var p := Vector3(x, _h(x, z), z)
+		if roll < 0.34:
+			agave.append(_xf(p, s))
+		elif roll < 0.52:
+			for j in _rng2.randi_range(1, 3):
+				var o := Vector3(_rng2.randf_range(-1.0, 1.0), 0, _rng2.randf_range(-1.0, 1.0)) * float(j > 0)
+				barrel.append(_xf(p + o + Vector3.UP * 0.3 * s, s * _rng2.randf_range(0.6, 1.0), 1.25))
+		elif roll < 0.67:
+			ocotillo.append(_xf(p, s))
+		else:
+			bush.append(_xf(p + Vector3.UP * 0.3 * s, s * 1.1, 0.8))
+	# mesa tops: a little life up where the climbers go
+	for i in 46:
+		var west := i % 2 == 0
+		var x := _rng2.randf_range(-134.0, -117.0) if west else _rng2.randf_range(-84.0, -69.0)
+		var z := _rng2.randf_range(-18.0, 54.0)
+		var p := Vector3(x, 34.0 if west else 30.0, z)
+		var r := _rng2.randf()
+		if r < 0.4:
+			agave.append(_xf(p, _rng2.randf_range(0.8, 1.4)))
+		elif r < 0.7:
+			bush.append(_xf(p + Vector3.UP * 0.3, _rng2.randf_range(0.8, 1.3), 0.8))
+		else:
+			_tufts_extra.append(p)
+	for i in 14:
+		var a := _rng2.randf() * TAU
+		var q := Vector2(48, -128) + Vector2(cos(a) * 26.0, sin(a) * 11.0) * sqrt(_rng2.randf())
+		if q.distance_to(Vector2(48, -128)) > 11.5:
+			(agave if i % 2 == 0 else bush).append(_xf(Vector3(q.x, 30.0 + 0.3 * float(i % 2), q.y), 1.1, 1.0 if i % 2 == 0 else 0.8))
+	# reeds round the oasis, leaving the north shore (where the course crosses) open
+	for i in 30:
+		var a := _rng2.randf() * TAU
+		var d := Vector2.from_angle(a)
+		if d.dot(Vector2(0.2, -0.98)) > 0.45:
+			continue
+		var q := OASIS + d * _rng2.randf_range(17.6, 20.4)
+		for j in _rng2.randi_range(1, 3):
+			reed.append(_xf(Vector3(q.x + _rng2.randf_range(-0.6, 0.6), -0.55, q.y + _rng2.randf_range(-0.6, 0.6)), _rng2.randf_range(0.8, 1.3)))
+	# lily pads
+	var lb := _buf("decal", "sage")
+	for i in 11:
+		var a := _rng2.randf() * TAU
+		var d := Vector2.from_angle(a)
+		if d.dot(Vector2(0.2, -0.98)) > 0.3:
+			continue
+		var q := OASIS + d * _rng2.randf_range(6.0, 16.0)
+		var r := _rng2.randf_range(0.45, 0.95)
+		var rot := _rng2.randf() * TAU
+		for k2 in 7:        # a disc with one wedge missing
+			var a0 := rot + TAU * k2 / 8.0
+			var a1 := rot + TAU * (k2 + 1) / 8.0
+			_emit(lb, Vector3(q.x, -0.4, q.y), Vector3(q.x + cos(a0) * r, -0.4, q.y + sin(a0) * r),
+				Vector3(q.x + cos(a1) * r, -0.4, q.y + sin(a1) * r), Vector3.UP, false)
+	# cairns: small trail markers beside the ground gates, on the outside of the line
+	var pts := course_points()
+	for gi in [3, 7, 8, 10, 18]:
+		if gi >= pts.size():
+			continue
+		var c: Vector3 = pts[gi]
+		var dir: Vector3 = (pts[(gi + 1) % pts.size()] - pts[gi - 1])
+		var side := Vector3(-dir.z, 0, dir.x).normalized()
+		for sgn in [-1.0, 1.0]:
+			var q: Vector3 = c + side * sgn * 6.2
+			if _in_rock_foot(q.x, q.z, 1.0):
+				continue
+			var y := _h(q.x, q.z)
+			var sz := 0.95
+			for k2 in 4:
+				var b := Basis().rotated(Vector3.UP, _rng2.randf() * TAU).scaled(Vector3(sz * 1.25, sz * 0.62, sz * 1.1))
+				cairn.append(Transform3D(b, Vector3(q.x + _rng2.randf_range(-0.08, 0.08), y + 0.2 * sz, q.z)))
+				y += 0.46 * sz
+				sz *= 0.76
+
+	var am: Array = _spike_mesh(11, 0.12, 0.85, 0.95, 0.17, 0.45)
+	_multimesh("Agave", am[0], PAL["sage"].lerp(PAL["teal"], 0.3), agave)
+	var om: Array = _spike_mesh(6, 0.1, 0.95, 3.3, 0.1, 0.25)
+	_multimesh("Ocotillo", om[0], PAL["trunk"].lerp(PAL["sage"], 0.45), ocotillo)
+	_multimesh("OcotilloBloom", _bud_mesh(om[1], 0.21, 0.6), PAL["bloom"], ocotillo)
+	var rm: Array = _spike_mesh(7, 0.2, 0.42, 2.1, 0.085, 0.3)
+	_multimesh("Reeds", rm[0], PAL["sage"], reed)
+	_multimesh("ReedHeads", _bud_mesh(rm[1].slice(0, 4), 0.07, 0.3), PAL["trunk"], reed)
+	var ball := SphereMesh.new()
+	ball.radius = 0.5
+	ball.height = 1.0
+	ball.radial_segments = 8
+	ball.rings = 3
+	_multimesh("Barrel", ball, PAL["teal"].lerp(PAL["sage"], 0.25), barrel)
+	var tops: Array = []
+	for t in barrel:
+		tops.append(Transform3D(t.basis * 0.3, t.origin + t.basis.y * 0.5))
+	_multimesh("BarrelBloom", ball, PAL["bloom"], tops)
+	var rough := SphereMesh.new()
+	rough.radius = 0.5
+	rough.height = 0.9
+	rough.radial_segments = 6
+	rough.rings = 2
+	_multimesh("DryBush", rough, PAL["straw"], bush)
+	_multimesh("Cairns", rough, PAL["r4"].lerp(PAL["r1"], 0.4), cairn)
+	if not _tufts_extra.is_empty():
+		var tm: Array = _spike_mesh(5, 0.16, 0.45, 0.85, 0.07, 0.2)
+		var txf: Array = []
+		for p in _tufts_extra:
+			txf.append(_xf(p, _rng2.randf_range(0.9, 1.7)))
+		_multimesh("TuftsHigh", tm[0], PAL["teal"].lerp(PAL["sage"], 0.35), txf)
+
+
+# ---- cloth: pennant lines, element banners on the plaza stones, kites
+
+func _cloth_tri(a: Vector3, b: Vector3, c: Vector3, col: Color, wa: float, wb: float, wc: float, phase: float) -> void:
+	var n := (b - a).cross(c - a)
+	if n.length_squared() < 1e-10:
+		return
+	n = n.normalized()
+	_cloth.v.append_array([a, b, c])
+	_cloth.n.append_array([n, n, n])
+	_cloth_c.append_array([col, col, col])
+	_cloth_uv.append_array([Vector2(wa, phase), Vector2(wb, phase), Vector2(wc, phase)])
+
+
+## Rope as two crossed ribbons. w0 / w1 = how much each end sways.
+func _rope(a: Vector3, b: Vector3, w0: float, w1: float, phase: float, width := 0.05) -> void:
+	var d := (b - a).normalized()
+	var s1 := d.cross(Vector3.UP)
+	if s1.length() < 0.05:
+		s1 = Vector3.RIGHT
+	s1 = s1.normalized() * width
+	var s2 := d.cross(s1).normalized() * width
+	var col: Color = PAL["rope"]
+	for sd in [s1, s2]:
+		_cloth_tri(a - sd, a + sd, b + sd, col, w0, w0, w1, phase)
+		_cloth_tri(a - sd, b + sd, b - sd, col, w0, w1, w1, phase)
+
+
+## A line of pennants sagging between a and b. Returns nothing; cloth only, no collision.
+func _pennants(a: Vector3, b: Vector3, sag: float, big := 1.0) -> void:
+	var length := a.distance_to(b)
+	var count := maxi(4, int(length / (1.25 * big)))
+	var prev := a
+	var phase := _rng2.randf() * TAU
+	var d := (b - a)
+	d.y = 0.0
+	d = d.normalized()
+	for i in range(1, count + 1):
+		var t := float(i) / count
+		var p := a.lerp(b, t) - Vector3.UP * sag * 4.0 * t * (1.0 - t)
+		var w := 0.25 * sin(t * PI)
+		_rope(prev, p, 0.25 * sin((t - 1.0 / count) * PI), w, phase + t * 9.0)
+		if i < count:
+			var col: Color = CLOTH[(i - 1) % 5]
+			var mid := prev.lerp(p, 0.5)
+			var half := prev.distance_to(p) * 0.36
+			var dirv := (p - prev).normalized()
+			var drop := 1.25 * big * (1.0 if i % 2 == 0 else 0.8)
+			_cloth_tri(mid - dirv * half, mid + dirv * half, mid - Vector3.UP * drop,
+				col, w, w, w + 1.0, phase + t * 9.0)
+		prev = p
+
+
+func _banner(top: Vector3, col: Color, facing: float) -> void:
+	# pole, crossbar and a long two-tailed banner
+	_prism("prop", "rope", top - Vector3.UP * 0.4, 0.08, 4.6, 5, 0.0, false)
+	var pt := top + Vector3.UP * 4.1
+	var side := Vector3(cos(facing), 0, sin(facing))
+	_rope(pt, pt + side * 1.25, 0.0, 0.0, 0.0, 0.05)
+	var phase := _rng2.randf() * TAU
+	var x0 := pt + side * 0.18
+	var x1 := pt + side * 1.2
+	var rows := 5
+	var h := 3.0
+	for r in rows:
+		var t0 := float(r) / rows
+		var t1 := float(r + 1) / rows
+		var a := x0 - Vector3.UP * h * t0
+		var b := x1 - Vector3.UP * h * t0
+		var c := x1 - Vector3.UP * h * t1
+		var d := x0 - Vector3.UP * h * t1
+		_cloth_tri(a, b, c, col, t0 * 1.3, t0 * 1.3, t1 * 1.3, phase)
+		_cloth_tri(a, c, d, col, t0 * 1.3, t1 * 1.3, t1 * 1.3, phase)
+	# swallow tail and a pale stripe at the top
+	var e0 := x0 - Vector3.UP * h
+	var e1 := x1 - Vector3.UP * h
+	var em := (e0 + e1) * 0.5
+	_cloth_tri(e0, em, e0 - Vector3.UP * 0.8, col, 1.3, 1.3, 1.7, phase)
+	_cloth_tri(em, e1, e1 - Vector3.UP * 0.8, col, 1.3, 1.3, 1.7, phase)
+	var lift := side.cross(Vector3.UP).normalized() * 0.02
+	for sg in [-1.0, 1.0]:
+		var o: Vector3 = lift * sg
+		_cloth_tri(x0 - Vector3.UP * 0.35 + o, x1 - Vector3.UP * 0.35 + o, x1 - Vector3.UP * 0.6 + o, CLOTH[5], 0.15, 0.15, 0.26, phase)
+		_cloth_tri(x0 - Vector3.UP * 0.35 + o, x1 - Vector3.UP * 0.6 + o, x0 - Vector3.UP * 0.6 + o, CLOTH[5], 0.15, 0.26, 0.26, phase)
+
+
+func _kite(anchor: Vector3, at: Vector3, col: Color, col2: Color) -> void:
+	var phase := _rng2.randf() * TAU
+	# string, sagging a little
+	var prev := anchor
+	for i in range(1, 9):
+		var t := i / 8.0
+		var p := anchor.lerp(at, t) - Vector3.UP * 5.0 * t * (1.0 - t)
+		_rope(prev, p, (t - 0.125) * 4.0, t * 4.0, phase, 0.035)
+		prev = p
+	var away := (at - anchor)
+	away.y = 0.0
+	away = away.normalized()
+	var side := Vector3(-away.z, 0, away.x)
+	var up := (Vector3.UP * 0.8 - away * 0.6).normalized()
+	var top := at + up * 2.2
+	var bot := at - up * 3.0
+	var l := at - side * 1.7 + up * 0.5
+	var r := at + side * 1.7 + up * 0.5
+	var mid := at + up * 0.5
+	_cloth_tri(top, l, mid, col, 4.0, 4.0, 4.0, phase)
+	_cloth_tri(top, mid, r, col2, 4.0, 4.0, 4.0, phase)
+	_cloth_tri(l, bot, mid, col2, 4.0, 4.0, 4.0, phase)
+	_cloth_tri(mid, bot, r, col, 4.0, 4.0, 4.0, phase)
+	# tail of bows
+	var tp := bot
+	for i in 5:
+		var np := tp - up * 1.5 - away * 0.5 + Vector3.DOWN * 0.5
+		_rope(tp, np, 4.0 + i, 5.0 + i, phase, 0.04)
+		_cloth_tri(np - side * 0.45 + up * 0.25, np - side * 0.45 - up * 0.25, np, CLOTH[i % 5], 5.0 + i, 5.0 + i, 5.0 + i, phase)
+		_cloth_tri(np + side * 0.45 + up * 0.25, np, np + side * 0.45 - up * 0.25, CLOTH[i % 5], 5.0 + i, 5.0 + i, 5.0 + i, phase)
+		tp = np
+
+
+func _build_cloth() -> void:
+	# One banner per element on the plaza's standing stones (the star has a point for each).
+	for i in _stones.size():
+		var st: Vector3 = _stones[i]
+		_banner(st, CLOTH[i % 5], atan2(st.z, st.x) + PI * 0.5)
+	# Pennants high under the North Gate, well above the gate ring and the kicker's arc.
+	_pennants(Vector3(-13.5, 15.5, -62.0), Vector3(13.5, 15.5, -62.0), 2.2, 1.25)
+	# The lone hoodoo on the flats, dressed like a festival pole: three lines to pegs on the
+	# north side, away from the course line that passes to its south.
+	for deg in [205.0, 270.0, 335.0]:
+		var d := Vector2.from_angle(deg_to_rad(deg))
+		var peg := Vector3(6.0 + d.x * 24.0, 0.0, 74.0 + d.y * 24.0)
+		_prism("prop", "rope", peg - Vector3.UP * 0.3, 0.1, 1.5, 5, 0.0, false)
+		_pennants(Vector3(6.0 + d.x * 2.6, 27.0, 74.0 + d.y * 2.6), peg + Vector3.UP * 1.1, 1.6, 1.3)
+	# Across the mouth of the slot canyon, rim to rim.
+	_pennants(Vector3(-114.5, 33.2, 69.0), Vector3(-93.0, 29.4, 69.0), 3.0, 1.3)
+	# Kites flown from the high places.
+	_kite(Vector3(48, 36, -128), Vector3(70, 84, -112), CLOTH[0], CLOTH[5])
+	_kite(Vector3(NEEDLE.x, 72, NEEDLE.y), Vector3(-62, 108, -92), CLOTH[2], CLOTH[1])
+	_kite(Vector3(-125, 34, 20), Vector3(-108, 80, 44), CLOTH[3], CLOTH[5])
+	_kite(Vector3(6, 34, 74), Vector3(30, 78, 66), CLOTH[4], CLOTH[1])
+
+
+const CLOTH_SHADER := "
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+// Flat cloth with a two-tone wash and a lazy flap. UV.x = how free that vertex is (0 = tied),
+// UV.y = phase. No textures, no lights.
+uniform vec3 sun_dir = vec3(-0.2, 0.78, 0.6);
+uniform vec3 shade : source_color = vec3(0.74, 0.71, 0.88);
+varying float lit;
+void vertex() {
+	float w = UV.x;
+	float ph = UV.y;
+	float s = sin(TIME * 2.3 + ph + w * 2.1) + 0.45 * sin(TIME * 5.1 + ph * 1.7 + w * 4.0);
+	vec3 n = normalize(NORMAL);
+	VERTEX += n * s * min(w, 4.0) * 0.16 + vec3(0.0, 1.0, 0.0) * sin(TIME * 1.3 + ph) * max(w - 3.0, 0.0) * 0.5;
+	lit = abs(dot(n, normalize(sun_dir)));
+}
+void fragment() {
+	ALBEDO = COLOR.rgb * mix(shade, vec3(1.0), smoothstep(0.22, 0.3, lit));
+}
+"
+
+
+func _commit_cloth() -> void:
+	if _cloth.v.is_empty():
+		return
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = _cloth.v
+	arr[Mesh.ARRAY_NORMAL] = _cloth.n
+	arr[Mesh.ARRAY_COLOR] = _cloth_c
+	arr[Mesh.ARRAY_TEX_UV] = _cloth_uv
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var sh := Shader.new()
+	sh.code = CLOTH_SHADER
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.set_shader_parameter("sun_dir", SUN_DIR.normalized())
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh_cloth"
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.extra_cull_margin = 3.0
+	add_child(mi)
+
+
 func _multimesh(node_name: String, mesh: Mesh, color: Color, xforms: Array) -> void:
 	if xforms.is_empty():
 		return
@@ -1102,6 +1838,8 @@ func _multimesh(node_name: String, mesh: Mesh, color: Color, xforms: Array) -> v
 	mm.instance_count = xforms.size()
 	for i in xforms.size():
 		mm.set_instance_transform(i, xforms[i])
+	if OS.get_cmdline_user_args().has("--wstats"):
+		print("World multimesh ", node_name, ": ", xforms.size(), " x ", mesh.get_faces().size() / 3, " tris")
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm

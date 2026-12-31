@@ -11,7 +11,7 @@ render_mode ambient_light_disabled, specular_disabled;
 instance uniform vec4 grow = vec4(-100.0, -99.0, 1000000.0, 0.0);      // freeze back, freeze front, clock cap (head piece), arc length (m)
 instance uniform vec4 melt = vec4(1000000.0, 1000000.0, 1000000.0, 0.0); // melt back, melt front, killed at, kill kind (1 = melted by fire)
 
-const float T_GROW = 0.085;
+const float T_GROW = 0.06;
 const float T_MELT = 0.7;
 
 varying vec3 wpos;
@@ -39,7 +39,7 @@ void vertex() {
 	VERTEX.y -= k * k * 0.5 * melt.w;
 	zone = CUSTOM0.w;
 	off_y = off.y;
-	fresh = 1.0 - clamp(gb / 0.5, 0.0, 1.0);
+	fresh = 1.0 - clamp((clock - mix(grow.x, grow.y, v)) / 0.3, 0.0, 1.0);
 	dying = 1.0 - clamp(mb / 1.8, 0.0, 1.0);
 	arc = grow.w + v * 2.0;
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -58,7 +58,8 @@ void fragment() {
 		// ---- top: glass with snow lying on it
 		vec2 par = -V.xz / max(V.y, 0.3);
 		float crack;
-		vec3 glass = ice_glass(p, par, crack);
+		float lod = ice_lod(wpos, CAMERA_POSITION_WORLD);
+		vec3 glass = ice_glass(p, par, lod, crack);
 		vec4 nz = texture(noise_tex, p * 0.29);
 		vec4 nz2 = texture(noise_tex, p * 0.077 + vec2(0.5, 0.21));
 
@@ -70,8 +71,8 @@ void fragment() {
 		float ph = (p.x * 0.8 + p.y * 0.55) * 0.42 + dot(CAMERA_POSITION_WORLD.xz, vec2(0.05, 0.035));
 		float bar = fract(ph);
 		float glint = band(bar, 0.06, 0.012) * (1.0 - band(bar, 0.17, 0.012)) + band(bar, 0.24, 0.01) * (1.0 - band(bar, 0.275, 0.01));
-		glint *= band(nz2.g, 0.45, 0.05) * (1.0 - smoothstep(0.55, 0.9, u));
-		glass = mix(glass, C_FROST, glint * 0.42);
+		glint *= band(nz2.g, 0.45, 0.05) * (1.0 - smoothstep(0.55, 0.9, u)) * (1.0 - lod);
+		glass = mix(glass, C_FROST, glint * 0.24);
 		glass = mix(glass, C_FROST, smoothstep(0.55, 1.0, fr) * 0.4);
 
 		// scored skate lines running with the ribbon
@@ -80,27 +81,30 @@ void fragment() {
 		float l2 = abs(x + 0.5 * sin(arc * 0.17 + 2.1) + 0.2);
 		float lw = 0.012 + fwidth(x) * 0.8;
 		float lines = (1.0 - smoothstep(0.0, lw, l1)) * band(nz.r, 0.42, 0.04) + (1.0 - smoothstep(0.0, lw, l2)) * band(nz.g, 0.46, 0.04);
-		glass = mix(glass, C_FROST, clamp(lines, 0.0, 1.0) * 0.55 * (0.012 / lw + 0.3));
+		glass = mix(glass, C_FROST, clamp(lines, 0.0, 1.0) * 0.55 * (0.012 / lw + 0.3) * (1.0 - lod));
 
 		// snow: drifts banked on both edges and scattered patches; two flat tones
-		float sn = nz.g * 0.5 + nz2.r * 0.5;
-		float bias = smoothstep(0.38, 0.93, u) * 0.36 - (1.0 - smoothstep(0.0, 0.5, u)) * 0.05;
+		float sn = mix(nz.g, 0.5, lod * 0.85) * 0.5 + nz2.r * 0.5;
+		float bias = smoothstep(0.5, 0.95, u) * 0.33 - (1.0 - smoothstep(0.0, 0.55, u)) * (0.07 + lod * 0.16);
 		float s = sn + bias - dying * 0.45;
-		float snow_a = band(s, 0.585, 0.01);
-		float snow_core = band(s, 0.635, 0.012);
+		float snow_a = band(s, 0.60, 0.01);
+		float snow_core = band(s, 0.645, 0.012);
 		vec3 snow = mix(C_SNOW_SH, C_SNOW, snow_core);
 		// a few glitter specks on the snow
-		snow = mix(snow, vec3(1.0), band(nz.a, 0.9, 0.02) * snow_core);
+		snow = mix(snow, vec3(1.0), band(nz.a, 0.9, 0.02) * snow_core * (1.0 - lod));
 		col = mix(glass, snow, snow_a);
 
 		// bright rim on the crest, ink on the outer drop
 		col = mix(col, C_SNOW, band(u, 0.955, 0.01) * (1.0 - dying * 0.7));
+		// (the outer slope of the bank is in blue-violet shadow, so the ribbon keeps a dark
+		// edge against pale sand as well as against the sky)
+		col = mix(col, mix(C_SNOW_SH, C_VIOLET, 0.25), band(u, 1.0, 0.012));
 		col = mix(col, mix(C_DEEP, C_INK, 0.55), band(u, 1.06, 0.012));
 
 		// freshly frozen: white-hot frost that settles into glass
 		float f2 = fresh * fresh;
-		col = mix(col, C_FROST, clamp(fresh * 1.3 - sn * 0.5, 0.0, 1.0));
-		glow = f2 * 0.6;
+		col = mix(col, C_FROST, clamp(fresh * 1.5 - sn * 0.9, 0.0, 0.85));
+		glow = f2 * 0.35;
 		// about to go: wet, pale, thin
 		col = mix(col, mix(C_FROST, C_MINT, 0.3), dying * 0.45 * band(nz2.g + dying * 0.3, 0.55, 0.03));
 	} else if (zone < 1.5) {
@@ -110,7 +114,7 @@ void fragment() {
 		vec4 nz = texture(noise_tex, q * 0.12);
 		col = mix(C_CYAN, C_DEEP, band(d + (nz.r - 0.5) * 0.5, 0.55, 0.04));
 		col = mix(col, C_VIOLET, band(nz.g + d * 0.3, 0.68, 0.03) * 0.8);
-		float crk = 1.0 - smoothstep(0.03, 0.07, nz.b);
+		float crk = crack_line(nz.b, 0.0);
 		col = mix(col, C_CYAN, crk * 0.5);
 		col = mix(col, C_MINT, band(fr, 0.62, 0.04) * 0.7);
 		col = mix(col, C_FROST, fresh * 0.7);

@@ -21,6 +21,12 @@ uniform float bulge = 0.35;
 uniform float bulge_k = 1.2;
 uniform float zip = 0.0;
 uniform float outline = 0.0;
+// A strand is a thin second rope wound round the main one (helix_r > 0); the main rope has helix_r = 0.
+uniform float helix_r = 0.0;
+uniform float helix_k = 1.0;
+uniform float helix_ph = 0.0;
+uniform float pale = 0.0;      // 0 = cobalt body, 1 = light strand
+uniform float far_k = 9.0;     // beyond this many metres the rope is drawn thicker, so it holds its width end-on
 uniform vec3 c_deep : source_color = vec3(0.04, 0.15, 0.56);
 uniform vec3 c_mid : source_color = vec3(0.07, 0.37, 0.92);
 uniform vec3 c_light : source_color = vec3(0.36, 0.78, 0.98);
@@ -80,7 +86,16 @@ void vertex() {
 	r *= sqrt(clamp(d_hand / 0.14, 0.0, 1.0));
 	r *= thick;
 	float dist = length(c - CAMERA_POSITION_WORLD);
-	r *= max(1.0, dist / 11.0);                               // stay readable far away
+	float far = max(1.0, dist / far_k);                       // stay readable far away / seen end-on
+	r *= far;
+	r *= smoothstep(0.8, 5.5, dist);                          // a rope whipping past the lens must not fill the screen
+	if (helix_r > 0.0) {
+		// wound round the main rope, joining it at both ends; unwinds a little with the flow
+		float ha = s * helix_k + helix_ph - flow * 0.35;
+		float henv = smoothstep(0.0, 1.2, d_hand) * smoothstep(0.0, 1.6, d_tip);
+		float hr = helix_r * sqrt(far) * henv * (1.0 + bulge * b);
+		c += (N * cos(ha) + B * sin(ha)) * hr;
+	}
 	float a = UV.x * 6.28318;
 	vec3 n = N * cos(a) + B * sin(a);
 	float ow = outline * max(0.022, dist * 0.0019) * step(0.001, r);
@@ -115,7 +130,17 @@ void fragment() {
 		// washes: dark core, cobalt body, pale edge
 		vec3 col = c_deep;
 		col = mix(col, c_mid, smoothstep(0.86, 0.82, ndv));
-		col = mix(col, c_light, smoothstep(0.50, 0.46, ndv));
+		// Seen end-on (the player's own view of a zip) nearly all of the tube is 'edge': keep it cobalt
+		// there, or the rope turns into a pale stub.
+		float endon = smoothstep(0.7, 0.96, abs(dot(vv, tv)));
+		col = mix(col, c_light, smoothstep(0.50, 0.46, ndv) * (1.0 - 0.8 * endon));
+		// a broad band of lighter water winding along the rope and carried by the flow:
+		// this is what shows the stream moving when the rope is seen end-on
+		float wind = fract(u + s * 0.115 + 0.05 * sin(s * 0.9));
+		float wband = smoothstep(0.0, 0.03, wind) * smoothstep(0.34, 0.31, wind);
+		col = mix(col, mix(c_mid, c_light, 0.5), wband * smoothstep(0.22, 0.3, ndv) * 0.7 * (1.0 - pale));
+		col = mix(col, c_foam, smoothstep(0.31, 0.325, wind) * smoothstep(0.36, 0.345, wind) * smoothstep(0.3, 0.4, ndv) * 0.7);
+		col = mix(col, mix(c_light, c_foam, 0.35), pale * (1.0 - 0.7 * endon));
 		// current lines spiralling along the rope
 		float sw = abs(fract(u * 2.0 + s * 0.21 + 0.06 * sin(s * 1.3)) - 0.5);
 		float line = smoothstep(0.06, 0.035, sw) * smoothstep(0.42, 0.55, ndv);

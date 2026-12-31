@@ -9,6 +9,7 @@ var grid_tex: ImageTexture
 var world   # res://scripts/world/world.gd instance, if it exists
 var mode    # res://scripts/modes/time_trial.gd instance, if it exists
 var dev := false
+var net     # res://scripts/net/net.gd: multiplayer (hosting, joining, remote players, shared builds)
 
 
 func _enter_tree() -> void:
@@ -26,6 +27,17 @@ func _ready() -> void:
 	# The map: a Node3D script that builds sky, light and all level geometry in _ready().
 	# Optional: func spawn_point() -> Vector3.
 	var world_path := "res://scripts/world/world.gd"
+	# Map selection hook (maps agent): scripts/world/maps.gd is the registry. It picks the map
+	# from Maps.select(id) or `-- --map=<id>` (default Sunwash Basin) and, as a node, lets M
+	# cycle maps by reloading the scene. Guarded: without that file nothing changes.
+	var maps_path := "res://scripts/world/maps.gd"
+	if ResourceLoader.exists(maps_path):
+		var maps_script = load(maps_path)
+		world_path = maps_script.world_path()
+		var map_switch = maps_script.new()
+		map_switch.name = "Maps"
+		map_switch.set("main", self)
+		add_child(map_switch)
 	if ResourceLoader.exists(world_path) and not "--greybox" in OS.get_cmdline_user_args():
 		world = load(world_path).new()
 		world.name = "World"
@@ -62,6 +74,14 @@ func _ready() -> void:
 		mode.set("player", player)
 		mode.set("world", world)
 		add_child(mode)
+
+	# Multiplayer. Stays out of the way (and changes nothing) until a game is hosted or joined.
+	var net_path := "res://scripts/net/net.gd"
+	if ResourceLoader.exists(net_path):
+		net = load(net_path).new()
+		net.name = "Net"
+		net.main = self
+		add_child(net)
 
 	# Dev: -- --run=res://tools/my_script.gd  runs a capture / test script (see scripts/dev/capture.gd).
 	if run_script != "":

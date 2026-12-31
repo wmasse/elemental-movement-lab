@@ -179,7 +179,7 @@ static func slam_land(root: Node, pos: Vector3, n: Vector3, radius := 7.0) -> vo
 		var a := (i + randf() * 0.5) * TAU / count
 		var out: Vector3 = t[0] * cos(a) + t[1] * sin(a)
 		parts.append(dust(out * 1.2 + n * 0.4, out * randf_range(3.2, 5.2) + n * randf_range(0.1, 0.8),
-			randf_range(0.95, 1.6), randf_range(0.55, 0.9), randf_range(0.0, 0.06)))
+			randf_range(0.8, 1.35), randf_range(0.55, 0.9), randf_range(0.0, 0.06)))
 	for i in 6:
 		var a := randf() * TAU
 		var out: Vector3 = t[0] * cos(a) + t[1] * sin(a)

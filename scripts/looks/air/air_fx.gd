@@ -263,43 +263,50 @@ static func jump(root: Node, feet: Vector3, vel: Vector3) -> void:
 			0.7, 1.35 + randf() * 0.35, randf() * 0.04, 0.5 + randf() * 0.15)
 
 
-## Gust dash: a ring gate just ahead that you burst through, curled streaks along the
-## path, and a few thin speed lines.
+## Gust dash: ring gates just ahead that you burst through, curled streaks alongside the
+## path and thin speed lines further out.
+## Laid out for the chase camera, which follows 5.5 m behind along the same line about a
+## quarter of a second later: the gates are gone before the lens reaches them, and nothing
+## long sits on the axis itself, so the strokes pass down the sides of the screen and frame
+## the character instead of the camera flying through its own wake.
 static func dash(root: Node, from: Vector3, dir: Vector3, speed: float) -> void:
 	var b := facing(dir)
 	var fx = _spawn(root, Transform3D(b, from), 0.9)
-	# The gate: rings stand in the plane across the dash (ring local Y = dash direction).
+	# The gates: rings stand in the plane across the dash (ring local Y = dash direction).
 	var gate := Node3D.new()
 	gate.basis = Basis(Vector3.RIGHT, -PI * 0.5)
-	gate.position = Vector3(0, 0, -1.6)
+	gate.position = Vector3(0, 0, -2.6)
 	fx.add_child(gate)
 	var keep: Array = fx.items.duplicate()
-	fx.add_ring(0.55, 2.1, 0.22, 0.0, 0.5, Vector3.ZERO, 6.0, 1.0, 5.0)
-	fx.add_ring(0.4, 1.25, 0.11, 0.05, 0.42, Vector3(0, 1.1, 0), 4.0, 0.9, 5.0)
-	fx.add_ring(0.3, 0.8, 0.07, 0.1, 0.36, Vector3(0, 2.2, 0), 3.0, 0.8, 5.0)
+	fx.add_ring(0.6, 1.75, 0.2, 0.0, 0.3, Vector3.ZERO, 6.0, 1.0, 5.0)
+	fx.add_ring(0.45, 1.2, 0.12, 0.04, 0.28, Vector3(0, 1.7, 0), 4.0, 0.95, 5.0)
+	fx.add_ring(0.3, 0.8, 0.08, 0.08, 0.26, Vector3(0, 3.4, 0), 3.0, 0.9, 5.0)
 	for it in fx.items:
 		if not keep.has(it):
 			it.mi.reparent(gate, false)
 	var reach := clampf(speed * 0.42, 8.0, 14.0)
-	for i in 3:
-		var a := TAU * (i + 0.25 + randf() * 0.4) / 3.0
-		var rad := 0.75 + randf() * 0.35
-		fx.add_streak(i % 3, reach * (0.8 + randf() * 0.3), 0.15, Vector3(cos(a) * rad, sin(a) * rad, 0.4),
-			a + PI * 0.5, i * 0.03, 0.55 + randf() * 0.1, 1.0, 0.42, 5.0)
+	var a0 := randf() * TAU
 	for i in 4:
-		var a := TAU * (i + randf()) / 4.0
-		var rad := 1.5 + randf() * 0.9
-		fx.add_streak(-1, 3.5 + randf() * 2.5, 0.05, Vector3(cos(a) * rad, sin(a) * rad, -1.0 - randf() * 5.0),
-			0.0, 0.03 + randf() * 0.12, 0.28, 0.75, 1.0, 5.0)
+		var a := a0 + TAU * (i + randf() * 0.35) / 4.0
+		var rad := 1.7 + randf() * 0.7
+		fx.add_streak(i % 3, reach * (0.75 + randf() * 0.3), 0.15, Vector3(cos(a) * rad, sin(a) * rad, 0.4),
+			a + PI * 0.5, i * 0.03, 0.5 + randf() * 0.1, 1.0, 0.42, 5.0)
+	for i in 6:
+		var a := TAU * (i + randf()) / 6.0
+		var rad := 2.3 + randf() * 1.4
+		fx.add_streak(-1, 3.0 + randf() * 3.0, 0.06, Vector3(cos(a) * rad, sin(a) * rad, -2.0 - randf() * 9.0),
+			0.0, 0.02 + randf() * 0.16, 0.3, 0.8, 1.0, 5.0)
 	for i in 3:
 		var a := TAU * (i + randf()) / 3.0
 		var d := Vector3(cos(a), sin(a), 0)
-		fx.add_puff(d * 0.9 + Vector3(0, 0, -1.6), d * 1.3 + Vector3(0, 0, 0.5), 0.55, 1.05, 0.0, 0.45)
+		fx.add_puff(d * 1.0 + Vector3(0, 0, -2.6), d * 1.5 + Vector3(0, 0, -1.5), 0.6, 1.1, 0.0, 0.33)
 
 
 ## One loose curled streak left behind in the world (glide, fast movement).
 static func wisp(root: Node, pos: Vector3, dir: Vector3, length: float, width := 0.1, alpha := 0.9,
-		life := 0.7) -> void:
+		life := 0.7, roll := INF) -> void:
 	var fx = _spawn(root, Transform3D(facing(dir), pos), life)
+	if roll == INF:
+		roll = randf_range(-0.9, 0.9) + (PI if randf() < 0.3 else 0.0)
 	fx.add_streak(3 if randf() < 0.6 else randi() % 3, length, width, Vector3.ZERO,
-		randf_range(-0.9, 0.9) + (PI if randf() < 0.3 else 0.0), 0.0, life, alpha)
+		roll, 0.0, life, alpha, 1.0, 4.5)

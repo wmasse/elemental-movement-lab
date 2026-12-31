@@ -742,7 +742,7 @@ def skirt_fn_av(a, v):
     # hips: stay clear of the pelvis
     hip = 0.020 * sin(pi * min(1.0, v / 0.35)) ** 2
     # five big soft folds, deepening toward the hem
-    fold = 1.0 + 0.12 * v ** 1.3 * cos(5.0 * a) + 0.018 * v ** 2 * cos(11.0 * a + 1.0)
+    fold = 1.0 + 0.17 * v ** 1.25 * (abs(sin(2.5 * a + 0.35)) ** 0.75 - 0.62) + 0.015 * v ** 2 * cos(11.0 * a + 1.0)
     return Vector(((rx + hip) * sin(a) * fold, 0.004 + (ry + hip) * cos(a) * fold, z))
 
 
@@ -773,7 +773,7 @@ def skirt_mat(u, v):
 
 
 skirt = new_part("skirt", ["robe_cobalt", "trim_foam", "lining_navy", "lining_navy"], solid=(0.012, "lining_navy"))
-add_grid(skirt, skirt_fn, 44, 20, w_skirt, skirt_mat, flip=True)
+add_grid(skirt, skirt_fn, 52, 18, w_skirt, skirt_mat, flip=True)
 for j in range(N_SK):
     chain("skirt%d" % j, [skirt_fn_av(SK_ANG[j], lerp(SK_VR, 1.0, i / NB_SK)) for i in range(NB_SK + 1)], "pelvis")
 
@@ -803,14 +803,14 @@ def ribbon(name, cname, root, direction, length, nb, width, parent, slots, matfn
 
 # front tabard: foam panel from under the obi, coral bead near its pointed end
 ribbon("tabard", "tabard", (0.0, -0.118, 1.05), (0, -0.10, -1), 0.55, 3, lambda v: lerp(0.125, 0.105, v), "pelvis",
-       ["trim_foam", "robe_cobalt"], lambda u, v: "robe_cobalt" if 0.74 < v < 0.80 else "trim_foam", cup=-0.012, tip=0.16, lining="wrap_foam")
+       ["trim_foam", "robe_cobalt"], lambda u, v: "robe_cobalt" if 0.70 < v < 0.80 else "trim_foam", cup=-0.012, tip=0.16, lining="wrap_foam")
 _tb = Vector((0.0, -0.118, 1.05)) + Vector((0, -0.10, -1)).normalized() * 0.55 * 0.87 + Vector((0, -0.012, 0))
 bead = new_part("tabard_bead", ["accent_coral"])
 add_grid(bead, ball_fn(_tb, 0.016, (1, 0.6, 1.2)), 8, 5, lambda u, v, p: {"c_tabard_2": 1.0}, "accent_coral", wrap=True)
 
 # obi sashes: two long foam tails from the bow, coral ends
 for sgn, nm in ((1, "obiL"), (-1, "obiR")):
-    ribbon("sash_" + nm, nm, (sgn * 0.022, 0.150, 1.085), (sgn * 0.085, 0.16, -1), 0.90 if sgn > 0 else 0.78, 6,
+    ribbon("sash_" + nm, nm, (sgn * 0.022, 0.150, 1.085), (sgn * 0.085, 0.31, -1), 0.90 if sgn > 0 else 0.78, 6,
            lambda v: lerp(0.085, 0.125, v), "pelvis", ["trim_foam", "accent_coral"],
            lambda u, v: "accent_coral" if v > 0.90 else "trim_foam", across=Vector((1, 0, 0)), cup=0.010, wave=0.012, tip=0.03, lining="wrap_foam", back=True)
 

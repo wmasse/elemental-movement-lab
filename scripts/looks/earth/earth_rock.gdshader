@@ -31,6 +31,7 @@ uniform float edge_dark = 0.1;
 varying float v_rand;
 varying float v_flash;
 varying vec3 v_np;
+varying float v_dist;
 
 vec3 rotate_about(vec3 p, vec3 k, float a) {
 	return p * cos(a) + cross(k, p) * sin(a) + k * dot(k, p) * (1.0 - cos(a));
@@ -58,12 +59,17 @@ void vertex() {
 	v_rand = CUSTOM0.w;
 	// Everything below is in the piece's own space; its Y axis is the way it grows.
 	float delay = COLOR.a;
-	float x = clamp((build - delay * 0.5) / 0.5, 0.0, 1.0);
+	// Each column takes 40 % of the build to rise; the last one locks at build 0.8.
+	float x = clamp((build - delay * 0.4) / 0.4, 0.0, 1.0);
 	float xm = x - 1.0;
 	// Back-out ease: shoots past its place, then settles (overshoot ~10 % of `rise`).
 	float e = 1.0 + 2.9 * xm * xm * xm + 1.9 * xm * xm;
 	VERTEX.y -= (1.0 - e) * rise;
-	v_flash = (1.0 - smoothstep(0.7, 1.0, x)) * step(0.001, x) * step(build, 0.999);
+	// Fresh rock: a little pale while it moves, one bright beat as it locks, then it cools
+	// smoothly to its own colour (ends exactly at build 1: no pop).
+	float since = (build - (delay * 0.4 + 0.4)) / 0.14;
+	v_flash = since < 0.0 ? 0.0 : 0.5 * (1.0 - clamp(since, 0.0, 1.0));
+	v_dist = length((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 
 	if (crumble > 0.0) {
 		vec3 world_up = normalize(vec3(0.0, 1.0, 0.0) * mat3(MODEL_MATRIX));   // in piece space
@@ -104,7 +110,7 @@ void fragment() {
 		// A few drawn cracks per column.
 		float ck = band(hh * 0.62 + v_rand * 7.3, 0.03) * step(0.3, fract(v_rand * 13.7));
 		float ck_len = step(fract(v_rand * 5.1 + floor(hh * 0.62 + v_rand * 7.3) * 0.37), 0.75);
-		col = mix(col, ink, ck * 0.7 * mix(step(0.0, UV.x), 1.0, ck_len));
+		col = mix(col, ink, ck * 0.7 * mix(step(0.0, UV.x), 1.0, ck_len) * (1.0 - smoothstep(25.0, 60.0, v_dist)));
 	}
 	// Wash mottle, as on every other wash surface (follows the piece, not the world).
 	if (kind < 1.5) {
@@ -120,6 +126,11 @@ void fragment() {
 	float w = max(line_width + wob, fw * 1.1);
 	float line = 1.0 - smoothstep(w * 0.6, w, edge);
 	line *= mix(1.0, 0.4, clamp(fw / 0.14, 0.0, 1.0)) * style_ink.a;
+	// Far away a cluster is one shape: the drawn column edges go, and the outline pass is
+	// told to ink this surface only lightly (ROUGHNESS is its ink flag), so a field of
+	// columns at 40-90 m stays a calm silhouette instead of a hatch of lines.
+	float far = smoothstep(32.0, 80.0, v_dist);
+	line *= 1.0 - far;
 	if (kind > 0.5 && kind < 1.5) {
 		// Top caps: a second, lighter chisel line inside the rim.
 		float inner = abs(edge - UV2.x * 0.3);
@@ -130,9 +141,9 @@ void fragment() {
 	}
 	col = mix(col, ink, line);
 	// Fresh rock flashes pale while it is still moving into place.
-	col = mix(col, vec3(1.0, 0.93, 0.78), v_flash * 0.5 * step(kind, 1.5));
+	col = mix(col, vec3(1.0, 0.93, 0.78), v_flash * 0.6 * step(kind, 1.5));
 	ALBEDO = col;
-	ROUGHNESS = 1.0;
+	ROUGHNESS = mix(1.0, 0.2, far);
 	METALLIC = 0.0;
 	SPECULAR = 0.0;
 	// Unlit base tone (the shared cool shadow); light() adds the rest.

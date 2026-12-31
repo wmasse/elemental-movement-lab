@@ -368,10 +368,10 @@ for t in (-0.105, 0.105):
 # Scarf, wound twice round the neck, knotted at the nape (the long tail is made in the game).
 def scarf_loop(rx, rz, y, tilt, ru, rv, phase=0.0):
     pts = []
-    for i in range(18):
-        a = 2 * pi * i / 18
+    for i in range(12):
+        a = 2 * pi * i / 12
         pts.append((rx * sin(a), y - tilt * cos(a + phase), -rz * cos(a) + 0.006))
-    return tube(pts, [(ru, rv)] * 18, ref=(0, 1, 0), n=8, closed=True, mats="scarf", subsurf=0)
+    return tube(pts, [(ru, rv)] * 12, ref=(0, 1, 0), n=6, closed=True, mats="scarf", subsurf=1)
 
 pieces.append(scarf_loop(0.098, 0.098, 1.512, 0.022, 0.036, 0.034))
 pieces.append(scarf_loop(0.082, 0.082, 1.556, -0.008, 0.030, 0.030, 0.6))
@@ -388,13 +388,13 @@ pieces = [
           H(1.765, 0.046, 0.054, z=HZ + 0.012, n=14)],
          cap1=(0, 1.775, HZ + 0.014), mats="cowl", n=12, subsurf=1),
     # mask: a smooth shell, broad at the brow, that draws down into a hooked beak
-    loft([Z(-0.020, 0.089, 0.092, 0.078, y=1.660, e=2.3, n=12),
-          Z(-0.072, 0.083, 0.090, 0.074, y=1.660, e=2.3, n=12),
-          Z(-0.106, 0.060, 0.072, 0.060, y=1.652, e=2.1, n=12),
-          Z(-0.134, 0.036, 0.040, 0.034, y=1.632, n=12),
-          Z(-0.165, 0.023, 0.021, 0.022, y=1.607, n=12),
-          Z(-0.190, 0.014, 0.012, 0.014, y=1.582, n=12)],
-         cap0=None, cap1=(0, 1.548, -0.204), mats=["mask", "mask", "mask", "mask", "accent"], n=12, subsurf=2),
+    loft([Z(-0.020, 0.090, 0.094, 0.090, y=1.662, e=1.95, n=12),
+          Z(-0.072, 0.085, 0.092, 0.088, y=1.662, e=1.9, n=12),
+          Z(-0.106, 0.060, 0.074, 0.070, y=1.654, e=1.85, n=12),
+          Z(-0.136, 0.035, 0.040, 0.038, y=1.630, n=12),
+          Z(-0.170, 0.023, 0.021, 0.023, y=1.602, n=12),
+          Z(-0.200, 0.014, 0.012, 0.014, y=1.572, n=12)],
+         cap0=None, cap1=(0, 1.532, -0.218), mats=["mask", "mask", "mask", "mask", "accent"], n=12, subsurf=2),
 ]
 # Brow peak: the mask rises to a point on the forehead.
 pieces.append(tube([(0, 1.70, -0.098), (0, 1.745, -0.082), (0, 1.785, -0.05), (0, 1.80, -0.02)],
@@ -402,9 +402,9 @@ pieces.append(tube([(0, 1.70, -0.098), (0, 1.745, -0.082), (0, 1.785, -0.05), (0
                    n=8, mats="mask", subsurf=1))
 # Eye band: one dark swept shape per side (kestrel's malar stripe).
 for s in (-1, 1):
-    pieces.append(tube([(s * 0.016, 1.656, -0.113), (s * 0.044, 1.670, -0.106), (s * 0.073, 1.692, -0.076),
-                        (s * 0.089, 1.722, -0.030)],
-                       [(0.010, 0.007), (0.026, 0.009), (0.021, 0.009), (0.004, 0.004)], ref=(0, 1, 0),
+    pieces.append(tube([(s * 0.017, 1.654, -0.114), (s * 0.047, 1.672, -0.107), (s * 0.076, 1.700, -0.076),
+                        (s * 0.092, 1.738, -0.028)],
+                       [(0.011, 0.007), (0.031, 0.009), (0.026, 0.009), (0.004, 0.004)], ref=(0, 1, 0),
                        n=8, mats="eye", subsurf=1))
 # Crest: three long feathers sweeping up and back from the brow, and a winglet at each temple.
 def feather(path, widths, mat_tip="cowl", ref=(1, 0, 0)):

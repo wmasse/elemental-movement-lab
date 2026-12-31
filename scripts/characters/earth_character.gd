@@ -10,6 +10,9 @@ extends Node3D
 ## smoothed weights so nothing pops.
 
 const Style = preload("res://scripts/style/style.gd")
+# Rendering pass options, see scripts/characters/figure.gd.
+const FIGURE := {"shade": 1.4, "sat": 1.3, "val": 0.95}
+const Figure = preload("res://scripts/characters/figure.gd")
 const GLB := "res://assets/characters/earth/earth.glb"
 const ANKLE := 0.08          # ankle height above the sole
 const SIDES := ["R", "L"]
@@ -68,6 +71,7 @@ func setup(p) -> void:
 	rig.position = Vector3(0, -0.9, 0)
 	pivot.add_child(rig)
 	Style.restyle(rig)
+	Figure.apply(rig, FIGURE)
 	for c in rig.find_children("*", "Node3D", true, false):
 		n[String(c.name)] = c
 		rest[String(c.name)] = (c as Node3D).transform

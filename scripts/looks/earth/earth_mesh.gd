@@ -14,10 +14,11 @@ const SAGE := Color(0.46, 0.64, 0.56)
 const PALETTE := [
 	[Color(0.80, 0.41, 0.26), 0.40],  # terracotta (dominant)
 	[Color(0.63, 0.29, 0.21), 0.22],  # burnt sienna
-	[Color(0.87, 0.60, 0.30), 0.18],  # ochre
-	[Color(0.80, 0.50, 0.46), 0.16],  # dusty rose
-	[Color(0.53, 0.58, 0.47), 0.04],  # sage accent, kept rare
+	[Color(0.87, 0.60, 0.30), 0.20],  # ochre
+	[Color(0.80, 0.50, 0.46), 0.18],  # dusty rose
 ]
+# The sage / teal accent lives only in lichen on a few caps and the thin teal stratum the
+# shader draws: a whole sage column read as a wrong, green piece.
 
 static var _cache := {}
 static var _material: ShaderMaterial
@@ -40,11 +41,13 @@ static func pillar_mesh(size: Vector3, variant: int) -> ArrayMesh:
 	return _cache[key]
 
 
-## `up_local` is world up expressed in the ramp's own space (it is tilted).
-static func ramp_mesh(size: Vector3, up_local: Vector3, variant: int) -> ArrayMesh:
-	var key := "r%s_%s_%d" % [size, up_local.snapped(Vector3.ONE * 0.02), variant % VARIANTS]
+## `up_local` is world up expressed in the ramp's own space (it is tilted). `base` is how far
+## below the ramp's foot the columns reach (so they always stand on the ground under them).
+static func ramp_mesh(size: Vector3, up_local: Vector3, variant: int, base := 0.9) -> ArrayMesh:
+	base = clampf(snappedf(base, 0.5), 0.5, 40.0)
+	var key := "r%s_%s_%d_%.1f" % [size, up_local.snapped(Vector3.ONE * 0.02), variant % VARIANTS, base]
 	if not _cache.has(key):
-		_cache[key] = _build_ramp(size, up_local.normalized(), 2000 + variant % VARIANTS)
+		_cache[key] = _build_ramp(size, up_local.normalized(), 2000 + variant % VARIANTS, base)
 	return _cache[key]
 
 
@@ -191,10 +194,10 @@ static func _build_pillar(size: Vector3, seed_value: int) -> ArrayMesh:
 	var core_b := []
 	for k in 4:
 		var a := k * TAU / 4.0 + PI / 4.0
-		var p := Vector3(cos(a) * hx * 0.86, top_y - 0.4, sin(a) * hz * 0.86)
+		var p := Vector3(cos(a) * hx * 0.86, top_y - 1.1, sin(a) * hz * 0.86)
 		core.append(p)
 		core_b.append(Vector3(p.x, bot_y, p.z))
-	var ink := _lin(INK, 0.55)
+	var ink := _lin(INK, 0.95)   # rises last, behind the columns
 	b.prism(core, core_b, ink, ink, up, 0.0, 0.5, 2.0)
 
 	var cols := int(round(size.x / dx))          # 4 for a 3.2 m pillar
@@ -227,7 +230,7 @@ static func _build_pillar(size: Vector3, seed_value: int) -> ArrayMesh:
 			var tint := _pick(rng)
 			var cap := tint.lerp(CREAM, 0.14)
 			if rng.randf() < 0.1:
-				cap = cap.lerp(SAGE, 0.4)    # lichen on a few tops
+				cap = cap.lerp(SAGE, 0.3)    # lichen on a few tops
 			var delay := clampf(d * 0.75 + rng.randf() * 0.25, 0.0, 1.0)
 			if outside:
 				delay = clampf(0.8 + rng.randf() * 0.2, 0.0, 1.0)
@@ -245,32 +248,54 @@ static func _build_pillar(size: Vector3, seed_value: int) -> ArrayMesh:
 			elif drop > 0.6:
 				lean = rng.randf_range(0.0, 0.03)
 			# Split the column into stacked chunks (they separate when it crumbles).
-			var cuts := [bot_y]
+			# Bottoms run on below the box so nothing floats where the surface falls away.
+			var foot := bot_y - 0.8
+			var cuts := [foot]
 			var chunks := 2 if (outside or rng.randf() < 0.5) else 3
 			for s in chunks - 1:
 				cuts.append(lerpf(bot_y + 1.2, col_top - 0.9, (s + rng.randf_range(0.3, 0.7)) / (chunks - 1)))
 			cuts.append(col_top)
+			# Columns narrow toward the top (basalt, not rods) and end in a chiselled crown:
+			# an uneven bevel up to a smaller cap, so every top catches the light in facets.
+			var taper := rng.randf_range(0.74, 0.84) if (ring or outside) else rng.randf_range(0.88, 0.93)
+			var bev := rng.randf_range(0.2, 0.42) if (ring or outside) else rng.randf_range(0.07, 0.13)
+			var inset := []
+			var bev_k := []
+			for k in 6:
+				inset.append(rng.randf_range(0.62, 0.88) if (ring or outside) else rng.randf_range(0.86, 0.93))
+				bev_k.append(bev * rng.randf_range(0.55, 1.35))
+			var bevel_c := _lin(tint.lerp(cap, 0.55) * 1.04, delay)
 			for s in cuts.size() - 1:
 				var is_top: bool = s == cuts.size() - 2
 				var ring_top := []
 				var ring_bot := []
+				var ring_cap := []
 				for k in 6:
 					var o: Vector2 = hex[k]
 					var yt: float = cuts[s + 1]
 					if is_top:
 						yt += o.x * tilt.x + o.y * tilt.y
+					var yb: float = cuts[s]
+					var st := lerpf(1.0, taper, clampf((yt - bot_y) / (col_top - bot_y), 0.0, 1.0))
+					var sb := lerpf(1.0, taper, clampf((yb - bot_y) / (col_top - bot_y), 0.0, 1.0))
 					# Skirt and broken columns splay outward as they rise, like an eruption.
 					var l_top: float = lean * (yt - bot_y)
-					var l_bot: float = lean * (cuts[s] - bot_y)
-					ring_top.append(Vector3(cx + o.x + x * l_top, yt, cz + o.y + z * l_top))
-					ring_bot.append(Vector3(cx + o.x + x * l_bot, cuts[s], cz + o.y + z * l_bot))
-				b.prism(ring_top, ring_bot, side_c, cap_c if is_top else side_c, up, hjit, rng.randf())
+					var l_bot: float = lean * maxf(yb - bot_y, 0.0)
+					if is_top:
+						ring_cap.append(Vector3(cx + o.x * st * inset[k] + x * l_top, yt, cz + o.y * st * inset[k] + z * l_top))
+						yt -= bev_k[k]
+					ring_top.append(Vector3(cx + o.x * st + x * l_top, yt, cz + o.y * st + z * l_top))
+					ring_bot.append(Vector3(cx + o.x * sb + x * l_bot, yb, cz + o.y * sb + z * l_bot))
+				var chunk_rnd := rng.randf()
+				b.prism(ring_top, ring_bot, side_c, side_c, up, hjit, chunk_rnd, 0.0, not is_top)
+				if is_top:
+					b.prism(ring_cap, ring_top, bevel_c, cap_c, up, hjit, chunk_rnd)
 	return b.commit()
 
 
 # ------------------------------------------------------------------ ramp
 
-static func _build_ramp(size: Vector3, up: Vector3, seed_value: int) -> ArrayMesh:
+static func _build_ramp(size: Vector3, up: Vector3, seed_value: int, base := 0.9) -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
 	var b := Builder.new()
@@ -318,14 +343,22 @@ static func _build_ramp(size: Vector3, up: Vector3, seed_value: int) -> ArrayMes
 
 			var z_low := cz + radius * 0.866 * downhill
 			var ring_top := []
+			var ring_mid := []
 			var ring_bot := []
+			# Each tread is a chamfered hex tile: a short bevel up to a slightly smaller cap.
+			var bev := rng.randf_range(0.05, 0.1) * (2.2 if edge else 1.0)
+			var ins := rng.randf_range(0.84, 0.9) if not edge else rng.randf_range(0.7, 0.84)
 			for k in 6:
 				var o: Vector2 = hex[k]
-				var pz := cz + o.y
+				var pz := cz + o.y * ins
 				var y := plane_y - drop - absf(z_low - pz) * tread
-				var p := Vector3(cx + o.x, y, pz)
-				ring_top.append(p)
-				var depth := maxf(0.7, (p - low).dot(up) + 0.9)
+				ring_top.append(Vector3(cx + o.x * ins, y, pz))
+				var p := Vector3(cx + o.x, y, cz + o.y) + down * bev * rng.randf_range(0.7, 1.3)
+				ring_mid.append(p)
+				var depth := maxf(0.7, (p - low).dot(up) + base)
 				ring_bot.append(p + down * depth)
-			b.prism(ring_top, ring_bot, side_c, cap_c, up, rng.randf_range(-0.14, 0.14), rng.randf())
+			var hj := rng.randf_range(-0.14, 0.14)
+			var rnd := rng.randf()
+			b.prism(ring_mid, ring_bot, side_c, side_c, up, hj, rnd, 0.0, false)
+			b.prism(ring_top, ring_mid, _lin(tint.lerp(cap, 0.55) * 1.04, delay), cap_c, up, hj, rnd)
 	return b.commit()

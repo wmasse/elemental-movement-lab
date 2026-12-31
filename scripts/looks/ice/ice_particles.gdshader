@@ -38,11 +38,14 @@ void fragment() {
 			d = min(d, length(q - c) - (0.27 + 0.1 * fract(seed * 7.3 + float(i) * 0.37)));
 		}
 		d += age * age * 0.6;
-		a = 1.0 - smoothstep(-0.03, 0.03, d);
+		// variant 1 is mist: a feathered edge instead of a drawn one
+		a = 1.0 - smoothstep(-0.03 - cd.w * 0.3, 0.03, d);
 		float lit = band(q.y * 0.8 + q.x * 0.25 + 0.1 * sin(q.x * 7.0 + seed * 10.0), -0.12, 0.03);
 		col = mix(C_SNOW_SH, C_SNOW, lit);
-		col = mix(col, C_FROST, cd.w * 0.5);
-		a *= mix(0.9, 0.55, cd.w) * (1.0 - smoothstep(0.75, 1.0, age));
+		// mist keeps a deeper blue-violet underside, or it disappears against pale sand
+		lit = band(q.y * 0.8 + q.x * 0.25 + 0.1 * sin(q.x * 7.0 + seed * 10.0), 0.12, 0.2);
+		col = mix(col, mix(mix(C_SNOW_SH, C_VIOLET, 0.22), mix(C_FROST, C_SNOW, 0.5), lit), cd.w);
+		a *= mix(0.9, 0.68, cd.w) * (1.0 - smoothstep(mix(0.75, 0.35, cd.w), 1.0, age)) * smoothstep(0.0, 0.12 * cd.w + 0.001, age);
 	} else if (kind < 1.5) {
 		// sparkle: four-point glint that blinks once
 		float s = max(sin(age * 3.14159), 0.02);
@@ -71,7 +74,8 @@ void fragment() {
 		float prof = mix(pow(t, 1.6) * smoothstep(0.0, 0.12, 1.0 - t), smoothstep(0.0, 0.1, t) * smoothstep(0.0, 0.1, 1.0 - t), cd.w);
 		a = 1.0 - smoothstep(prof * 0.55, prof, abs(q.y));
 		a *= step(0.001, prof);
-		col = mix(C_MINT, C_SNOW, mix(t, 0.8, cd.w));
+		col = mix(mix(C_CYAN, C_MINT, 0.5), C_SNOW, mix(t * t, 0.8, cd.w));
+		col = mix(col, C_SNOW, (1.0 - smoothstep(0.0, prof * 0.4, abs(q.y))) * 0.8);
 		// erodes from the tail forward
 		a *= mix(band(t, age * 0.95, 0.04), 1.0 - age * age, cd.w) * mix(0.9, 0.7, cd.w);
 	} else if (kind < 4.5) {
@@ -91,11 +95,13 @@ void fragment() {
 		float rad = mix(0.15, 0.9, e);
 		float ang = atan(q.y, q.x);
 		float spike = 0.5 + 0.5 * sin(ang * 17.0 + seed * 20.0) * sin(ang * 5.0 + seed * 7.0);
-		float th = mix(0.16, 0.03, age);
+		// variant 1: a ring of cold air standing in the open, drawn heavier so it reads over the ice
+		float th = mix(0.16, 0.03, age) * (1.0 + cd.w * 0.9);
 		float outer = rad + th * (0.35 + spike * 0.9);
 		float inner = rad - th * 0.5;
 		a = band(rr, inner, 0.012) * (1.0 - band(rr, outer, 0.012));
-		col = mix(C_SNOW, C_MINT, smoothstep(inner, outer, rr) * 0.6);
+		col = mix(C_SNOW, mix(C_MINT, C_CYAN, 0.5), smoothstep(inner, outer, rr) * 0.9);
+		col = mix(col, C_SNOW, cd.w * 0.5);
 		a *= (1.0 - age * age) * 0.9;
 	} else {
 		// wisp: soft tongue of mist

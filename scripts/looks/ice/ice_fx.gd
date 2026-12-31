@@ -3,7 +3,8 @@ extends Node3D
 ##   - the clock that the ice structure shaders animate on (freeze-in, melt-out)
 ##   - a pool of drawn particles in ONE draw call (snow puffs, glints, shards, speed
 ##     streaks, meltwater drops, frost rings, mist wisps)
-##   - two frost-breath streams (the held path stream, and a one-shot for wall / rink)
+##   - per skater (local player or a remote player's copy): two frost-breath streams (the held
+##     path stream, and a one-shot for wall / rink) and the skating state, kept in _skaters
 ##   - what happens when a piece of ice is shattered or melted
 ## No lights, no per-piece nodes.
 ##
@@ -47,17 +48,12 @@ var _drag := PackedFloat32Array()
 var _var := PackedFloat32Array()
 var _budget := 0
 
-var _breath: Array = []        # two MeshInstance3D streams
-var _breath_k := 0.0           # held stream strength
-var _breath_to := Vector3.ZERO
-var _shot_t := 9.0             # one-shot stream timer
-var _shot_to := Vector3.ZERO
-var _hand := Vector3.ZERO
-var _wake_dist := 0.0
-var _dash_t := 0.0
-var _acc_spray := 0.0
-var _acc_lines := 0.0
-var _acc_mist := 0.0
+# Per-skater state, keyed by the player body's instance id, so every ice player on screen
+# (the local one and any remote copies) has their own breath, spray and dash. Fields:
+#   p, breath (two MeshInstance3D streams), breath_k (held stream strength), breath_to,
+#   shot_t (one-shot stream timer), shot_to, hand, wake_dist, dash_t, acc_spray, acc_lines, acc_mist
+var _skaters := {}
+var _strip: ArrayMesh
 
 
 static func get_inst() -> Node3D:
@@ -113,13 +109,22 @@ func _init() -> void:
 	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(mmi)
 
-	var strip := _strip_mesh(22)
+	_strip = _strip_mesh(22)
+
+
+## The state of one skater (made on first use; dropped when the body is freed).
+func _skater(p) -> Dictionary:
+	var id: int = p.get_instance_id()
+	if _skaters.has(id):
+		return _skaters[id]
+	var breath := []
 	for i in 2:
 		var bm := ShaderMaterial.new()
 		bm.shader = load("res://scripts/looks/ice/ice_breath.gdshader")
 		bm.render_priority = 1
+		bm.set_shader_parameter("noise_tex", (load("res://scripts/looks/ice_look.gd") as GDScript).noise_texture())
 		var mi := MeshInstance3D.new()
-		mi.mesh = strip
+		mi.mesh = _strip
 		mi.material_override = bm
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
@@ -127,7 +132,20 @@ func _init() -> void:
 		mi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		mi.visible = false
 		add_child(mi)
-		_breath.append(mi)
+		breath.append(mi)
+	var st := {"p": p, "breath": breath, "breath_k": 0.0, "breath_to": Vector3.ZERO, "shot_t": 9.0,
+		"shot_to": Vector3.ZERO, "hand": Vector3.ZERO, "wake_dist": 0.0, "dash_t": 0.0,
+		"acc_spray": 0.0, "acc_lines": 0.0, "acc_mist": 0.0}
+	_skaters[id] = st
+	return st
+
+
+func _drop_skater(id: int) -> void:
+	var st: Dictionary = _skaters[id]
+	for mi in st.breath:
+		if is_instance_valid(mi):
+			mi.queue_free()
+	_skaters.erase(id)
 
 
 static func _strip_mesh(seg: int) -> ArrayMesh:
@@ -240,8 +258,13 @@ func _update_particles(delta: float) -> void:
 		var x: Vector3
 		var y: Vector3
 		if kind == RING:
-			x = Vector3(size, 0, 0)
-			y = Vector3(0, 0, size)
+			var n := _axis[i]
+			if n == Vector3.ZERO:
+				x = Vector3(size, 0, 0)
+				y = Vector3(0, 0, size)
+			else:   # a ring standing across the direction `n`
+				x = n.cross(Vector3.UP).normalized() * size
+				y = Vector3.UP * size
 		elif kind == STREAK or kind == WISP or kind == DROP:
 			var ax := _axis[i]
 			if kind == DROP:
@@ -286,30 +309,40 @@ static func _rv(spread: float) -> Vector3:
 # ------------------------------------------------------------------ frost breath
 
 func _update_breath(delta: float) -> void:
-	# held stream
-	var s0: MeshInstance3D = _breath[0]
-	if _breath_k > 0.01:
-		s0.visible = true
-		_set_stream(s0, _hand, _breath_to, _breath_k, 0.07, 0.95)
-	else:
-		s0.visible = false
-	# one-shot (wall, rink): snaps out, peaks in the first quarter, thins away
-	var s1: MeshInstance3D = _breath[1]
-	_shot_t += delta
-	var d := 0.34
-	if _shot_t < d:
-		var f := _shot_t / d
-		var k := minf(f / 0.2, 1.0) * (1.0 - smoothstep(0.35, 1.0, f))
-		s1.visible = true
-		_set_stream(s1, _hand, _shot_to, k, 0.1, 1.5)
-	else:
-		s1.visible = false
+	for id in _skaters.keys():
+		var st: Dictionary = _skaters[id]
+		var pl = st.p
+		# gone, or no longer ice: stop the held stream, and forget a body that was freed
+		if not is_instance_valid(pl):
+			_drop_skater(id)
+			continue
+		if pl.el_name != "ice" or not pl.visible:
+			st.breath_k = 0.0
+			st.shot_t = 9.0
+		# held stream
+		var s0: MeshInstance3D = st.breath[0]
+		if st.breath_k > 0.01:
+			s0.visible = true
+			_set_stream(s0, st.hand, st.breath_to, st.breath_k, 0.14, 1.5)
+		else:
+			s0.visible = false
+		# one-shot (wall, rink): snaps out, peaks in the first quarter, thins away
+		var s1: MeshInstance3D = st.breath[1]
+		st.shot_t += delta
+		var d := 0.34
+		if st.shot_t < d:
+			var f: float = st.shot_t / d
+			var k := minf(f / 0.2, 1.0) * (1.0 - smoothstep(0.35, 1.0, f))
+			s1.visible = true
+			_set_stream(s1, st.hand, st.shot_to, k, 0.16, 2.0)
+		else:
+			s1.visible = false
 
 
 func _set_stream(mi: MeshInstance3D, a: Vector3, c: Vector3, k: float, w0: float, w1: float) -> void:
 	var m: ShaderMaterial = mi.material_override
 	var dist := a.distance_to(c)
-	var b := a.lerp(c, 0.42) + Vector3.UP * (0.35 + dist * 0.07)
+	var b := a.lerp(c, 0.42) + Vector3.UP * (0.55 + dist * 0.09)
 	m.set_shader_parameter("pa", a)
 	m.set_shader_parameter("pb", b)
 	m.set_shader_parameter("pc", c)
@@ -324,93 +357,114 @@ func _set_stream(mi: MeshInstance3D, a: Vector3, c: Vector3, k: float, w0: float
 ## Every rendered frame while ICE is the active kit.
 ##   head: where the path is forming.  flat: its heading.
 func kit_frame(p, trailing: bool, head: Vector3, flat: Vector3, delta: float) -> void:
-	_hand = p.hand_position()
+	var st := _skater(p)
+	st.hand = p.hand_position()
 	var hv: Vector3 = p.hv()
 	var speed := hv.length()
 	var feet: Vector3 = p.visual_position() - Vector3(0, 0.9, 0)
 
 	# frost breath into the forming path
 	if trailing:
-		_breath_k = minf(1.0, _breath_k + delta * 9.0)
+		st.breath_k = minf(1.0, st.breath_k + delta * 9.0)
 		var target := head + Vector3.UP * 0.12
-		if _breath_k < 0.2 or _breath_to.distance_to(target) > 6.0:
-			_breath_to = target
+		if st.breath_k < 0.2 or st.breath_to.distance_to(target) > 6.0:
+			st.breath_to = target
 		else:
-			_breath_to = _breath_to.lerp(target, minf(1.0, 18.0 * delta))
-		_acc_mist += delta * 16.0
-		while _acc_mist >= 1.0:
-			_acc_mist -= 1.0
+			st.breath_to = st.breath_to.lerp(target, minf(1.0, 18.0 * delta))
+		st.acc_mist += delta * 22.0
+		while st.acc_mist >= 1.0:
+			st.acc_mist -= 1.0
 			var side := flat.cross(Vector3.UP)
-			# cold mist billowing off the freshly frozen tip
-			var at := _breath_to + side * randf_range(-1.3, 1.3) - flat * randf_range(0.0, 2.0)
-			emit(PUFF, at, Vector3.UP * randf_range(0.4, 1.2) + hv * 0.25 + _rv(0.4), randf_range(0.35, 0.6),
-				0.16, randf_range(0.4, 0.7), -0.5, 1.5, randf_range(-1.5, 1.5), Vector3.ZERO, 1.0)
+			# cold mist rolling off the freshly frozen tip and out over both edges: it travels
+			# with the tip for a moment, so from behind it frames the skater instead of
+			# vanishing under them
+			var sx := randf_range(-1.0, 1.0)
+			sx = signf(sx) * (0.5 + absf(sx) * 1.5)
+			var at: Vector3 = st.breath_to + side * sx - flat * randf_range(0.0, 2.5)
+			emit(PUFF, at, Vector3.UP * randf_range(0.3, 1.0) + hv * 0.72 + side * sx * randf_range(0.2, 0.9) + _rv(0.3),
+				randf_range(0.5, 0.85), 0.3, randf_range(0.7, 1.2), -0.4, 1.6, randf_range(-1.0, 1.0), Vector3.ZERO, 1.0)
 			if randf() < 0.6:
 				var t := randf()
-				emit(SPARK, _hand.lerp(_breath_to, t) + _rv(0.25 + t * 0.6) + Vector3.UP * 0.3, hv * 0.6,
+				emit(SPARK, st.hand.lerp(st.breath_to, t) + _rv(0.25 + t * 0.6) + Vector3.UP * 0.3, hv * 0.6,
 					randf_range(0.2, 0.4), 0.1, 0.2)
 	else:
-		_breath_k = maxf(0.0, _breath_k - delta * 6.0)
+		st.breath_k = maxf(0.0, st.breath_k - delta * 6.0)
 
 	# skating: snow spray off the blades, two scored wake lines, speed lines when really fast
-	_dash_t = maxf(0.0, _dash_t - delta)
-	var on_ice: bool = p.is_on_floor() and p.surface == "ice"
+	st.dash_t = maxf(0.0, st.dash_t - delta)
+	# (a remote player's copy runs no physics: its floor contact is the replicated one)
+	var floored: bool = bool(p.remote_anim.get("on_floor", false)) if p.get("remote") == true else p.is_on_floor()
+	var on_ice: bool = floored and p.surface == "ice"
 	if on_ice and speed > 6.0:
 		var dir := hv / speed
 		var side := dir.cross(Vector3.UP)
-		_acc_spray += delta * clampf(speed * 1.7, 0.0, 44.0) * (2.2 if _dash_t > 0.0 else 1.0)
-		while _acc_spray >= 1.0:
-			_acc_spray -= 1.0
+		st.acc_spray += delta * clampf(speed * 1.7, 0.0, 44.0) * (2.2 if st.dash_t > 0.0 else 1.0)
+		while st.acc_spray >= 1.0:
+			st.acc_spray -= 1.0
 			var sd := -1.0 if randf() < 0.5 else 1.0
 			emit(PUFF, feet + side * sd * 0.22 + Vector3.UP * 0.08,
 				hv * 0.35 + side * sd * randf_range(0.8, 3.0) + Vector3.UP * randf_range(0.8, 2.6),
 				randf_range(0.25, 0.42), 0.1, randf_range(0.28, 0.5), 6.0, 2.0, randf_range(-3.0, 3.0))
-		_wake_dist += speed * delta
-		if _wake_dist > 1.1:
-			var half := _wake_dist * 0.5 + 0.1
-			_wake_dist = 0.0
+		st.wake_dist += speed * delta
+		if st.wake_dist > 1.1:
+			var half: float = st.wake_dist * 0.5 + 0.1
+			st.wake_dist = 0.0
 			for sd in [-1.0, 1.0]:
 				emit(STREAK, feet + side * sd * 0.2 + Vector3.UP * 0.05 - dir * half, Vector3.ZERO,
 					0.7, 0.035, 0.02, 0.0, 0.0, 0.0, dir * half, 1.0)
-	if speed > 17.0 or _dash_t > 0.0:
+	if speed > 17.0 or st.dash_t > 0.0:
 		var dir2 := hv / maxf(speed, 0.1)
-		_acc_lines += delta * (60.0 if _dash_t > 0.0 else (speed - 17.0) * 3.0)
-		while _acc_lines >= 1.0:
-			_acc_lines -= 1.0
+		st.acc_lines += delta * (60.0 if st.dash_t > 0.0 else (speed - 17.0) * 3.0)
+		while st.acc_lines >= 1.0:
+			st.acc_lines -= 1.0
 			var ang := randf() * TAU
 			var rad := randf_range(1.1, 2.6)
 			var sidev := dir2.cross(Vector3.UP)
 			var off := (sidev * cos(ang) + Vector3.UP * absf(sin(ang)) * 0.9) * rad
 			var hl := randf_range(1.0, 2.6)
+			var fat := 2.2 if st.dash_t > 0.0 else 1.0
 			emit(STREAK, feet + Vector3.UP * 0.5 + off + dir2 * randf_range(2.0, 9.0), -hv * 0.25,
-				randf_range(0.14, 0.24), randf_range(0.02, 0.045), 0.012, 0.0, 0.0, 0.0, dir2 * hl)
+				randf_range(0.14, 0.24), randf_range(0.02, 0.045) * fat, 0.012, 0.0, 0.0, 0.0, dir2 * hl * fat)
 
 
-func kit_stop() -> void:
-	_breath_k = 0.0
+## The kit was switched away from (or pass no player to stop every held stream).
+func kit_stop(p = null) -> void:
+	for id in _skaters:
+		if p == null or _skaters[id].p == p:
+			_skaters[id].breath_k = 0.0
 
 
 ## Skate dash: an instant impulse, no wind-up. Everything fires on the first frame.
 func dash(p, d: Vector3) -> void:
 	var feet: Vector3 = p.feet()
 	var side := d.cross(Vector3.UP)
-	_dash_t = 0.5
+	_skater(p).dash_t = 0.5
 	# frost shock on the ground, and a second, smaller one a moment behind
 	emit(RING, feet + Vector3.UP * 0.07, Vector3.ZERO, 0.38, 1.2, 4.4)
 	emit(RING, feet + Vector3.UP * 0.09 - d * 0.6, d * -2.0, 0.26, 0.6, 2.4)
+	# a ring of cold air you punch through; it keeps pace for a moment so the camera sees it
+	var hv0: Vector3 = p.hv()
+	emit(RING, feet + Vector3.UP * 0.9 + d * 1.5, hv0 * 0.85, 0.34, 1.0, 3.8, 0.0, 0.0, 0.0, d, 1.0)
+	emit(RING, feet + Vector3.UP * 0.9 + d * 0.2, hv0 * 0.55, 0.4, 0.7, 2.6, 0.0, 0.0, 0.0, d, 1.0)
 	# a fan of long speed lines thrown backwards past the camera
 	for i in 16:
 		var ang := randf() * TAU
 		var rad := randf_range(0.5, 2.0)
 		var off := (side * cos(ang) + Vector3.UP * (0.25 + absf(sin(ang)))) * rad
 		emit(STREAK, feet + Vector3.UP * 0.4 + off + d * randf_range(-1.0, 4.0), -d * randf_range(8.0, 20.0),
-			randf_range(0.2, 0.36), randf_range(0.035, 0.07), 0.015, 0.0, 0.0, 0.0, d * randf_range(1.6, 3.8))
+			randf_range(0.2, 0.36), randf_range(0.05, 0.1), 0.02, 0.0, 0.0, 0.0, d * randf_range(1.6, 3.8))
+	# two long blades of frost carved back along the ground in a V
+	for sd in [-1.0, 1.0]:
+		# (they start out to the side of the skater and ride along for a moment, so the
+		# chase camera sees them as wings instead of losing them behind the body)
+		var back: Vector3 = (-d + side * sd * 0.5).normalized()
+		emit(STREAK, feet + Vector3.UP * 0.25 + side * sd * 0.75 + back * 3.0, hv0 * 0.6, 0.42, 0.32, 0.06, 0.0, 0.0, 0.0, -back * 3.0)
 	# snow kicked up behind, in a V
 	for i in 14:
 		var sd := -1.0 if i % 2 == 0 else 1.0
-		emit(PUFF, feet + Vector3.UP * 0.1 + side * sd * 0.2,
-			-d * randf_range(2.0, 7.0) + side * sd * randf_range(1.0, 5.0) + Vector3.UP * randf_range(1.0, 4.0),
-			randf_range(0.3, 0.55), 0.18, randf_range(0.5, 0.9), 7.0, 2.5, randf_range(-3.0, 3.0))
+		emit(PUFF, feet + Vector3.UP * 0.1 + side * sd * 0.5,
+			hv0 * 0.45 - d * randf_range(2.0, 7.0) + side * sd * randf_range(3.0, 8.0) + Vector3.UP * randf_range(1.5, 5.0),
+			randf_range(0.35, 0.6), 0.22, randf_range(0.6, 1.1), 7.0, 2.5, randf_range(-3.0, 3.0))
 	# ice chips off the blades
 	for i in 8:
 		var sd := -1.0 if i % 2 == 0 else 1.0
@@ -421,16 +475,17 @@ func dash(p, d: Vector3) -> void:
 		emit(SPARK, feet + Vector3.UP * randf_range(0.2, 1.4) + _rv(0.9), -d * randf_range(1.0, 4.0),
 			randf_range(0.2, 0.45), 0.14, 0.3)
 	# the camera lunges with you (the player's own smoothing brings it back)
-	if p.cam != null:
+	if p.cam != null and p.get("remote") != true:
 		p.cam.fov = minf(p.cam.fov + 10.0, 112.0)
 
 
 ## Wall: breath snaps to the base line, snow bursts along the foot, glints up the face.
 func cast_wall(p, center: Vector3, basis: Basis, width: float, height: float) -> void:
-	_hand = p.hand_position()
+	var st := _skater(p)
+	st.hand = p.hand_position()
 	var foot := center - Vector3.UP * (height * 0.5 - 1.0)
-	_shot_to = foot + Vector3.UP * 0.8
-	_shot_t = 0.0
+	st.shot_to = foot + Vector3.UP * 0.8
+	st.shot_t = 0.0
 	for i in 12:
 		var x := randf_range(-0.5, 0.5) * width
 		var sd := -1.0 if i % 2 == 0 else 1.0
@@ -450,9 +505,10 @@ func cast_wall(p, center: Vector3, basis: Basis, width: float, height: float) ->
 
 ## Rink: breath snaps to the spot, a frost ring races out with the freeze.
 func cast_sheet(p, pos: Vector3, radius: float) -> void:
-	_hand = p.hand_position()
-	_shot_to = pos + Vector3.UP * 0.1
-	_shot_t = 0.0
+	var st := _skater(p)
+	st.hand = p.hand_position()
+	st.shot_to = pos + Vector3.UP * 0.1
+	st.shot_t = 0.0
 	emit(RING, pos + Vector3.UP * 0.14, Vector3.ZERO, 0.42, radius * 0.2, radius * 1.12)
 	for i in 14:
 		var ang := randf() * TAU
@@ -526,7 +582,7 @@ func piece_destroyed(melted: bool, s, mi, kind: String) -> void:
 			# melt: the ice lets go as water, with a breath of steam
 			if roll < 3 and kind != "sheet":
 				emit(DROP, wp, out * randf_range(0.0, 1.2) + Vector3.DOWN * randf_range(0.5, 2.5),
-					randf_range(0.45, 0.8), randf_range(0.07, 0.13), 0.06, 13.0)
+					randf_range(0.45, 0.8), randf_range(0.1, 0.17), 0.08, 13.0)
 			elif roll < 5:
 				emit(PUFF, wp + Vector3.UP * 0.2, Vector3.UP * randf_range(1.2, 3.0) + _rv(0.6),
 					randf_range(0.5, 0.9), 0.2, randf_range(0.6, 1.0), 0.0, 1.2, randf_range(-1.5, 1.5), Vector3.ZERO, 1.0)
@@ -538,7 +594,7 @@ func piece_destroyed(melted: bool, s, mi, kind: String) -> void:
 			if roll < 4:
 				var big := 1.6 if kind == "wall" else 1.0
 				emit(SHARD, wp, out * randf_range(1.5, 6.0) + Vector3.UP * randf_range(2.0, 7.5) + _rv(1.5),
-					randf_range(0.45, 0.85), randf_range(0.14, 0.34) * big, 0.1, 17.0, 0.3, randf_range(-12.0, 12.0))
+					randf_range(0.45, 0.85), randf_range(0.2, 0.42) * big, 0.12, 17.0, 0.3, randf_range(-12.0, 12.0))
 			elif roll == 4:
 				emit(PUFF, wp, out * randf_range(0.5, 2.5) + Vector3.UP * randf_range(0.5, 2.0), randf_range(0.35, 0.6),
 					0.25, randf_range(0.6, 1.0), 2.0, 2.5, randf_range(-2.0, 2.0))

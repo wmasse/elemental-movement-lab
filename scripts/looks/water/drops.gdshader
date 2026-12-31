@@ -8,6 +8,10 @@ varying float v_pale;
 
 void vertex() {
 	v_pale = COLOR.r;
+	// Spray is left behind by the player, which means it flies at the chase camera:
+	// beads shrink away before they can become big blobs in front of the lens.
+	float cd = distance((MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz, CAMERA_POSITION_WORLD);
+	VERTEX *= smoothstep(1.5, 5.0, cd);
 }
 
 void fragment() {

@@ -38,6 +38,8 @@ func _ready() -> void:
 	_mat.set_shader_parameter("soft_head", 0.0001)
 	_mat.set_shader_parameter("soft_tail", 0.0001)
 	_mat.set_shader_parameter("edge", 0.3)
+	_mat.set_shader_parameter("max_ang", 0.08)
+	_mat.set_shader_parameter("near_fade", 3.2)
 	material_override = _mat
 
 
@@ -46,6 +48,9 @@ func push(pos: Vector3, delta: float, ax := Vector3.RIGHT, ay := Vector3.UP) -> 
 	_clock += delta
 	_alpha = move_toward(_alpha, strength if on else 0.0, delta * (4.0 if on else 2.5))
 	if on:
+		# A teleport (respawn, checkpoint) must not draw a ribbon across the map.
+		if not _pts.is_empty() and (_pts[0][0] as Vector3).distance_squared_to(pos) > 36.0:
+			_pts.clear()
 		_pts.push_front([pos, _clock, ax, ay])
 	while not _pts.is_empty() and _clock - _pts[-1][1] > life:
 		_pts.pop_back()

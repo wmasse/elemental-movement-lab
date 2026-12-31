@@ -22,7 +22,28 @@ folder in Godot and press Play.
 Keys: WASD move, Space jump, Ctrl slide, mouse buttons / Q / E abilities, 1-5 change element,
 Backspace restart run, H show controls.
 
+## Play together (Windows, 2 to 8 players)
+
+One player hosts, the others join. Everyone needs the same version of the game.
+
+1. **Host:** start the game, type a name, press **Host a game**. The menu then shows the
+   addresses to give your friends. Allow the game through Windows Firewall if it asks.
+2. **Friends on the same Wi-Fi / network:** start the game. The host's game appears under
+   "Games on your network": click it. (Or type the host's local address and press Join.)
+3. **Friends over the internet:** type the host's internet address and press Join. This works
+   when the host's menu says the port was opened automatically (UPnP). If it says the router
+   did not open the port, the host has to forward **UDP port 24565** to their PC in the router
+   settings, or everyone can use a virtual LAN tool. There is no relay server.
+
+F1 opens the menu again at any time (leave, stop hosting, see who is in). Everybody plays on
+the host's map. Built terrain is shared: what one player builds, everyone can stand on, melt,
+freeze or break. Time trials stay personal: each player races their own clock, and restarting
+a run only clears your own builds.
+
+For testing: `-- --host`, `-- --join=IP[:port]`, `--name=X`, `--port=N`, `--solo` (skip the
+menu), `--noupnp`.
+
 ## Status
 
 Early prototype. Art direction is "Line & Wash" (ink outlines over flat colour washes).
-Characters are modelled by script in Blender (`tools/*_build.py`). No multiplayer yet.
+Characters are modelled by script in Blender (`tools/*_build.py`).

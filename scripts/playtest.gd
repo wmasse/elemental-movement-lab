@@ -4,7 +4,9 @@ extends Node
 ##
 ## Run:  godot --headless --path <project> -- --playtest
 ## Optional user args:
-##   --only=base,earth,ice,air,fire,water,cross,traverse   run a subset
+##   --only=base,earth,ice,air,fire,water,cross,traverse,builds   run a subset
+##   (builds = built-structure robustness; it picks its sites for whichever map is loaded,
+##    so run it WITHOUT --greybox as well: that is where slopes, overhangs and rock walls are)
 ##   --pt-speed=N     simulate N x faster than real time (default 8, delta stays 1/60)
 ##
 ## Every line of output starts with "PT |" so it is easy to grep.
@@ -30,6 +32,11 @@ var tr_max_stuck := 0
 var tr_embed := 0
 var tr_max_embed := 0
 var tr_off_map := false
+var tr_under := 0        # ticks spent below the terrain or inside solid rock
+var tr_shove := 0.0      # biggest one-tick position jump that velocity does not explain (m)
+var tr_prev := Vector3.ZERO
+var tr_prev_ok := false
+var tr_prev_speed := 0.0
 var debug := OS.has_environment("PT_DEBUG")
 
 
@@ -55,7 +62,7 @@ func _run() -> void:
 	await tick(30)
 	print("PT | meta | physics delta=", get_physics_process_delta_time(), " tps=", Engine.physics_ticks_per_second)
 	_dump_versions()
-	for g in ["base", "earth", "ice", "air", "fire", "water", "cross", "traverse"]:
+	for g in ["base", "earth", "ice", "air", "fire", "water", "cross", "traverse", "builds"]:
 		if only.is_empty() or g in only:
 			tag = g
 			await call("_t_" + g)
@@ -116,6 +123,17 @@ func _sample() -> void:
 		tr_max_stuck = maxi(tr_max_stuck, tr_stuck)
 	else:
 		tr_stuck = 0
+	if under_map():
+		tr_under += 1
+	var sp_now: float = v.length()
+	if tr_prev_ok:
+		var allowed := maxf(sp_now, tr_prev_speed) * DT * 1.5 + 0.6
+		var moved := gp.distance_to(tr_prev)
+		if moved > allowed:
+			tr_shove = maxf(tr_shove, moved)
+	tr_prev = gp
+	tr_prev_ok = true
+	tr_prev_speed = sp_now
 	if _embedded():
 		tr_embed += 1
 		tr_max_embed = maxi(tr_max_embed, tr_embed)
@@ -147,6 +165,37 @@ func begin(n: String) -> void:
 	tr_embed = 0
 	tr_max_embed = 0
 	tr_off_map = false
+	tr_under = 0
+	tr_shove = 0.0
+	tr_prev_ok = false
+
+
+## Height of the terrain under a point: the map's height field, or the grey-box floor.
+func ground_y(x: float, z: float) -> float:
+	if main.world != null and main.world.has_method("height_at"):
+		return main.world.height_at(x, z)
+	return 0.0
+
+
+## True when the body is below the terrain surface or inside solid rock: the first surface
+## straight above it is one seen from behind.
+func under_map() -> bool:
+	var gp: Vector3 = p.global_position
+	if absf(gp.x) > 290.0 or absf(gp.z) > 290.0:
+		return false
+	if main.world == null:
+		return absf(gp.x) < 149.0 and absf(gp.z) < 149.0 and p.feet().y < -0.5
+	if p.feet().y < ground_y(gp.x, gp.z) - 0.6:
+		return true
+	var space: PhysicsDirectSpaceState3D = p.get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(gp, gp + Vector3.UP * 300.0, 1)
+	q.exclude = [p.get_rid()]
+	var back := space.intersect_ray(q)
+	if back.is_empty() or back.collider.is_in_group("structure"):
+		return false
+	q.hit_back_faces = false
+	var front := space.intersect_ray(q)
+	return front.is_empty() or front.position.y > back.position.y + 0.05
 
 
 func dbg(msg: String) -> void:
@@ -180,6 +229,10 @@ func out(d: Dictionary) -> void:
 		fl.append("STUCK(%.1fs)" % (tr_max_stuck * DT))
 	if tr_max_embed > 40:
 		fl.append("EMBEDDED(%.1fs)" % (tr_max_embed * DT))
+	if tr_under > 2:
+		fl.append("UNDER_MAP(%d ticks)" % tr_under)
+	if tr_shove > 0.0:
+		fl.append("SHOVED(%.1f m in a tick)" % tr_shove)
 	var line := "%s | %s | %s | peak=%.1f" % [tag, sc, " ".join(parts), tr_max_speed]
 	if tr_off_map:
 		line += " | (left the 300 m floor: numbers after that point are void)"
@@ -226,6 +279,7 @@ func teleport(pos: Vector3, yaw := 0.0) -> void:
 	p.velocity = Vector3.ZERO
 	p.yaw = yaw
 	p.reset_physics_interpolation()
+	tr_prev_ok = false
 
 
 func reset(el: String, pos := Vector3(0, 0.95, 0), yaw := 0.0, infinite := false, settle := 20) -> void:
@@ -1990,3 +2044,391 @@ func _t_traverse() -> void:
 	await _traverse("air_dash_slide_hop", "air", "air_dash_hop")
 	await _traverse("fire_jet_slide_hop", "fire", "fire_jet_hop")
 	await _traverse("water_zip_ground_hop", "water", "water_zip_ground")
+
+
+# ================================================================ BUILDS (built ground must never glitch the body)
+#
+# Every way a built piece can overlap, squash, shove, launch, wedge or bury the player:
+# scripted cases plus seeded random mashing, at a flat spot, a slope, a rock wall, under an
+# overhang and in a narrow canyon. Each line reports
+#   under     ticks below the terrain or inside rock          (must be 0)
+#   shove     biggest one-tick position jump velocity does not explain, in metres (must be 0)
+#   embed     longest run of ticks with the body's centre inside a built box
+#   peak      top speed, to catch absurd launches
+#   free      metres walked in the second after the case ended (0 = wedged)
+
+var b_site := Vector3.ZERO
+var b_rescues0 := 0   # player.rescues when the case began: how often the safety code had to act
+
+## Standing spots for whichever map is loaded: name -> [position, yaw that faces the nearest wall].
+func _sites() -> Dictionary:
+	var d := {}
+	if main.world == null:
+		d["flat"] = [Vector3(0, 0.95, 6), 0.0]
+		d["slope"] = [Vector3(0, 3.2, -24), 0.0]
+		d["wall"] = [Vector3(30, 0.95, -25.6), 0.0]
+		d["overhang"] = [Vector3(48, 0.95, 0), 0.0]
+		d["slot"] = [Vector3(-65, 0.95, 50), PI * 0.5]
+		return d
+	var w = main.world
+	d["flat"] = [_on_ground(0, 20), 0.0]
+	var dp: Vector3 = w.dune_point(60.0) if w.has_method("dune_point") else Vector3(100, 0, -70)
+	d["slope"] = [_on_ground(dp.x - 6.0, dp.z), PI * 0.5]
+	# rock wall: the side of the slot canyon; overhang: under the rim of a floating island
+	var slot := _on_ground(-100, 18)
+	var hit: Dictionary = p.ray(slot, slot + Vector3(40, 0, 0))
+	var wall_pos := slot
+	if not hit.is_empty():
+		wall_pos = hit.position - Vector3(1.3, 0, 0)
+	d["wall"] = [wall_pos, -PI * 0.5]
+	d["slot"] = [slot, -PI * 0.5]
+	var isl := Vector3(-95.7, 10.8, -100.6)
+	if w.get("_islands") != null and w._islands.size() > 8:
+		isl = w._islands[8]
+	d["overhang"] = [_on_ground(isl.x + 4.0, isl.z), 0.0]
+	return d
+
+
+func _on_ground(x: float, z: float) -> Vector3:
+	return Vector3(x, ground_y(x, z) + 0.95, z)
+
+
+func _b_begin(label: String, el: String, site: String, infinite := true, yaw_off := 0.0) -> void:
+	var s: Array = _sites()[site]
+	b_site = s[0]
+	await reset(el, s[0], s[1] + yaw_off, infinite, 25)
+	begin("%s@%s" % [label, site])
+	b_rescues0 = int(p.get("rescues")) if p.get("rescues") != null else 0
+
+
+func _b_end(extra := {}) -> void:
+	release_all()
+	await tick(30)
+	# Can we still walk? Try all four directions and keep the best: a wall on one side is fine.
+	var best := 0.0
+	for i in 4:
+		var a: Vector3 = p.global_position
+		p.yaw += PI * 0.5
+		press("move_forward")
+		await tick(60)
+		release("move_forward")
+		best = maxf(best, a.distance_to(p.global_position))
+		if best > 3.0:
+			break
+	var d := {"under": tr_under, "shove": tr_shove, "embed": tr_max_embed, "free": best,
+		"feet_above_ground": p.feet().y - ground_y(p.global_position.x, p.global_position.z),
+		"rescues": int(p.get("rescues")) - b_rescues0 if p.get("rescues") != null else -1}
+	d.merge(extra)
+	if tr_max_embed > 12 and tr_max_embed <= 40:
+		all_flags.append("%s/%s: EMBEDDED(%d ticks)" % [tag, sc, tr_max_embed])
+	if best < 1.0:
+		all_flags.append("%s/%s: WEDGED (walked %.2f m in 1 s)" % [tag, sc, best])
+	out(d)
+
+
+func _b_earth(site: String) -> void:
+	# pillar under yourself: tap, and with Space
+	for sp in [false, true]:
+		await _b_begin("pillar_under_self" + ("_space" if sp else ""), "earth", site)
+		p.pitch = -1.3
+		if sp:
+			press("jump")
+		pulse("ability_1", 2)
+		await tick(150)
+		await _b_end()
+	# spam: one pillar every 6 ticks for 3 s without moving the aim (they stack under you)
+	await _b_begin("pillar_spam_under_self", "earth", site)
+	p.pitch = -1.3
+	for i in 30:
+		pulse("ability_1", 2)
+		await tick(6)
+	await tick(90)
+	await _b_end({"builds": p.structures_root.get_child_count()})
+	# pillar at your feet while running, sliding, and at slam-dash speed
+	for how in ["run", "slide", "slamdash"]:
+		await _b_begin("pillar_feet_" + how, "earth", site)
+		press("move_forward")
+		await tick(30)
+		if how == "slide":
+			press("slide")
+			await tick(10)
+		if how == "slamdash":
+			pulse("jump", 2)
+			await tick(18)
+			pulse("ability_3", 2)
+			await tick(12)
+		p.pitch = -1.0
+		await tick(2)
+		pulse("ability_1", 2)
+		await tick(120)
+		await _b_end()
+	# pillar from mid-air, just above the ground
+	await _b_begin("pillar_midair_low", "earth", site)
+	pulse("jump", 2)
+	await tick(8)
+	p.pitch = -1.3
+	await tick(1)
+	pulse("ability_1", 2)
+	await tick(120)
+	await _b_end()
+	# pillar a couple of metres ahead, then run straight into it while it rises
+	await _b_begin("pillar_ahead_run_into", "earth", site)
+	p.pitch = -0.45
+	press("move_forward")
+	await tick(20)
+	pulse("ability_1", 2)
+	await tick(120)
+	await _b_end()
+	# ramp: at your own feet, a little ahead, and mid-air; then run / slide / dash into it as it rises
+	for pit in [-1.3, -0.6, -0.25]:
+		for how in ["stand", "run", "slide", "jump"]:
+			await _b_begin("ramp_pitch%.2f_%s" % [pit, how], "earth", site)
+			p.pitch = pit
+			if how != "stand":
+				press("move_forward")
+				await tick(25)
+			if how == "slide":
+				press("slide")
+				await tick(6)
+			if how == "jump":
+				pulse("jump", 2)
+				await tick(10)
+			pulse("ability_2", 2)
+			press("move_forward")
+			await tick(120)
+			await _b_end()
+	# ramp spam while running forward: a new ramp every 8 ticks (earth's builds are nearly free)
+	await _b_begin("ramp_spam_running", "earth", site)
+	press("move_forward")
+	for i in 40:
+		p.pitch = -0.5 + 0.35 * sin(i * 0.9)
+		pulse("ability_2", 2)
+		if i % 5 == 4:
+			pulse("jump", 2)
+		await tick(8)
+	await _b_end({"builds": p.structures_root.get_child_count()})
+	# pieces built into each other: ramp, then a pillar through it under your feet, then a ramp on that
+	await _b_begin("ramp_pillar_ramp_stacked", "earth", site)
+	p.pitch = -0.9
+	pulse("ability_2", 2)
+	await tick(30)
+	press("move_forward")
+	await tick(30)
+	release("move_forward")
+	p.pitch = -1.3
+	pulse("ability_1", 2)
+	await tick(80)
+	p.pitch = -0.9
+	pulse("ability_2", 2)
+	await tick(30)
+	press("move_forward")
+	await tick(90)
+	await _b_end()
+	# the piece you stand on is removed under you (expiry / broken by someone)
+	await _b_begin("pillar_removed_under_you", "earth", site)
+	p.pitch = -1.3
+	pulse("ability_1", 2)
+	await tick(100)
+	for s in p.structures_root.get_children():
+		if s.has_method("destroy"):
+			s.destroy(false)
+	await tick(120)
+	await _b_end()
+	# pillar out of the nearest wall / whatever you look at, at body height and at head height
+	for pit in [0.0, 0.5, 1.2]:
+		for jump_first in [false, true]:
+			await _b_begin("pillar_look_pitch%.1f%s" % [pit, "_jump" if jump_first else ""], "earth", site)
+			p.pitch = pit
+			if jump_first:
+				pulse("jump", 2)
+				await tick(8)
+			pulse("ability_1", 2)
+			await tick(150)
+			await _b_end()
+	# ride a pillar up into whatever is overhead, again and again
+	await _b_begin("pillar_stack_into_ceiling", "earth", site)
+	p.pitch = -1.3
+	press("jump")
+	for i in 8:
+		pulse("ability_1", 2)
+		await tick(45)
+	release("jump")
+	# now look straight up and grow pillars DOWN at ourselves from whatever is above
+	p.pitch = 1.3
+	for i in 4:
+		pulse("ability_1", 2)
+		await tick(40)
+	await _b_end()
+
+
+func _b_ice(site: String) -> void:
+	# path: start it standing, sliding, mid-air, looking steeply down, looking steeply up, facing the wall
+	for c in [["stand", -0.25], ["down", -1.2], ["up", 1.0], ["slide", -0.25], ["midair", -0.25], ["midair_down", -1.2]]:
+		await _b_begin("path_" + c[0], "ice", site)
+		p.pitch = c[1]
+		if c[0] == "slide":
+			press("move_forward")
+			await tick(25)
+			press("slide")
+			await tick(8)
+		if String(c[0]).begins_with("midair"):
+			pulse("jump", 2)
+			await tick(10)
+		press("ability_1")
+		press("move_forward")
+		await tick(150)
+		await _b_end()
+	# path with the aim whipped around while holding it
+	await _b_begin("path_whip_aim", "ice", site)
+	press("ability_1")
+	press("move_forward")
+	for i in 240:
+		p.yaw += 0.09 * sin(i * 0.05)
+		p.pitch = -0.25 + 0.9 * sin(i * 0.11)
+		await tick()
+	await _b_end()
+	# path re-started every few ticks (new pieces on top of old ones under the feet)
+	await _b_begin("path_restart_spam", "ice", site)
+	press("move_forward")
+	for i in 40:
+		release("ability_1")
+		await tick(1)
+		press("ability_1")
+		p.pitch = -0.6 + 0.5 * sin(i * 0.7)
+		if i % 7 == 3:
+			pulse("jump", 2)
+		await tick(5)
+	await _b_end()
+	# wall: standing, running, after a dash, in the air, backing up, and five at once
+	for how in ["stand", "run", "dash", "air", "back", "spam5"]:
+		await _b_begin("wall_" + how, "ice", site)
+		if how in ["run", "dash", "air"]:
+			press("move_forward")
+			await tick(25)
+		if how == "dash":
+			pulse("ability_3", 2)
+			await tick(4)
+		if how == "air":
+			pulse("jump", 2)
+			await tick(10)
+		if how == "back":
+			press("move_back")
+			await tick(25)
+		pulse("ability_2", 2)
+		if how == "spam5":
+			for i in 4:
+				await tick(4)
+				p.yaw += 0.8
+				pulse("ability_2", 2)
+		await tick(120)
+		await _b_end()
+	# rink under yourself, standing and moving
+	for how in ["stand", "run"]:
+		await _b_begin("sheet_under_self_" + how, "ice", site)
+		p.pitch = -1.3
+		if how == "run":
+			press("move_forward")
+			await tick(25)
+		pulse(sheet_action(), 2)
+		await tick(120)
+		await _b_end()
+
+
+func _b_water(site: String) -> void:
+	await _b_begin("geyser_x3", "water", site)
+	for i in 3:
+		pulse("ability_3", 2)
+		await tick(50)
+	await tick(100)
+	await _b_end()
+	# stand in a puddle and have it frozen under you
+	await _b_begin("puddle_frozen_under_you", "water", site)
+	pulse("ability_3", 2)
+	await tick(120)
+	p.set_element("ice")
+	p.infinite_energy = true
+	p.pitch = -1.3
+	pulse(sheet_action(), 2)
+	await tick(90)
+	await _b_end()
+
+
+## Seeded random mashing: every build and movement key, aim swinging everywhere, held near the site.
+func _b_fuzz(el: String, site: String, secs: float, sd: int) -> void:
+	await _b_begin("fuzz_s%d_%s" % [sd, el], el, site)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = sd * 7919 + el.hash() % 1000
+	var acts := ["ability_1", "ability_2", "ability_3", "ability_4", "jump", "slide"]
+	var moves := ["move_forward", "move_forward", "move_forward", "move_back", "move_left", "move_right"]
+	var n := int(secs * 60)
+	var pk := 0.0
+	var worst_h := 0.0
+	for i in n:
+		if i % 9 == 0:
+			p.pitch = rng.randf_range(-1.4, 0.9) if rng.randf() < 0.7 else -1.3
+			p.yaw += rng.randf_range(-0.8, 0.8)
+		if i % 20 == 0:
+			for m in moves:
+				release(m)
+			if rng.randf() < 0.85:
+				press(moves[rng.randi() % moves.size()])
+		if rng.randf() < 0.2:
+			var a: String = acts[rng.randi() % acts.size()]
+			if InputMap.has_action(a):
+				pulse(a, rng.randi_range(2, 40))
+		# drifted away: turn back toward the site so the whole run stays in the interesting spot
+		var off: Vector3 = b_site - p.global_position
+		if Vector2(off.x, off.z).length() > 22.0:
+			p.yaw = atan2(-off.x, -off.z)
+			press("move_forward")
+		await tick()
+		pk = maxf(pk, p.velocity.length())
+		worst_h = maxf(worst_h, p.feet().y - ground_y(p.global_position.x, p.global_position.z))
+	await _b_end({"max_speed": pk, "max_height": worst_h, "builds": p.structures_root.get_child_count()})
+
+
+## Respawning mid-ability must end the ability (a rope must not stretch back to the old anchor).
+func _b_respawn() -> void:
+	var setups := {
+		"earth": ["jump", "ability_3"], "ice": ["ability_1"], "air": ["jump", "ability_2"],
+		"fire": ["ability_3"], "water": ["ability_1"],
+	}
+	for el in setups:
+		await _b_begin("respawn_mid_ability_" + el, el, "overhang" if el == "water" else "flat")
+		p.pitch = 0.6 if el == "water" else -0.2
+		for a in setups[el]:
+			if a == "jump":
+				pulse("jump", 2)
+				await tick(14)
+			else:
+				press(a)
+		await tick(12)
+		var k = p.el
+		var before := {"earth": k.get("slamming"), "ice": k.get("trailing"), "air": k.get("gliding"),
+			"fire": k.get("burn_left"), "water": k.get("mode")}
+		p.respawn()
+		tr_prev_ok = false
+		release_all()
+		await tick(3)
+		k = p.el
+		var after := {"earth": k.get("slamming"), "ice": k.get("trailing"), "air": k.get("gliding"),
+			"fire": k.get("burn_left"), "water": k.get("mode")}
+		var clean: bool = not after[el] if after[el] is bool else float(after[el]) <= 0.0
+		if not clean:
+			all_flags.append("builds/%s: ability still active after respawn" % sc)
+		await _b_end({"state_before": before[el], "state_after": after[el], "clean": clean,
+			"dist_from_spawn": p.global_position.distance_to(p.spawn)})
+
+
+func _t_builds() -> void:
+	var sites: Array = _sites().keys()
+	await _b_respawn()
+	var quick := "--builds-quick" in OS.get_cmdline_user_args()
+	for site in sites:
+		await _b_earth(site)
+		await _b_ice(site)
+		await _b_water(site)
+	for site in sites:
+		for el in ["earth", "ice", "water", "fire", "air"]:
+			for sd in ([1] if quick else [1, 2, 3]):
+				await _b_fuzz(el, site, 20.0, sd)

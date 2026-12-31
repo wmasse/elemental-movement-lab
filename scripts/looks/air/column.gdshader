@@ -34,7 +34,9 @@ void fragment() {
 	}
 	float rim = 1.0 - abs(dot(normalize(v_n), normalize(-v_v)));
 	float env = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.75, 1.0, h)) * step(h, reveal);
-	float wash = 0.05 + 0.16 * pow(rim, 3.0);
+	// From far away the strokes get small, so the body carries more of the read.
+	float far = clamp((length(v_v) - 25.0) / 45.0, 0.0, 1.0);
+	float wash = (0.05 + 0.16 * pow(rim, 3.0)) * (1.0 + 1.6 * far);
 	ALBEDO = tint.rgb;
 	ALPHA = clamp((stroke * 0.5 + wash) * env * alpha, 0.0, 1.0);
 }

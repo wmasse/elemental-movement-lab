@@ -9,6 +9,7 @@ const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
 const BUILD_TIME := {"pillar": 0.46, "ramp": 0.5}
 const RISE := {"pillar": 2.2, "ramp": 1.1}
 const CRUMBLE_TIME := 0.75
+const RAMP_RISE_GUESS := 3.0   # how far below its place the kit starts a ramp (checked after)
 
 static var _count := 0
 
@@ -36,15 +37,51 @@ static func structure_visual(visual: Node3D, structure: Node3D, kind: String, si
 static func _finish(structure: Node3D, mi: MeshInstance3D, kind: String, size: Vector3, variant: int) -> void:
 	if not is_instance_valid(mi) or not is_instance_valid(structure) or not mi.is_inside_tree():
 		return
+	var up_local: Vector3 = structure.global_transform.basis.orthonormalized().inverse() * Vector3.UP
 	if kind == "ramp":
-		var up_local: Vector3 = structure.global_transform.basis.orthonormalized().inverse() * Vector3.UP
-		mi.mesh = Mesher.ramp_mesh(size, up_local, variant)
+		# The piece is still below its resting place (it rises there); guess where it will
+		# stop so the columns can be made long enough to stand on the ground under them.
+		var rest: Vector3 = structure.global_position + Vector3.UP * RAMP_RISE_GUESS
+		mi.mesh = Mesher.ramp_mesh(size, up_local, variant, _ramp_base(structure, size, rest))
 	else:
 		mi.mesh = Mesher.pillar_mesh(size, variant)
 		# Quarter turns keep the cluster inside the square footprint and add variety.
 		mi.rotation.y = (variant / Mesher.VARIANTS % 4) * PI * 0.5
 	var tw := mi.create_tween()
 	tw.tween_method(func(x: float): mi.set_instance_shader_parameter("build", x), 0.0, 1.0, BUILD_TIME[kind])
+	if kind == "ramp":
+		# Once it has settled, check the guess against where it really is.
+		tw.tween_callback(func():
+			if not is_instance_valid(structure) or structure.dying or not structure.is_inside_tree():
+				return
+			var mesh := Mesher.ramp_mesh(size, up_local, variant, _ramp_base(structure, size, structure.global_position))
+			if mesh != mi.mesh:
+				mi.mesh = mesh)
+
+
+## How far below the ramp's foot its columns must reach to stand on whatever is under the
+## ramp (terrain, a ledge, other builds). `rest` is the ramp's centre once it has risen.
+static func _ramp_base(structure: Node3D, size: Vector3, rest: Vector3) -> float:
+	var world := structure.get_world_3d()
+	if world == null:
+		return 0.9
+	var space := world.direct_space_state
+	if space == null:
+		return 0.9
+	var bs := structure.global_transform.basis.orthonormalized()
+	var low_y := rest.y + size.y * 0.5 * bs.y.y - absf(bs.z.y) * size.z * 0.5
+	var need := 0.9
+	for ix in [-1.0, 0.0, 1.0]:
+		for iz in [-1.0, -0.33, 0.33, 1.0]:
+			var top: Vector3 = rest + bs * Vector3(ix * size.x * 0.5, size.y * 0.5, iz * size.z * 0.5)
+			var q := PhysicsRayQueryParameters3D.create(top + Vector3.UP * 3.0, top + Vector3.DOWN * 40.0, 1)
+			q.exclude = [structure.get_rid()]
+			var hit := space.intersect_ray(q)
+			if hit.is_empty():
+				need = maxf(need, 8.0)      # nothing below: hang a good length of rock
+			else:
+				need = maxf(need, low_y - hit.position.y + 0.6)
+	return minf(need, 40.0)
 
 
 ## Columns break into chunks that tip outward, drop and shrink, instead of the default

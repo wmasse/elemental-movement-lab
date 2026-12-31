@@ -14,7 +14,7 @@ const WALL_SHADER := "res://scripts/looks/ice/ice_wall.gdshader"
 const SHEET_SHADER := "res://scripts/looks/ice/ice_sheet.gdshader"
 
 const FAR := 1000000.0
-const PIECE_TIME := 0.11      # seconds the freezing tip takes to cross one path piece
+const PIECE_TIME := 0.075     # seconds the freezing tip takes to cross one path piece
 const RINGS := 9              # cross-sections per path piece
 
 ## Cross-section of the path: x across (collision is +-1.5), y up (0 = the skating surface),
@@ -79,15 +79,7 @@ static func noise_texture() -> ImageTexture:
 	a.seed = 47
 	a.frequency = 5.0 / n
 	chans.append(a.get_seamless_image(n, n).get_data())
-	var c := FastNoiseLite.new()
-	c.noise_type = FastNoiseLite.TYPE_CELLULAR
-	c.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
-	c.cellular_return_type = FastNoiseLite.RETURN_DISTANCE2_SUB
-	c.cellular_jitter = 1.0
-	c.fractal_type = FastNoiseLite.FRACTAL_NONE
-	c.frequency = 7.0 / n
-	c.seed = 5
-	chans.append(c.get_seamless_image(n, n).get_data())
+	chans.append(_crack_channel(n))
 	var w := FastNoiseLite.new()
 	w.noise_type = FastNoiseLite.TYPE_VALUE
 	w.fractal_type = FastNoiseLite.FRACTAL_NONE
@@ -114,6 +106,45 @@ static func noise_texture() -> ImageTexture:
 	img.generate_mipmaps()
 	_noise = ImageTexture.create_from_image(img)
 	return _noise
+
+
+## Fracture lines for the blue channel: a few long cracks that wander and fork, as real
+## ice breaks, instead of a cell net. Each texel holds the distance to the nearest line
+## (0 on it, 255 at 4 px or more). Tiles seamlessly.
+static func _crack_channel(n: int) -> PackedByteArray:
+	var d := PackedByteArray()
+	d.resize(n * n)
+	d.fill(255)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for i in 8:
+		_crack(d, n, rng, Vector2(rng.randf() * n, rng.randf() * n), rng.randf() * TAU, rng.randi_range(6, 11), 2)
+	return d
+
+
+static func _crack(d: PackedByteArray, n: int, rng: RandomNumberGenerator, pos: Vector2, ang: float, segs: int, depth: int) -> void:
+	for s in segs:
+		var step := Vector2(cos(ang), sin(ang))
+		var length := rng.randf_range(10.0, 26.0)
+		var t := 0.0
+		while t <= length:
+			var q := pos + step * t
+			var ix := int(floor(q.x))
+			var iy := int(floor(q.y))
+			for oy in range(-4, 6):
+				for ox in range(-4, 6):
+					var dist := Vector2(float(ix + ox) + 0.5 - q.x, float(iy + oy) + 0.5 - q.y).length()
+					if dist < 4.0:
+						var k := posmod(iy + oy, n) * n + posmod(ix + ox, n)
+						var v := int(dist * 63.75)
+						if v < d[k]:
+							d[k] = v
+			t += 1.0
+		pos += step * length
+		if depth > 0 and rng.randf() < 0.4:
+			var turn := rng.randf_range(0.55, 1.1) * (1.0 if rng.randf() < 0.5 else -1.0)
+			_crack(d, n, rng, pos, ang + turn, rng.randi_range(2, 4), depth - 1)
+		ang += rng.randf_range(-0.4, 0.4)
 
 
 static func _material(shader_path: String) -> ShaderMaterial:
@@ -177,7 +208,9 @@ static func path_next(chain, front: Transform3D, xform: Transform3D, length: flo
 			pmi.set_instance_shader_parameter("grow", pg)
 		b_back = pb
 		arc = chain["arc"] + length
-	var b_front := maxf(b_back + 0.02, minf(b_back + PIECE_TIME, c + 0.3))
+	# The tip may never trail the newest piece by more than a moment (you skate on it).
+	b_back = minf(b_back, c + 0.03)
+	var b_front := maxf(b_back + 0.015, minf(b_back + PIECE_TIME, c + 0.07))
 	var inv := xform.affine_inverse()
 	var next := {
 		"front": front, "b_front": b_front, "arc": arc, "mi": null,
@@ -325,19 +358,23 @@ static func _build_path_mesh(back: Transform3D, front: Transform3D, taper: bool,
 			idx.append(c)
 	# end caps (hidden inside the ribbon at joints, visible when a neighbour is gone)
 	var last := (RINGS - 1) * np
-	for j in range(0, np - 1):
-		if j == 5 or j + 1 == 5:
+	# (fanned from a keel point: every other profile point is visible from it, so no
+	# cap triangle pokes out above the snow banks)
+	var hub := 12
+	for j in np:
+		var j2 := (j + 1) % np
+		if j == hub or j2 == hub:
 			continue
-		idx.append(5)
+		idx.append(hub)
 		idx.append(j)
-		idx.append(j + 1)
-		idx.append(last + 5)
-		idx.append(last + j + 1)
+		idx.append(j2)
+		idx.append(last + hub)
+		idx.append(last + j2)
 		idx.append(last + j)
 
 	# icicles under spans that hang in the air
 	if clearance > 0.7:
-		var count := _rng.randi_range(2, 5)
+		var count := _rng.randi_range(3, 7)
 		for i in count:
 			var v := _rng.randf_range(0.06, 0.94)
 			var rf := v * float(RINGS - 1)
@@ -354,10 +391,10 @@ static func _build_path_mesh(back: Transform3D, front: Transform3D, taper: bool,
 			var py := -0.54 if ax <= 0.48 else lerpf(-0.54, -0.36, clampf((ax - 0.48) / 0.78, 0.0, 1.0))
 			if ax > 1.26:
 				py = lerpf(-0.36, -0.13, (ax - 1.26) / 0.4)
-			var drop := minf(_rng.randf_range(0.35, 1.0) * _rng.randf_range(0.6, 1.7), clearance - 0.25)
+			var drop := minf(_rng.randf_range(0.4, 1.1) * _rng.randf_range(0.7, 2.0), clearance - 0.25)
 			if drop < 0.25:
 				continue
-			var rad := 0.08 + drop * 0.075
+			var rad := 0.09 + drop * 0.07
 			var root := c + right * px * sx + up * (py + 0.06)
 			var base := verts.size()
 			for k in 5:

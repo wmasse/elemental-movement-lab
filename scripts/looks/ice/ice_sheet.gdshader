@@ -39,9 +39,10 @@ void fragment() {
 
 	vec2 par = -V.xz / max(V.y, 0.3);
 	float crack;
-	vec3 col = ice_glass(p, par, crack);
+	float lod = ice_lod(wpos, CAMERA_POSITION_WORLD);
+	vec3 col = ice_glass(p, par, lod, crack);
 	// a pool: deep in the middle, shallow and minty at the shore
-	float shore = smoothstep(2.6, 0.3, rim_d + wob * 2.0);
+	float shore = smoothstep(min(2.6, ctr_r.z * 0.4), 0.3, rim_d + wob * 2.0);
 	col = mix(col, mix(C_DEEP, C_VIOLET, 0.3), (1.0 - smoothstep(0.0, 0.7, r)) * 0.4);
 	col = mix(col, mix(C_CYAN, C_MINT, 0.7), shore * 0.6);
 	col = mix(col, C_FROST, crack * 0.6);
@@ -50,8 +51,8 @@ void fragment() {
 	float ph = (p.x * 0.8 + p.y * 0.55) * 0.42 + dot(CAMERA_POSITION_WORLD.xz, vec2(0.05, 0.035));
 	float bar = fract(ph);
 	float glint = band(bar, 0.06, 0.012) * (1.0 - band(bar, 0.17, 0.012)) + band(bar, 0.24, 0.01) * (1.0 - band(bar, 0.275, 0.01));
-	glint *= band(nz2.g, 0.47, 0.05);
-	col = mix(col, C_FROST, glint * 0.4);
+	glint *= band(nz2.g, 0.47, 0.05) * (1.0 - lod);
+	col = mix(col, C_FROST, glint * 0.24);
 	float fr = 1.0 - clamp(V.y, 0.0, 1.0);
 	col = mix(col, C_FROST, smoothstep(0.6, 1.0, fr) * 0.35);
 
@@ -65,20 +66,22 @@ void fragment() {
 		float lw = 0.014 + fwidth(d) * 0.8;
 		arcs += (1.0 - smoothstep(0.0, lw, d)) * (0.014 / lw + 0.25);
 	}
-	col = mix(col, C_FROST, clamp(arcs, 0.0, 1.0) * 0.55 * band(nz.r, 0.38, 0.05));
+	col = mix(col, C_FROST, clamp(arcs, 0.0, 1.0) * 0.55 * band(nz.r, 0.38, 0.05) * (1.0 - lod));
 
 	// snow: wind-streaked drifts, thicker toward the shore
 	vec2 ws = vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6) * vec2(0.05, 0.16);
-	float sn = texture(noise_tex, ws).g * 0.55 + nz.g * 0.2 + nz2.r * 0.25;
-	float s = sn + smoothstep(3.5, 0.2, rim_d) * 0.3 - (1.0 - m) * 0.4;
+	float sn = texture(noise_tex, ws).g * 0.55 + mix(nz.g, 0.5, lod * 0.85) * 0.2 + nz2.r * 0.25;
+	float s = sn + smoothstep(min(2.2, ctr_r.z * 0.32), 0.15, rim_d) * 0.3 - 0.02 - (1.0 - m) * 0.4;
 	float snow_a = band(s, 0.60, 0.01);
 	float snow_core = band(s, 0.65, 0.012);
 	vec3 snow = mix(C_SNOW_SH, C_SNOW, snow_core);
-	snow = mix(snow, vec3(1.0), band(nz.a, 0.9, 0.02) * snow_core);
+	snow = mix(snow, vec3(1.0), band(nz.a, 0.9, 0.02) * snow_core * (1.0 - lod));
 	col = mix(col, snow, snow_a);
 
 	// frost-white edge wherever the ice ends, ink on the outer lip
-	col = mix(col, C_SNOW, 1.0 - smoothstep(0.08, 0.16, edge));
+	col = mix(col, C_SNOW, 1.0 - smoothstep(0.16, 0.26, edge));
+	// ...with a blue-violet shadow line on its very rim, so it never melts into pale sand
+	col = mix(col, mix(C_SNOW_SH, C_VIOLET, 0.35), 1.0 - smoothstep(0.05, 0.085, edge));
 	col = mix(col, mix(C_DEEP, C_INK, 0.55), band(COLOR.r, 0.5, 0.2) * settle);
 
 	// freshly frozen flash following the front

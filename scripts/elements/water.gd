@@ -227,6 +227,10 @@ func physics(delta: float) -> void:
 				fx.geyser(p.feet() + Vector3.DOWN * 3.0, false)
 			else:
 				fx.geyser(g.position, g.normal.y > 0.7)
+		if g.is_empty():
+			p.fx_event("geyser", [p.feet() + Vector3.DOWN * 3.0, false])
+		else:
+			p.fx_event("geyser", [g.position, g.normal.y > 0.7])
 
 
 ## The anchor as the rope physics sees it: slid sideways into the vertical plane we

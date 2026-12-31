@@ -28,7 +28,7 @@ void fragment() {
 	// Slow, uneven waves down each edge so it reads as a drawn lick of flame, not a strip.
 	float n1 = vnoise(vec2(UV2.x * 0.35 - TIME * 0.9, side * 7.0 + 5.0));
 	float n2 = vnoise(vec2(UV2.x * 1.3 - TIME * 1.6, UV.y * 2.0));
-	float w = smoothstep(0.0, 0.05, age) * mix(1.0, 0.1, pow(age, 0.7)) * (0.5 + 0.65 * n1);
+	float w = smoothstep(0.0, 0.05, age) * mix(1.0, 0.1, pow(age, 0.7)) * (0.55 + 0.6 * n1);
 	if (c > w) {
 		discard;
 	}
@@ -38,8 +38,10 @@ void fragment() {
 	col = mix(col, c1.rgb, step(0.22, k));
 	col = mix(col, c2.rgb, step(0.46, k));
 	col = mix(col, c3.rgb, step(0.74, k));
+	// Drawn edge: the outer rim is always the dark plasma, like the outline of a brush stroke.
+	col = mix(col, mix(c3.rgb, vec3(0.3, 0.05, 0.4), 0.35), step(0.8, c / max(w, 0.001)) * step(age, 0.6));
 	ALBEDO = col;
 	// Never a wall of colour in the chase camera's face: fade out close to the lens.
-	float near = smoothstep(2.5, 8.0, length(VERTEX));
+	float near = smoothstep(2.5, 7.5, length(VERTEX));
 	ALPHA = (1.0 - smoothstep(0.62, 1.0, age)) * 0.92 * near;
 }

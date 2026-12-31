@@ -33,7 +33,7 @@ void fragment() {
 	float nv = max(dot(Nw, V), 0.3);
 	vec2 par = vec2(dot(-V, T), -V.y) / nv;
 	float crack;
-	vec3 col = ice_glass(q, par, crack);
+	vec3 col = ice_glass(q, par, ice_lod(wpos, CAMERA_POSITION_WORLD), crack);
 	vec4 nz = texture(noise_tex, q * 0.2);
 	float h = UV.y;
 	float seed = COLOR.g;
@@ -45,7 +45,7 @@ void fragment() {
 	col = mix(col, mix(C_DEEP, C_VIOLET, 0.35), (1.0 - smoothstep(0.2, 0.6, h + (nz.r - 0.5) * 0.25)) * 0.6);
 	col = mix(col, C_FROST, band(h + (nz.g - 0.5) * 0.3, 0.8, 0.03) * 0.65);
 	col = mix(col, C_FROST, COLOR.b * 0.3);
-	col = mix(col, C_FROST, crack * 0.55);
+	col = mix(col, C_FROST, crack * 0.4);
 	// snow caught on anything that faces up
 	col = mix(col, C_SNOW, band(Nw.y + (nz.r - 0.5) * 0.2, 0.33, 0.03) * 0.9);
 	// drawn ridge lines along every crystal edge

@@ -30,6 +30,24 @@ float p_noise(vec3 x) {
 			mix(p_hash(i + vec3(0, 1, 1)), p_hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
 }
 
+// Figure lines (wash option "figure", written as roughness 0.6): the edge test again with
+// taps `o` apart. x = depth contour, y = normal crease.
+vec2 p_edges(vec2 uv, vec2 o, float rc, vec3 nc) {
+	float rl = texture(depth_tex, uv - vec2(o.x, 0.0)).r;
+	float rr = texture(depth_tex, uv + vec2(o.x, 0.0)).r;
+	float ru = texture(depth_tex, uv - vec2(0.0, o.y)).r;
+	float rd = texture(depth_tex, uv + vec2(0.0, o.y)).r;
+	float rmax = max(max(max(rl, rr), max(ru, rd)), rc);
+	float rel = (abs(rl + rr - 2.0 * rc) + abs(ru + rd - 2.0 * rc)) / max(rmax, 1e-7);
+	float ed = smoothstep(0.02, 0.06, rel);
+	vec3 nl = normalize(texture(nr_tex, uv - vec2(o.x, 0.0)).xyz * 2.0 - 1.0);
+	vec3 nr = normalize(texture(nr_tex, uv + vec2(o.x, 0.0)).xyz * 2.0 - 1.0);
+	vec3 nu = normalize(texture(nr_tex, uv - vec2(0.0, o.y)).xyz * 2.0 - 1.0);
+	vec3 nd = normalize(texture(nr_tex, uv + vec2(0.0, o.y)).xyz * 2.0 - 1.0);
+	float dn = 1.0 - min(min(dot(nc, nl), dot(nc, nr)), min(dot(nc, nu), dot(nc, nd)));
+	return vec2(ed, smoothstep(0.1, 0.28, dn));
+}
+
 void vertex() {
 	POSITION = vec4(VERTEX.xy, 1.0, 1.0);
 }
@@ -113,6 +131,26 @@ void fragment() {
 	float edge = max(e_depth, e_norm);
 	float ink_flag = smoothstep(0.08, 0.4, nn4.a);
 
+	// Figures (characters): a line whose weight is fixed on screen is a hair close up but
+	// a wide, half-see-through smear over a hero who is only ~130 px tall in the gameplay
+	// camera. When the surface that owns the line is flagged as a figure, the line gets a
+	// width fixed in the WORLD instead (about 1.1 cm, never wider than a normal line),
+	// is drawn fully opaque, and inner creases let go as the figure gets small.
+	// (the flag is also read one step further in: right at the silhouette the lookup is a
+	// blend of the figure and what is behind it)
+	float fa2 = texture(nr_tex, uv + (uv_n - uv) * 2.0).a;
+	float figure = max(smoothstep(0.47, 0.53, nn4.a) * (1.0 - smoothstep(0.9, 0.97, nn4.a)),
+		smoothstep(0.5, 0.55, fa2) * (1.0 - smoothstep(0.66, 0.72, fa2)));
+	float fig_boost = 0.0;
+	if (figure > 0.5 && edge > 0.0) {
+		float wpx = 0.011 * abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y * 0.5 / max(dist_n, 0.5);
+		float wf = min(max(wpx, 0.85 * res), w);
+		vec2 e2 = p_edges(uv, px * wf, rc, sky ? vec3(0.0, 0.0, 1.0) : normalize(nc4.xyz * 2.0 - 1.0));
+		float crease = sky ? 0.0 : e2.y * 0.72 * smoothstep(0.9, 2.6, wpx / res);
+		edge = max(e2.x, crease);
+		fig_boost = 1.0;
+	}
+
 	// Haze, for this pixel (undisturbed lookup) and for the surface that owns the line.
 	float r0 = texture(depth_tex, uv0).r;
 	vec4 p0 = INV_PROJECTION_MATRIX * vec4(uv0 * 2.0 - 1.0, max(r0, 1e-6), 1.0);
@@ -122,6 +160,7 @@ void fragment() {
 	vec3 haze_col = mix(style_horizon.rgb, style_zenith.rgb, smoothstep(0.05, 0.7, vdir.y) * 0.6);
 
 	float a_ink = edge * ink_flag * style_ink.a * (0.9 + 0.1 * wob);
+	a_ink = mix(a_ink, edge * ink_flag * max(style_ink.a, 0.97) * step(0.001, style_ink.a), fig_boost);
 	a_ink *= 1.0 - hz_n * 0.85;                               // lines sink into the haze
 	a_ink *= mix(1.0, 0.6, smoothstep(30.0, 160.0, dist_n));  // and lighten with distance
 	vec3 ink_col = mix(style_ink.rgb, haze_col, hz_n * 0.5);

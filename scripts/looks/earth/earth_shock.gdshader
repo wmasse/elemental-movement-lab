@@ -64,7 +64,7 @@ void fragment() {
 	a = tile;
 
 	// Bold drawn ring riding the front.
-	float ring_w = mix(0.035, 0.2, clamp((radius - 2.5) / 4.5, 0.0, 1.0)) * (1.0 - smoothstep(0.3, 0.8, t));
+	float ring_w = mix(0.035, 0.12, clamp((radius - 2.5) / 4.5, 0.0, 1.0)) * (1.0 - smoothstep(0.3, 0.8, t));
 	float wob = sin(atan(p.y, p.x) * 9.0 + seed * 20.0) * 0.06;
 	float ring = step(abs(r - front + wob), ring_w);
 	col = mix(col, ink, ring);

@@ -17,6 +17,7 @@ varying float v_x;
 varying float v_shape;
 varying float v_rand;
 varying float v_size;
+varying vec2 v_dir;
 
 void vertex() {
 	float life = max(CUSTOM1.z, 0.01);
@@ -42,19 +43,28 @@ void vertex() {
 	v_shape = shape;
 	v_rand = CUSTOM0.w;
 	v_size = max(UV2.x, 0.05);
+	// Which way this piece travels on screen: dust is drawn as a swept puff along it.
+	vec2 d2 = vec2(dot(CUSTOM0.xyz, INV_VIEW_MATRIX[0].xyz), dot(CUSTOM0.xyz, INV_VIEW_MATRIX[1].xyz));
+	v_dir = length(d2) > 0.05 ? normalize(d2) : vec2(1.0, 0.0);
 }
 
-// A chunky drawn dust cloud: a few unequal lobes sitting on a flat base.
-float cloud(vec2 p, float rnd) {
+// A drawn dust puff, swept along its travel (+x): one big head, a smaller body behind it,
+// a little tail and one detached fleck. Unequal sizes and a clear direction read as a brush
+// mark of dust; equal round lobes read as soap bubbles. `age` 0..1 eats it from the tail.
+float cloud(vec2 p, float rnd, float age) {
 	float j = rnd * 6.283;
-	float mirror = rnd > 0.5 ? 1.0 : -1.0;
-	p.x *= mirror;
-	float d = length(p - vec2(0.02, -0.14)) - 0.44;
-	d = min(d, length(p - vec2(-0.44 + 0.04 * sin(j), -0.2)) - (0.30 + 0.05 * cos(j * 1.3)));
-	d = min(d, length(p - vec2(0.47, -0.24 + 0.04 * cos(j))) - (0.25 + 0.05 * sin(j * 2.1)));
-	d = min(d, length(p - vec2(0.2 + 0.05 * sin(j * 1.7), 0.22)) - (0.33 + 0.04 * cos(j)));
-	d = min(d, length(p - vec2(-0.27, 0.2 + 0.05 * sin(j * 0.7))) - 0.24);
-	return max(d, -(p.y + 0.5));
+	float side = rnd > 0.5 ? 1.0 : -1.0;
+	p.y *= side;
+	float tail = 1.0 - smoothstep(0.25, 0.7, age);
+	float body = 1.0 - smoothstep(0.5, 0.95, age);
+	p.x *= 0.72;      // stretched along the travel: a smear, not a ball
+	float d = length(p - vec2(0.3, 0.02)) - 0.3;
+	d = min(d, length(p - vec2(0.06, 0.2 + 0.04 * sin(j))) - 0.27);
+	d = min(d, length(p - vec2(0.02, -0.17)) - (0.25 + 0.03 * cos(j * 1.7)));
+	d = min(d, length(p - vec2(-0.26, 0.05 + 0.06 * sin(j * 1.3))) - 0.24 * body);
+	d = min(d, length(p - vec2(-0.5, -0.06 + 0.07 * cos(j))) - 0.15 * tail);
+	d = min(d, length(p - vec2(-0.66, 0.16 * sin(j * 2.3))) - 0.07 * tail);
+	return d;
 }
 
 float hexagon(vec2 p, float r) {
@@ -69,12 +79,14 @@ void fragment() {
 	float lw;
 	if (v_shape < 0.5) {
 		// Dust: the cloud thins a little and shrinks away (it must not pop out).
-		float eat = smoothstep(0.4, 1.0, v_x) * 0.12;
-		d = cloud(p, v_rand) + eat;
-		lw = clamp(0.045 / v_size, 0.03, 0.12);
-		// Two flat tones: a darker crescent on the under side.
-		float under = cloud(p + vec2(0.13, 0.17), v_rand) + eat;
-		col = mix(col, col * vec3(0.80, 0.66, 0.70), step(-0.05, under));
+		vec2 q = vec2(dot(p, v_dir), dot(p, vec2(-v_dir.y, v_dir.x)));
+		float eat = smoothstep(0.55, 1.0, v_x) * 0.1;
+		d = cloud(q, v_rand, v_x) + eat;
+		lw = clamp(0.028 / v_size, 0.02, 0.07);
+		// Two flat tones: the same shape slid up and back leaves a darker under side.
+		vec2 up2 = vec2(v_dir.y, v_dir.x) * 0.16 + vec2(0.1, 0.0);
+		float under = cloud(q - up2, v_rand, v_x) + eat;
+		col = mix(col, col * vec3(0.85, 0.72, 0.74), step(0.0, under));
 	} else {
 		// Chip: a hexagon that flips as it tumbles.
 		float flip = cos(v_x * 9.0 + v_rand * 6.283);
@@ -86,6 +98,7 @@ void fragment() {
 	if (d > 0.0) {
 		discard;
 	}
-	col = mix(col, ink, step(-lw, d));
+	// Dust takes a softer, browner line than rock so a burst does not turn into a knot of ink.
+	col = mix(col, v_shape < 0.5 ? mix(ink, col, 0.45) : ink, step(-lw, d));
 	ALBEDO = col;
 }

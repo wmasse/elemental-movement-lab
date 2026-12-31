@@ -3,7 +3,7 @@ extends MultiMeshInstance3D
 ## Droplets are simulated here in world space so they are left behind by a fast player.
 
 const WaterFx = preload("res://scripts/looks/water/water_fx.gd")
-const COUNT := 140
+const COUNT := 300
 const GRAVITY := 16.0
 
 var _pos := PackedVector3Array()
