@@ -46,8 +46,8 @@ static func pick(saved: String) -> String:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--hometheme=") and a.substr(12).to_lower() in IDS:
 			id = a.substr(12).to_lower()
-	return id if id in IDS else "a"
+	return id if id in IDS else "b"
 
 
 static func theme(id: String) -> Dictionary:
-	return THEMES[id if id in IDS else "a"]
+	return THEMES[id if id in IDS else "b"]

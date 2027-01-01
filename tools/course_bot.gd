@@ -16,7 +16,9 @@ extends "res://tools/clips/clip_base.gd"
 ## (fell off the map) puts it back at the last gate it passed. Either makes the lap not clean.
 ## --bot-legs=a,b runs only the legs that END at those gates, each from a standing start at
 ## the gate before. --bot-shots (windowed run) saves a picture from the player camera when a
-## leg fails or the bot gets stuck.
+## leg fails or the bot gets stuck. --bot-set=name=value,... changes numbers of the player for the
+## run (what does this setting cost?), --bot-nudge=M starts M metres to the side: a lap is one
+## sample of a bot that bumps into things, so compare several nudges before blaming a change.
 
 const LEG_LIMIT := 75.0       # seconds allowed per leg
 const RUN_LIMIT := 1200.0     # seconds allowed for the whole run
@@ -117,6 +119,12 @@ func run() -> void:
 	p.infinite_energy = false
 	await tick(5)
 	mode.restart()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--bot-set="):
+			for kv in a.substr(10).split(","):
+				p.set(kv.get_slice("=", 0), float(kv.get_slice("=", 1)))
+		if a.begins_with("--bot-nudge="):
+			p.global_position.x += float(a.substr(12))
 	await tick(30)
 	gates = mode.points
 	for g in gates:
@@ -282,7 +290,8 @@ func _end_leg(reached: bool) -> void:
 func _watch() -> bool:
 	var at: Vector3 = p.global_position
 	leg_emin = minf(leg_emin, p.energy)
-	if at.distance_to(p.spawn) < 1.0 and last_pos.distance_to(at) > 15.0:
+	# a respawn: back at the spawn point, or at the last gate passed while the clock runs
+	if last_pos.distance_to(at) > 8.0 and p.velocity.length() < 2.0:
 		deaths += 1
 		leg_deaths += 1
 		print("BOT   death on leg ->%d: last seen at %s (%s)" % [tgt, str(last_pos.snapped(Vector3.ONE * 0.1)), state])

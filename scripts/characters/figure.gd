@@ -21,6 +21,10 @@ extends RefCounted
 ##   "rim_color": Color       (white)
 ##   "lines": bool (true)     false = leave the outline weight alone
 
+const Style = preload("res://scripts/style/style.gd")
+const HULL_SHADER := "res://scripts/characters/hull.gdshader"
+
+static var _hull_mat: ShaderMaterial
 static var _cache := {}
 static var _scenes := {}     # model path -> PackedScene of the parsed file
 
@@ -41,6 +45,42 @@ static func load_glb(path: String) -> Node3D:
 	if scene != null and packed.pack(scene) == OK:
 		_scenes[path] = packed
 	return scene
+
+
+## Materials for a hero model built by tools/hero_lib.py: every imported surface becomes a
+## figure wash (baked occlusion, optional gloss and glow), chosen by the NAME of its material:
+## `table` maps a piece of the name to extra Style.wash_ex options (the longest piece found in
+## the name wins), `base` are the options every surface gets. The mesh whose name ends in
+## "Hull" is the outline: it gets the ink shell material and casts no shadow.
+## Call Figure.apply(scene, {...}) afterwards as before.
+static func dress(scene: Node, table := {}, base := {}) -> void:
+	for n in scene.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = n
+		mi.extra_cull_margin = 4.0      # skinned: the bind-pose bounds do not follow the pose
+		if mi.mesh == null:
+			continue
+		if String(mi.name).ends_with("Hull"):
+			if _hull_mat == null:
+				_hull_mat = ShaderMaterial.new()
+				_hull_mat.shader = load(HULL_SHADER)
+			mi.material_override = _hull_mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			continue
+		for i in mi.mesh.get_surface_count():
+			var src = mi.get_active_material(i)
+			if not (src is BaseMaterial3D):
+				continue
+			var nm: String = src.resource_name.to_lower()
+			var o := {"local": true, "variation": 0.6, "fig": true}
+			o.merge(base, true)
+			var best := ""
+			for k in table:
+				if nm.contains(k) and String(k).length() > best.length():
+					best = k
+			if best != "":
+				o.merge(table[best], true)
+			var c: Color = src.albedo_color
+			mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
 
 
 ## Cloth guard for the hero rigs (coat skirts, capes, scarves, ribbons simulated in world space).

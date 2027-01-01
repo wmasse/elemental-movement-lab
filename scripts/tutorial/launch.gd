@@ -1,5 +1,5 @@
 extends RefCounted
-## Where the tutorial plugs into the game. It is the normal game on Sunwash Basin with the time
+## Where the tutorial plugs into the game. It is the normal game on the training map with the time
 ## trial and the pickups left out, plus one node (scripts/tutorial/tutorial.gd).
 ##
 ##     Launch.start(tree, "fire")   from a menu: load the game with Vesper's tutorial
@@ -12,7 +12,7 @@ extends RefCounted
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const ORDER := ["earth", "ice", "air", "fire", "water"]
-const MAP := "sunwash"
+const MAP := "training"            # scripts/world/training/world.gd
 const BASICS := "basics"           # the shared run / slide steps, shown until done once
 
 static var _next := ""             # element asked for by a menu, until the next scene load
@@ -40,6 +40,8 @@ static func take() -> String:
 			elif a.begins_with("--tutorial="):
 				el = a.substr(11).to_lower()
 		_args_used = true
+		if el in ORDER:
+			Maps.select(MAP)
 	return el if el in ORDER else ""
 
 
@@ -47,6 +49,31 @@ static func take() -> String:
 static func to_course(tree: SceneTree) -> void:
 	Maps.select(String(Settings.val("map")))
 	load("res://scripts/ui/home/boot.gd").start_game(tree)
+
+
+# ---------------------------------------------------------------- the offer on the first Play
+
+static var _not_now := false       # "Not now": no more asking until the game is started again
+
+
+## True when Play should first offer the tutorial: nothing of it done yet and no "don't ask".
+static func should_offer() -> bool:
+	_load()
+	if _not_now or _done.values().has(true):
+		return false
+	var cfg := ConfigFile.new()
+	return not (cfg.load(_path) == OK and bool(cfg.get_value("offer", "answered", false)))
+
+
+## for_good: "Yes" or "Don't ask again"; otherwise "Not now".
+static func answer_offer(for_good: bool) -> void:
+	if not for_good:
+		_not_now = true
+		return
+	var cfg := ConfigFile.new()
+	cfg.load(_path)
+	cfg.set_value("offer", "answered", true)
+	cfg.save(_path)
 
 
 # ---------------------------------------------------------------- progress
@@ -76,6 +103,7 @@ static func set_done(what: String, yes := true) -> void:
 	_load()
 	_done[what] = yes
 	var cfg := ConfigFile.new()
+	cfg.load(_path)                # keeps the [offer] section
 	for k in _done:
 		cfg.set_value("done", k, _done[k])
 	cfg.save(_path)

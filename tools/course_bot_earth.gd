@@ -87,12 +87,17 @@ func drive() -> void:
 		if slam_wait == 1 and p.air_time > 0.25 and p.energy >= 25.0 and under_me() < 4.0:
 			poke("ability_3", 3)
 		return
-	var on_earth: bool = p.surface == "earth"
+	var on_earth := _earth_at(at)      # (p.surface is a tick late after a landing)
 	var c := carrot(10.0)
 	# the ground itself rises toward the gate (stairs, a slope): no need to build
 	var ahead := route_at(minf(route_s() + 8.0, route_len))
 	var natural: bool = ground_y(ahead.x, ahead.z, at.y + 6.0) - feet_y() >= req * 8.0 * 0.7 - 0.2
 	var must_build: bool = climb > 1.2 and flat_left < climb / 0.36 + 8.0 and not (natural and not on_earth)
+	if on_earth and climb > 1.2:
+		# high on its own earth, the gate still above and nothing to run on ahead: bridge on from
+		# here instead of jumping off and starting again from the bottom
+		var q := at + Vector3(g.x - at.x, 0, g.z - at.z).normalized() * 5.0
+		must_build = must_build or ground_y(q.x, q.z, at.y + 3.0) < feet_y() - 2.5
 	if not must_build:
 		state = "run"
 		var want := ground_drive(top, climb < -1.0 or on_earth)
@@ -115,6 +120,9 @@ func drive() -> void:
 		return
 	state = "ramp"
 	face(g, 0.0 if on_earth else -0.5, 9.0)
+	if on_earth and yaw_err(g) > 0.25:
+		release("move_forward")       # a pillar top is small: turn first, then go
+		return
 	press("move_forward")
 	if yaw_err(g) > 0.25 or tick_n - built < 14:
 		return

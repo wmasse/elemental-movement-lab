@@ -625,6 +625,9 @@ func _scorch(point: Vector3, up: Vector3, radius: float, seed: float) -> void:
 	mark.top_level = true
 	mark.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_mesh_node(mesh, m, -1, mark)
+	mark.at = point
+	mark.radius = radius
+	mark.add_to_group("burning")
 	p.get_parent().add_child(mark)
 	mark.global_transform = Transform3D.IDENTITY      # the mesh is in world coordinates
 
@@ -633,6 +636,17 @@ func _scorch(point: Vector3, up: Vector3, radius: float, seed: float) -> void:
 class Scorch extends Node3D:
 	var mat: ShaderMaterial
 	var age := 0.0
+	var at := Vector3.ZERO
+	var radius := 1.0
+	var out := false
+
+	## Water lands on it: the embers go black at once, it steams and is soon washed away.
+	func douse(pos: Vector3, reach: float) -> void:
+		if out or pos.distance_to(at) > reach + radius * 0.8:
+			return
+		out = true
+		age = maxf(age, SCORCH_LIFE * 0.72)
+		load("res://scripts/looks/water/water_fx.gd").steam(get_parent(), at, radius * 0.7)
 
 	func _process(delta: float) -> void:
 		age += delta

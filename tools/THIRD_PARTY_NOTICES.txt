@@ -29,10 +29,15 @@ Sound and music (assets/audio/)
 
 Every file in assets/audio/ is original to this project. Each one is synthesised
 from scratch (noise, sine partials and envelopes; no recordings, no samples, no
-sound libraries, nothing downloaded) by tools/audio_synth.py, which is part of
-this repository and rebuilds all of them. There is no third-party audio in the
+sound libraries, nothing downloaded) by tools/audio_synth.py and, for the music,
+tools/music_synth.py, which are part of this repository and rebuild all of them.
+The tunes, chords and arrangements were written for this project. There is no third-party audio in the
 game, so there is nothing to attribute; the files are covered by the project's
 own licence.
+
+Music, composed and synthesised by tools/music_synth.py:
+
+music_b_home.ogg  music_b_game.ogg  ("Downhill")
 
 Source for every file below: synthesised by tools/audio_synth.py.
 
@@ -49,7 +54,7 @@ ice_shatter_2.wav  ice_sheet.wav  ice_skate_loop.ogg  ice_trail_end.wav
 ice_trail_loop.ogg  ice_trail_start.wav  ice_wall.wav  jump_1.wav
 jump_2.wav  land_hard_1.wav  land_hard_2.wav  land_soft_1.wav
 land_soft_2.wav  launch_earth.wav  launch_fire.wav  launch_water.wav
-music_theme.ogg  pickup_energy.wav  pickup_overcharge.wav  pickup_surge.wav
+pickup_energy.wav  pickup_overcharge.wav  pickup_surge.wav
 pickup_ult.wav  slide_loop.ogg  slide_start.wav  splash_1.wav  splash_2.wav
 steam_hiss.wav  step_earth_1.wav  step_earth_2.wav  step_earth_3.wav
 step_earth_4.wav  step_ice_1.wav  step_ice_2.wav  step_ice_3.wav

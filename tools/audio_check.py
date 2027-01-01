@@ -5,7 +5,8 @@
 Writes report.csv and report.md there: length, channels, peak, loudness (EBU R128 where the
 sound is long enough, else the loudest 50 ms), clipped samples, and for loops how clean the
 loop point is. --pictures also saves a spectrogram per file. Exit code 1 if anything fails:
-clipping, a 3D sound that is not mono, a loop with a click at its seam, over the size budget.
+clipping, a 3D sound that is not mono, a loop with a click at its seam, over the size budget,
+a music file the game does not play (or one it plays that is missing).
 Needs numpy and ffmpeg.
 """
 import os
@@ -18,6 +19,7 @@ import numpy as np
 SR = 44100
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "audio")
 BUDGET_MB = 25.0
+TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "audio", "sound_table.gd")
 STEREO_OK = ("amb_", "music_")     # non-positional beds; everything else must be mono
 
 
@@ -107,6 +109,11 @@ def main():
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-lavfi",
                             "showspectrumpic=s=640x240:legend=0:scale=log:fscale=log:drange=90",
                             os.path.join(out_dir, os.path.splitext(name)[0] + ".png")], check=True)
+    with open(TABLE, encoding="utf-8") as f:
+        played = set(re.findall(r'"(music_\w+\.ogg)"', f.read()))
+    there = {r["file"] for r in rows if r["file"].startswith("music_")}
+    problems += ["%s: not played by the game (sound_table.gd)" % n for n in sorted(there - played)]
+    problems += ["%s: named in sound_table.gd but missing" % n for n in sorted(played - there)]
     if total / 1048576.0 > BUDGET_MB:
         problems.append("total size %.1f MB is over the %.0f MB budget" % (total / 1048576.0, BUDGET_MB))
 

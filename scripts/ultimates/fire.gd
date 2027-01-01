@@ -87,6 +87,7 @@ var _dir := Vector3.DOWN
 var _speed := 0.0
 var _fov := 0.0
 var _ended := false
+var _heat_t := 0.0
 
 
 func title() -> String:
@@ -271,6 +272,12 @@ func _dive(delta: float) -> void:
 	_dir = _keep_down(_dir)
 	_speed = move_toward(_speed, dive_speed, dive_accel * delta)
 	top_dive_speed = maxf(top_dive_speed, _speed)
+	_heat_t += delta
+	if _heat_t >= 0.05:
+		# she burns her way through whatever ice and water she passes
+		var at_p: Vector3 = p.global_position
+		Fx.heat(p.get_tree(), at_p, at_p - _dir * 4.0, 3.5, 12.0 * _heat_t)
+		_heat_t = 0.0
 	p.velocity = _dir * _speed
 
 

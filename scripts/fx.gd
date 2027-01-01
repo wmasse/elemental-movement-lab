@@ -4,6 +4,8 @@ extends RefCounted
 const StructureScript = preload("res://scripts/structure.gd")
 const UpdraftScript = preload("res://scripts/updraft.gd")
 const NetHook = preload("res://scripts/net/hook.gd")   # multiplayer bridge; does nothing in solo play
+const Drape = preload("res://scripts/looks/drape.gd")
+const Gusts = preload("res://scripts/gusts.gd")
 
 const COLORS := {
 	"earth": Color(0.56, 0.41, 0.26),
@@ -11,8 +13,9 @@ const COLORS := {
 	"air": Color(0.85, 0.97, 0.92),
 	"fire": Color(1.0, 0.45, 0.1),
 	"water": Color(0.15, 0.45, 0.95),
+	"mud": Color(0.34, 0.22, 0.15),      # wet ground a puddle leaves (not an element: see structure.gd)
 }
-const ALPHA := {"earth": 1.0, "ice": 0.8, "air": 0.3, "fire": 0.9, "water": 0.6}
+const ALPHA := {"earth": 1.0, "ice": 0.8, "air": 0.3, "fire": 0.9, "water": 0.6, "mud": 0.8}
 const MAX_STRUCTURES := 220
 
 ## Optional visual data for the piece about to be built, sent to other players with it
@@ -125,8 +128,10 @@ static func box_structure(root: Node, xf: Transform3D, size: Vector3, element: S
 	return s
 
 
+## Rinks, puddles and mud lie on the ground under `pos` and follow its shape (drape.gd).
+## `laid`: [Transform3D, bytes] when another machine has measured the ground already.
 static func disc_structure(root: Node, pos: Vector3, radius: float, height: float,
-		element: String, lifetime := -1.0, kind := "disc"):
+		element: String, lifetime := -1.0, kind := "disc", laid = null):
 	var s = StructureScript.new()
 	s.element = element
 	s.kind = kind
@@ -139,9 +144,61 @@ static func disc_structure(root: Node, pos: Vector3, radius: float, height: floa
 	shape.height = height
 	cs.shape = shape
 	s.add_child(cs)
+	var xf := Transform3D(Basis.IDENTITY, pos)
+	if kind in ["sheet", "puddle", "mud"]:
+		if laid != null:
+			xf = laid[0]
+			if Drape.valid(laid[1], radius):
+				s.ground = laid[1]
+		elif root is Node3D:
+			var found := Drape.lay(root, pos, radius, height * (0.4 if kind == "sheet" else 0.5))
+			if not found.is_empty():
+				xf = found.xf
+				s.ground = found.ground
+		if not s.ground.is_empty():
+			s.transform = xf
+			s._lay_mesh()
+			build_extra = s.ground      # the others get the measured ground, not just the spot
 	build_visual(s, element, kind, s.size)
-	_finish(root, s, Transform3D(Basis.IDENTITY, pos))
+	_finish(root, s, xf)
+	_make_room(s)
 	return s
+
+
+## One layer of water or ice at a time: where a new rink lies, older rinks give way; a new
+## puddle takes the place of mud and cools what was burning there. Every machine does this by
+## itself when the piece appears.
+static func _make_room(s: Node3D) -> void:
+	if not s.is_inside_tree():
+		return
+	var at := s.global_position
+	if s.kind == "puddle":
+		douse(s.get_tree(), at, s.reach + 0.5)
+		for m in s.get_tree().get_nodes_in_group("mud"):
+			if m != s and not m.dying and m.global_position.distance_to(at) < s.reach:
+				m.age = m.lifetime
+	elif s.kind == "sheet" and not s.ground.is_empty():
+		# (a moment later, when the new ice has grown over the place)
+		var sid := s.get_instance_id()
+		s.create_tween().tween_callback(func(): _yield_to(sid)).set_delay(0.35)
+
+
+static func _yield_to(sid: int) -> void:
+	var s = instance_from_id(sid)
+	if s == null or s.dying or not s.is_inside_tree():
+		return
+	for o in s.get_tree().get_nodes_in_group("ice") + s.get_tree().get_nodes_in_group("water"):
+		if o == s or o.dying or o.get_index() > s.get_index():
+			continue
+		if o.kind in ["sheet", "puddle"]:
+			# the newer sheet is drawn a hair above the older one, which still reaches in under its rim
+			if o.kind == "sheet" and s.global_position.distance_to(o.global_position) < s.reach + o.reach:
+				var mine = s.get_node_or_null("Visual")
+				var under = o.get_node_or_null("Visual")
+				if mine != null and under != null:
+					mine.position.y = maxf(mine.position.y, under.position.y + 0.02)
+			if not s.has_meta("joined"):
+				o.give_way(s)
 
 
 static func puddle(root: Node, pos: Vector3, radius := 2.6):
@@ -164,6 +221,7 @@ static func updraft(root: Node, pos: Vector3) -> void:
 	a.get_node("Visual").position = Vector3(0, 12, 0)
 	root.add_child(a)
 	a.global_position = pos
+	Gusts.mark(a, pos, pos + Vector3.UP * 24.0, 3.0)      # fans a fire player's flames
 	NetHook.built(a, Transform3D(Basis.IDENTITY, pos))
 
 
@@ -183,7 +241,89 @@ static func clear_builds(root: Node) -> void:
 
 
 ## Hit every built structure near a point. `by` is fire / earth / slam / ice.
+## Fire is heat: it takes the ice and water it reaches, and only bites a piece out of a rink.
 static func damage_radius(tree: SceneTree, pos: Vector3, radius: float, amount: float, by: String) -> void:
 	for s in tree.get_nodes_in_group("structure"):
-		if is_instance_valid(s) and s.global_position.distance_to(pos) <= radius + s.reach:
+		if not is_instance_valid(s):
+			continue
+		if by == "fire" and s.element != "earth":
+			if s.element == "ice" and not s.mask.is_empty():
+				s.heat(pos, pos, radius, 2.4)
+			elif s.gap_to(pos, pos) <= radius:
+				s.hit(amount, by)
+			continue
+		if s.global_position.distance_to(pos) <= radius + s.reach:
 			s.hit(amount, by)
+			if by == "fire" and s.wet > 0.0:
+				s.heat(pos, pos, radius, 2.0)
+
+
+## A flame from `a` to `b` for a moment: melts ice, boils water, bakes mud. See structure.gd.
+static func heat(tree: SceneTree, a: Vector3, b: Vector3, radius: float, dose: float) -> void:
+	for s in _along(tree, a, b, radius):
+		s.heat(a, b, radius, dose)
+
+
+## Moving air from `a` to `b`: dries puddles, mud and wet earth.
+static func wind(tree: SceneTree, a: Vector3, b: Vector3, radius: float, dose: float, local := false) -> void:
+	for s in _along(tree, a, b, radius):
+		s.wind(a, b, radius, dose, local)
+
+
+static func _along(tree: SceneTree, a: Vector3, b: Vector3, radius: float) -> Array:
+	var out := []
+	var mid := (a + b) * 0.5
+	var far := a.distance_to(b) * 0.5 + radius + 0.5
+	for s in tree.get_nodes_in_group("structure"):
+		if not s.dying and s.global_position.distance_to(mid) <= far + s.reach \
+				and (s.element != "earth" or s.wet > 0.0):
+			out.append(s)
+	return out
+
+
+## Water lands at `pos`: built earth there gets slick.
+static func soak(tree: SceneTree, pos: Vector3, radius: float) -> void:
+	for s in tree.get_nodes_in_group("earth"):
+		if not s.dying and s.gap_to(pos, pos) <= radius:
+			s.soak(s.WET_TIME)
+
+
+## ...and whatever still burns there goes out: scorch marks and the flames trailing behind a
+## fire player. Drawing only, so every machine does it when it shows the water.
+static func douse(tree: SceneTree, pos: Vector3, radius: float) -> void:
+	for f in tree.get_nodes_in_group("burning"):
+		f.douse(pos, radius)
+
+
+## Rising rock breaks the ice it comes up through: everything the finished piece (a box, `xf` its
+## resting place) touches. `foot`: for a ramp, the height its columns stand on.
+static func shatter_ice(root: Node3D, xf: Transform3D, size: Vector3, foot := NAN) -> void:
+	var q := PhysicsShapeQueryParameters3D.new()
+	var half := size * 0.5 + Vector3.ONE * 0.15
+	var pts := PackedVector3Array()
+	for i in 8:
+		var c := Vector3(half.x if i & 1 else -half.x, half.y if i & 2 else -half.y, half.z if i & 4 else -half.z)
+		var w := xf * c
+		if not is_nan(foot) and not i & 2:
+			w.y = minf(w.y, foot - 0.3)     # the columns under it reach the ground
+		pts.append(w)
+	var sh := ConvexPolygonShape3D.new()
+	sh.points = pts
+	q.shape = sh
+	q.collision_mask = 1
+	for h in root.get_world_3d().direct_space_state.intersect_shape(q, 64):
+		if h.collider != null and h.collider.is_in_group("ice"):
+			h.collider.hit(999.0, "earth")
+
+
+## Ray that looks straight through built ice (rock grows from the ground under it).
+static func ray_past_ice(root: Node3D, a: Vector3, b: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(a, b, 1)
+	var skip: Array[RID] = []
+	for i in 40:
+		var hit := root.get_world_3d().direct_space_state.intersect_ray(q)
+		if hit.is_empty() or not hit.collider.is_in_group("ice"):
+			return hit
+		skip.append(hit.rid)
+		q.exclude = skip
+	return {}

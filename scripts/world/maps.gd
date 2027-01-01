@@ -21,6 +21,8 @@ const MAPS := [
 	{"id": "sunwash", "name": "Sunwash Basin", "path": "res://scripts/world/world.gd"},
 	{"id": "duskwater", "name": "Duskwater Ruins", "path": "res://scripts/world/duskwater/world.gd"},
 	{"id": "cloudrest", "name": "Cloudrest Monastery", "path": "res://scripts/world/cloudrest/world.gd"},
+	# add "hidden": true to an entry to load it by name only (kept out of the map lists and M)
+	{"id": "training", "name": "The Practice Court", "path": "res://scripts/world/training/world.gd"},
 ]
 
 static var _selected := ""
@@ -33,7 +35,8 @@ var _shown := 0.0
 static func ids() -> Array:
 	var out: Array = []
 	for m in MAPS:
-		out.append(m["id"])
+		if not m.get("hidden", false):
+			out.append(m["id"])
 	return out
 
 

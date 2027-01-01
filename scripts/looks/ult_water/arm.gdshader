@@ -1,110 +1,99 @@
 shader_type spatial;
-// One of the eight arms of the water ultimate. Same drawing as the kit's tendril
-// (scripts/looks/water/tendril.gdshader: a tube bent along a cubic Bezier in the vertex
-// shader, cobalt washes, flowing highlights, its own ink line), reshaped into a limb:
-// thin and see-through where it leaves the hero's back so the chase camera keeps her in
-// view, swelling along its length, ending in a gripping pad (latched) or a tapering curl (free).
+// One octopus arm of the water ultimate. The arm is a chain of 16 points worked out on the CPU
+// (scripts/looks/ult_water/arms.gd: nearer together toward the tip, so the end can curl tight);
+// this shader bends a tube lattice along a Catmull-Rom curve through them. The mesh holds the
+// tube twice: UV2.x = 0 is the body (cobalt washes, a pale underside with two rows of sucker
+// rings, a flowing highlight), UV2.x = 1 the ink hull drawn from its back faces.
 render_mode unshaded, cull_disabled, depth_draw_always, blend_mix;
 
-uniform vec3 p0;
-uniform vec3 p1;
-uniform vec3 p2;
-uniform vec3 p3;
-uniform vec3 ref_dir = vec3(1.0, 0.0, 0.0);
-uniform float len = 10.0;
-uniform float r_root = 0.05;
-uniform float r_mid = 0.15;
-uniform float r_tip = 0.09;
+const int NP = 16;
+uniform vec3 pts[16];
+uniform vec3 nrm[16];          // "top" side of the arm at each point (the suckers are opposite)
+uniform float q = 0.86;        // spacing ratio of the points (see arms.gd)
+uniform float len = 6.0;       // m along the arm
+uniform float r_root = 0.36;
+uniform float r_tip = 0.04;
 uniform float thick = 1.0;
-uniform float head = 1.0;      // 1 = gripping pad at the tip, 0 = tapered free end
+uniform float pad = 0.0;       // 1 = the end is pressed flat on a surface (gripping)
 uniform float flow = 0.0;
-uniform float wob_amp = 0.1;
-uniform float wob_t = 0.0;
-uniform float bulge = 0.3;
-uniform float bulge_k = 1.2;
-uniform float tense = 0.0;     // 1 = hauling: brighter pulses racing along the arm
-uniform float outline = 0.0;
-uniform float a_root = 0.3;    // opacity where the arm leaves the body
-uniform float far_k = 13.0;
+uniform float bulge = 0.22;
+uniform float tense = 0.0;     // 1 = hauling: pulses race along the arm
+uniform float a_root = 0.38;    // opacity where the arm leaves the body
+uniform float far_k = 16.0;
 uniform vec3 c_deep : source_color = vec3(0.04, 0.15, 0.56);
 uniform vec3 c_mid : source_color = vec3(0.07, 0.37, 0.92);
 uniform vec3 c_light : source_color = vec3(0.36, 0.78, 0.98);
+uniform vec3 c_belly : source_color = vec3(0.62, 0.86, 0.98);
 uniform vec3 c_foam : source_color = vec3(0.86, 0.97, 1.0);
 uniform vec3 c_ink : source_color = vec3(0.02, 0.06, 0.26);
 
 varying float v_s;
 varying float v_b;
 varying float v_a;
+varying float v_ol;
+varying float v_r;
 varying vec3 v_tan;
 
-vec3 bez(float t) {
-	float u = 1.0 - t;
-	return u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
-}
+void vertex() {
+	float f = clamp(UV.y, 0.0, 1.0) * float(NP - 1);
+	int i1 = int(min(floor(f), float(NP - 2)));
+	float t = f - float(i1);
+	int i0 = max(i1 - 1, 0);
+	int i2 = i1 + 1;
+	int i3 = min(i1 + 2, NP - 1);
+	vec3 a = pts[i0];
+	vec3 b = pts[i1];
+	vec3 c = pts[i2];
+	vec3 d = pts[i3];
+	float t2 = t * t;
+	float t3 = t2 * t;
+	vec3 pos = 0.5 * ((2.0 * b) + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (-a + 3.0 * b - 3.0 * c + d) * t3);
+	vec3 T = 0.5 * ((-a + c) + 2.0 * (2.0 * a - 5.0 * b + 4.0 * c - d) * t + 3.0 * (-a + 3.0 * b - 3.0 * c + d) * t2);
+	T = normalize(T + vec3(0.0, 1e-5, 0.0));
+	vec3 N = mix(nrm[i1], nrm[i2], t);
+	N = normalize(N - T * dot(N, T) + vec3(1e-6));
+	vec3 B = cross(T, N);
 
-vec3 dbez(float t) {
-	float u = 1.0 - t;
-	return 3.0 * u * u * (p1 - p0) + 6.0 * u * t * (p2 - p1) + 3.0 * t * t * (p3 - p2);
+	float sf = (1.0 - pow(q, f)) / (1.0 - pow(q, float(NP - 1)));   // share of the length behind this point
+	float s = sf * len;
+	float d_tip = (1.0 - sf) * len;
+	float r = mix(r_root, r_tip, pow(sf, 0.8));
+	// muscle: swellings that travel along the arm
+	float bw = pow(0.5 + 0.5 * sin((s - flow) * 1.5), 4.0);
+	r *= 1.0 + bulge * bw * smoothstep(0.0, 1.2, s) * smoothstep(0.0, 1.0, d_tip);
+	// gripping: the last stretch spreads on the surface
+	float grip = pad * smoothstep(1.3, 0.25, d_tip);
+	r *= sqrt(clamp(d_tip / 0.14, 0.0, 1.0));
+	r *= thick;
+	float dist = length(pos - CAMERA_POSITION_WORLD);
+	r *= clamp(dist / far_k, 1.0, 2.2);
+	float ang = UV.x * 6.28318;
+	float ca = cos(ang);
+	float sa = sin(ang);
+	// a little flatter than round, flatter still where it grips
+	vec3 n = N * ca * mix(0.88, 0.5, grip) + B * sa * mix(1.0, 1.55, grip);
+	float ow = UV2.x * max(0.022, dist * 0.0018) * step(0.001, r);
+	VERTEX = pos + n * r + normalize(n) * ow;
+	NORMAL = normalize(N * ca + B * sa);
+	v_s = s;
+	v_b = bw;
+	v_ol = UV2.x;
+	v_r = r;
+	v_a = mix(a_root, 1.0, smoothstep(0.3, 1.7, s)) * smoothstep(1.3, 3.6, dist);
+	v_tan = (VIEW_MATRIX * vec4(T, 0.0)).xyz;
 }
 
 float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-void vertex() {
-	float k = UV.y;
-	float L = max(len, 0.05);
-	float cap_b = min(0.7 / L, 0.3);
-	float t;
-	if (k > 0.8) {
-		t = 1.0 - (1.0 - k) / 0.2 * cap_b;
-	} else {
-		t = k / 0.8 * (1.0 - cap_b);
-	}
-	vec3 c = bez(t);
-	vec3 T = normalize(dbez(t) + vec3(0.0, 1e-4, 0.0));
-	vec3 N = normalize(cross(T, ref_dir) + vec3(1e-5));
-	vec3 B = cross(T, N);
-	float s = t * L;
-	float env = sin(3.14159 * t) * smoothstep(0.0, 0.25, t);
-	c += (N * sin(s * 0.42 - wob_t * 6.0) + B * sin(s * 0.3 - wob_t * 4.6 + 1.7)) * wob_amp * env;
-	c += (N * sin(s * 1.3 + wob_t * 9.0) + B * sin(s * 1.0 - wob_t * 8.0)) * wob_amp * 0.25 * env;
-
-	float d_tip = L * (1.0 - t);
-	// limb profile: thin at the back, full by about a third of the way, then easing to the tip
-	float r = mix(r_root, r_mid, smoothstep(0.0, min(2.4, L * 0.45), s));
-	r = mix(r, r_tip, smoothstep(0.45, 1.0, t));
-	float b = pow(0.5 + 0.5 * sin((s - flow) * bulge_k), 5.0);
-	float b2 = pow(0.5 + 0.5 * sin((s - flow * 1.6) * bulge_k * 2.7 + 1.0), 8.0);
-	r *= 1.0 + (bulge * b + bulge * 0.35 * b2) * smoothstep(0.0, 1.5, s);
-	// latched: a blob head pressed on the rock. free: a tapering curl
-	float pad = 1.0 + 1.0 * smoothstep(0.6, 0.16, d_tip);
-	float taper = smoothstep(0.0, 1.4, d_tip) * 0.75 + 0.25;
-	r *= mix(taper, pad, head);
-	r *= sqrt(clamp(d_tip / 0.16, 0.0, 1.0));
-	r *= thick;
-	float dist = length(c - CAMERA_POSITION_WORLD);
-	float far = clamp(dist / far_k, 1.0, 2.6);
-	r *= far;
-	float a = UV.x * 6.28318;
-	vec3 n = N * cos(a) + B * sin(a);
-	float ow = outline * max(0.02, dist * 0.0017) * step(0.001, r);
-	VERTEX = c + n * (r + ow);
-	NORMAL = n;
-	v_s = s;
-	v_b = b;
-	// see-through at the body, solid from about two metres out; gone right at the lens
-	v_a = mix(a_root, 1.0, smoothstep(0.25, 2.3, s)) * smoothstep(1.6, 4.8, dist);
-	v_tan = (VIEW_MATRIX * vec4(T, 0.0)).xyz;
-}
-
 void fragment() {
-	if (outline > 0.5) {
+	if (v_ol > 0.5) {
 		if (FRONT_FACING) {
 			discard;
 		}
 		ALBEDO = c_ink;
-		ALPHA = v_a * v_a;
+		ALPHA = v_a;
 	} else {
 		if (!FRONT_FACING) {
 			discard;
@@ -115,43 +104,35 @@ void fragment() {
 		vec3 vp = vv - tv * dot(vv, tv);
 		vp = length(vp) > 0.05 ? normalize(vp) : vv;
 		float ndv = clamp(dot(n, vp), 0.0, 1.0);
-		float s = v_s - flow;
-		float u = UV.x;
-		vec3 col = c_deep;
-		col = mix(col, c_mid, smoothstep(0.86, 0.82, ndv));
-		float endon = smoothstep(0.7, 0.96, abs(dot(vv, tv)));
-		col = mix(col, c_light, smoothstep(0.50, 0.46, ndv) * (1.0 - 0.8 * endon));
-		// a band of lighter water winding along the arm, carried by the flow
-		float wind = fract(u + s * 0.115 + 0.05 * sin(s * 0.9));
-		float wband = smoothstep(0.0, 0.03, wind) * smoothstep(0.34, 0.31, wind);
-		col = mix(col, mix(c_mid, c_light, 0.5), wband * smoothstep(0.22, 0.3, ndv) * 0.7);
-		col = mix(col, c_foam, smoothstep(0.31, 0.325, wind) * smoothstep(0.36, 0.345, wind) * smoothstep(0.3, 0.4, ndv) * 0.7);
-		// a row of sucker discs down one side
-		vec2 sp = vec2((fract(u + 0.5) - 0.5) * 7.0, fract(v_s * 1.1) - 0.5);
-		float sd = length(sp * vec2(1.0, 1.25));
-		float ring = smoothstep(0.34, 0.3, sd) * smoothstep(0.17, 0.21, sd);
-		col = mix(col, c_light, ring * 0.75 * smoothstep(0.35, 0.5, ndv));
-		// bubbles carried by the flow
-		vec2 bp = vec2(u * 5.0, s * 1.6 + 0.3 * u);
-		vec2 cell = floor(bp);
-		vec2 f = fract(bp) - 0.5;
-		float hsh = hash(cell);
-		vec2 off = vec2(hash(cell + 3.1), hash(cell + 7.7)) * 0.4 - 0.2;
-		float br = mix(0.08, 0.24, hash(cell + 1.3)) * step(0.62, hsh);
-		float bd = length((f - off) * vec2(1.0, 1.6));
-		float bub = smoothstep(br, br - 0.03, bd) * smoothstep(br - 0.11, br - 0.07, bd);
-		col = mix(col, c_light, bub * smoothstep(0.5, 0.6, ndv));
+		float s = v_s - flow * 0.35;
+		float u = UV.x;                      // 0 = top of the arm, 0.5 = underside
+		float under = abs(u - 0.5) * 2.0;    // 0 at the middle of the underside, 1 on top
+		// washes: deep at the edge of the form, mid, a lit band
+		vec3 col = c_mid;
+		col = mix(col, c_deep, smoothstep(0.55, 0.5, ndv));
+		col = mix(col, c_light, smoothstep(0.86, 0.9, ndv) * 0.55);
+		// darker saddle blotches along the top, in the wash
+		float blot = smoothstep(0.55, 0.6, hash(vec2(floor(s * 0.9), floor(u * 3.0 + 0.5))));
+		col = mix(col, c_deep, blot * 0.28 * smoothstep(0.55, 0.8, under));
+		// pale underside with two rows of sucker rings
+		float belly = smoothstep(0.36, 0.3, under);
+		col = mix(col, c_belly, belly);
+		float rows = 2.6 / max(v_r * 9.0, 0.35);
+		vec2 sp = vec2((under - 0.15) * 11.0, fract(v_s * rows + step(0.5, u) * 0.5) - 0.5);
+		float sd = length(sp * vec2(1.0, 1.0 / max(rows * 0.42, 0.2)) * vec2(1.0, 0.42 * rows));
+		float disc = smoothstep(0.42, 0.36, sd);
+		float hole = smoothstep(0.2, 0.15, sd);
+		col = mix(col, c_foam, disc * belly);
+		col = mix(col, c_mid, (smoothstep(0.42, 0.38, sd) - smoothstep(0.34, 0.3, sd)) * belly * 0.9);
+		col = mix(col, c_mid, hole * belly * 0.75);
 		// hauling: bright pulses race along the arm
-		col = mix(col, c_light, smoothstep(0.45, 0.8, v_b) * smoothstep(0.5, 0.6, ndv) * 0.3);
-		col = mix(col, mix(c_light, c_foam, 0.5), tense * smoothstep(0.7, 0.8, v_b) * smoothstep(0.35, 0.45, ndv));
-		// drawn highlight: a broken glossy streak that flows with the water
-		vec3 l = normalize(vec3(-0.45, 0.75, 0.5));
-		float h = dot(n, l);
-		float d = fract(s * 0.33 + 0.15 * sin(s * 0.7));
-		float dm = smoothstep(0.0, 0.1, d) * smoothstep(0.72, 0.55, d);
-		col = mix(col, c_foam, smoothstep(0.0, 0.02, h - mix(1.01, 0.88, dm)));
+		col = mix(col, mix(c_light, c_foam, 0.4), tense * smoothstep(0.55, 0.8, v_b) * smoothstep(0.5, 0.75, under) * 0.55);
+		// drawn highlight: a broken glossy streak along the top
+		float hs = fract(s * 0.3 + 0.12 * sin(s * 0.8));
+		float hm = smoothstep(0.0, 0.08, hs) * smoothstep(0.7, 0.55, hs);
+		float hl = smoothstep(0.045, 0.03, abs(under - 0.86)) * hm;
+		col = mix(col, c_foam, hl * smoothstep(0.4, 0.6, ndv));
 		ALBEDO = col;
-		// translucent edge: the rim of the tube lets a little of the scene through
-		ALPHA = v_a * mix(0.72, 1.0, smoothstep(0.1, 0.45, ndv));
+		ALPHA = v_a * mix(0.8, 1.0, smoothstep(0.1, 0.45, ndv));
 	}
 }

@@ -1,7 +1,8 @@
 extends "res://scripts/dev/capture.gd"
-## Plays every element's tutorial to the end with simulated input (look angles + Input actions,
-## normal energy) and proves that each step can be done, that no step completes by itself while
-## the player stands still, and that skipping, the wrong-element prompt and the finish card work.
+## Plays every hero's tutorial to the end on the training map with simulated input (look angles +
+## Input actions, normal energy, never another element) and proves that each step can be done from
+## its station, that no step completes by itself while the player stands still, that falling off
+## puts the player back at the station, and that skipping and the finish card work.
 ##
 ##   godot --headless --fixed-fps 60 --path <project> -- --tutorial=earth --run=res://tools/tutorial_bot.gd
 ##         [--only=fire,ice]  [--pad=air | --pad=all | --pad=none]  [--shots=<folder> --size=1600x900]  (windowed, real time, for pictures)
@@ -13,8 +14,9 @@ extends "res://scripts/dev/capture.gd"
 ## Output: one "TUT ok/FAIL" line per step, then "TUT RESULT".
 
 const LIMIT := 25.0                # seconds allowed per step
+const LIMIT_LINE := 60.0           # ... and for the closing run
 const ACTS := ["move_forward", "move_back", "move_left", "move_right", "jump", "slide", "ability_1",
-	"ability_2", "ability_3", "ability_4", "ultimate", "tut_skip", "el_1", "el_2", "el_3", "el_4", "el_5"]
+	"ability_2", "ability_3", "ability_4", "ultimate", "tut_skip"]
 
 var t                              # the tutorial node
 var p
@@ -23,6 +25,7 @@ var only: Array = []
 var pad := false                   # press controller buttons instead of actions
 var pad_els: Array = ["air"]
 var _held := {}                    # controller buttons that are down
+var base := 0.0                    # the way the current station faces
 static var fails := 0
 static var n_step := 0
 static var left_by_card := false   # the finish card was used to go to the course
@@ -122,16 +125,20 @@ func land(max_t := 5.0) -> void:
 		await ticks()
 
 
-## Go back to open ground between steps, so each step is tried from a plain start.
+## Back to the step's station, so each step is tried from a plain start.
 func home() -> void:
 	off()
 	for c in p.structures_root.get_children():
-		if c.get("element") == "earth" or c is Area3D:
+		if (c.get("element") == "earth" and c != t._prop) or c is Area3D:
 			c.queue_free()         # old pillars and updrafts would get in the way
-	teleport(p.spawn)
-	look(0.0, -0.2)
-	p.energy = p.max_energy
+	t.to_station()
+	base = p.yaw
 	await ticks(20)
+
+
+## Look this far up or down, straight ahead as the station faces (or turned by `turn`).
+func face(pitch: float, turn := 0.0) -> void:
+	look(base + turn, pitch)
 
 
 func aim(at: Vector3) -> void:
@@ -214,8 +221,9 @@ func play(el: String) -> void:
 			continue
 		await pic("%s_%02d" % [tag(el), i + 1])
 		var t0 := Engine.get_physics_frames()
-		while t.at == i and open_step() and Engine.get_physics_frames() - t0 < LIMIT * 60:
-			await attempt(el, need, s)
+		var limit := LIMIT_LINE if need[0] == "line" else LIMIT
+		while t.at == i and open_step() and Engine.get_physics_frames() - t0 < limit * 60:
+			await attempt(el, need)
 			if open_step() and "--bot-log" in OS.get_cmdline_user_args():
 				print("TUT try again: %s pos=%s v=%s mode=%s en=%.0f seen=%s held=%s target=%s" % [label,
 					p.global_position, p.velocity, t.checks.mode, p.energy, t.checks.seen, t.checks.held, t.target])
@@ -251,23 +259,8 @@ func going(limit: float, t0: int) -> bool:
 	return open_step() and Engine.get_physics_frames() - t0 < limit * 60
 
 
-func become(el: String) -> void:
-	if pad:                         # a controller has no button per element: go round
-		for k in 5:
-			if p.el_name != el:
-				await hit("el_next")
-		return
-	if p.el_name != el:
-		await hit("el_%d" % (t.Launch.ORDER.find(el) + 1))
-
-
-func attempt(el: String, need: Array, s: Dictionary) -> void:
-	var want: String = s.get("el", el)
-	if want != "any" and p.el_name != want:
-		check(t.wrong_element() and t.say().contains("{el_cycle}" if pad else "{el_"), "prompt leads back to " + want)
-		await pic("%s_wrong_element" % tag(el))
-		await become(want)
-		await ticks(5)
+func attempt(el: String, need: Array) -> void:
+	check(p.el_name == el, "played as " + el)
 	var t0 := Engine.get_physics_frames()
 	match need[0]:
 		"travel":
@@ -288,29 +281,26 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			await hit("jump")
 			await ticks(10)
 		"stand_on":
-			look(0.0, -1.1)
+			face(-1.1)
 			await ticks(10)
 			await hit("ability_1")
 			while going(3, t0):
 				await ticks()
 		"thrown":
-			look(0.0, -1.1)
+			face(-1.1)
 			await ticks(10)
 			down("jump")
 			await ticks(4)
 			await hit("ability_1")
 			await ticks(20)
 		"ramp_off":
-			look(0.0, -0.35)
+			face(-0.35)
 			await ticks(10)
 			await hit("ability_2")
 			await ticks(15)
 			down("move_forward")
 			while going(4, t0):
 				await ticks()
-		"element":
-			await become(need[1])
-			await ticks(3)
 		"event":
 			match need[1]:
 				"slam":
@@ -318,11 +308,11 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 					await hit("ability_3")
 					await ticks(60)
 				"sheet":
-					look(0.0, -0.5)
+					face(-0.5)
 					await ticks(10)
 					await hit("ability_4")
 				"dash":
-					look(0.0, 0.1)
+					face(0.1)
 					await ticks(5)
 					await hit("ability_3" if p.el_name == "ice" else "ability_1")
 				"geyser":
@@ -333,15 +323,15 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			await hit("ability_1")
 			await ticks(20)
 		"skate":
-			look(0.0, -0.2)
+			face(-0.2)
 			down("ability_1")
 			while going(5, t0):
 				await ticks()
 		"climb":
-			look(0.0, -0.2)
+			face(-0.2)
 			down("ability_1")
 			await ticks(50)
-			look(0.0, 0.2)
+			face(0.2)
 			while going(5, t0):
 				await ticks()
 		"wall_stop":
@@ -351,7 +341,7 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			await hit("ability_2")
 			await ticks(60)
 		"on_ice":
-			look(0.0, -0.4)
+			face(-0.4)
 			await ticks(10)
 			await hit("ability_4")
 			down("move_forward")
@@ -363,7 +353,7 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			if at == null:
 				return
 			teleport(at + Vector3(0, 1.0, 0))
-			look(0.0, -1.0)
+			face(-1.0)
 			await ticks(15)
 			await pic("%s_melt" % el)
 			await hit("ability_2")
@@ -383,7 +373,7 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			while going(5, t0):
 				await ticks()
 		"updraft":
-			look(0.0, -0.7)
+			face(-0.7)
 			await ticks(10)
 			await hit("ability_3")
 			down("move_forward")
@@ -391,32 +381,33 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 				if p.velocity.y > 5.0:
 					up("move_forward")
 				await ticks()
-		"throw_glide":
-			await become("earth")
-			look(0.0, -1.1)
-			await ticks(10)
-			down("jump")
-			await ticks(4)
-			await hit("ability_1")
-			await ticks(15)
-			await become("air")
-			up("jump")
-			look(0.0, 0.0)
-			down("ability_2")
-			await ticks(20)
-			await pic(tag("air") + "_throw_glide")
+		"ramp_glide":
+			face(-0.1)
+			down("move_forward")
 			while going(5, t0):
+				if not p.is_on_floor():
+					down("ability_2")
 				await ticks()
+		"swing_earth":
+			await ticks(40)               # the pillar is still rising
+			if t.target == null:
+				return
+			await aim(t.target)
+			down("ability_1")
+			while going(3, t0):
+				await ticks()
+		"line":
+			await run_line(el, t0)
 		"mode":
 			match need[1]:
 				"jet":
-					look(0.0, 0.3)
+					face(0.3)
 					down("ability_1")
 				"hover":
 					await hit("jump")
 					down("jump")
 				"burn":
-					look(0.0, 0.3)
+					face(0.3)
 					await hit("ability_3")
 				"swing":
 					await swing_ready()
@@ -424,7 +415,7 @@ func attempt(el: String, need: Array, s: Dictionary) -> void:
 			while going(4, t0):
 				await ticks()
 		"rocket":
-			look(0.0, -1.2)
+			face(-1.2)
 			await ticks(10)
 			await hit("ability_2")
 			await ticks(10)
@@ -476,6 +467,9 @@ func swing_ready() -> void:
 
 
 func zip_ready() -> void:
+	await aim(t.world.station("ledge_back")["look"])
+	if not p.aim_ray(46.0).is_empty():
+		return
 	for far in 4:
 		for k in 32:
 			look(TAU * k / 32.0, 0.25)
@@ -483,13 +477,107 @@ func zip_ready() -> void:
 			var h: Dictionary = p.aim_ray(46.0)
 			if not h.is_empty() and h.position.distance_to(p.global_position) > 12.0:
 				return
-		look(0.0, 0.0)
+		face(0.0)
 		down("move_forward")
 		await ticks(90)
 		up("move_forward")
 
 
-## Hint, rebound key, hold-to-skip, card keys.
+## The closing run, the way a player of that hero would take it: look at the next ring and use
+## whatever the kit has for the gaps and the height.
+func run_line(el: String, t0: int) -> void:
+	var used := 0                   # ticks until the next one-shot ability
+	var fell := 0
+	var last_y: float = p.global_position.y
+	while going(LIMIT_LINE, t0):
+		var to = t.line.next()
+		if to == null:
+			await ticks()
+			continue
+		used -= 1
+		var d: Vector3 = to - p.global_position
+		var flat := Vector2(d.x, d.z).length()
+		var air: bool = not p.is_on_floor()
+		var x: float = p.global_position.x
+		var gap: bool = x < 32.0 and x > 13.0
+		var climb: bool = d.y > 2.6
+		var yaw := atan2(-d.x, -d.z)
+		var pitch := atan2(d.y, maxf(flat, 1.0))
+		if p.global_position.y > last_y + 8.0:
+			fell += 1                  # put back at the start
+		last_y = p.global_position.y
+		down("move_forward")
+		match el:
+			"earth":
+				look(yaw, -0.35)
+				if not air and used <= 0 and ((x < 36.0 and x > 32.0) or (climb and flat < 17.0 and flat > 12.0)):
+					await ticks(2)
+					await hit("ability_2")
+					used = 90
+				elif not air and used <= 0 and climb and flat < 6.0 and x < 0.0:
+					look(yaw, -1.1)         # missed it: a throw from straight below
+					up("move_forward")
+					await ticks(10)
+					down("jump")
+					await ticks(3)
+					await hit("ability_1")
+					await ticks(40)
+					up("jump")
+					used = 90
+				if not air and p.surface == "earth" and p.ray(p.global_position + p.flat_forward() * 1.2,
+						p.global_position + p.flat_forward() * 1.2 + Vector3.DOWN * 3.0).is_empty():
+					await hit("jump")
+			"ice":
+				if not air and climb and flat < 4.0 and t.checks.mode == "":
+					up("ability_1")           # fell off the road and ran under the ring: back up, lay a new one
+					look(yaw + PI, -0.2)
+					await ticks(70)
+					up("move_forward")
+					await ticks(60)
+					continue
+				look(yaw, clampf(pitch - 0.2, -0.9, 0.9) if gap or climb or air else -0.2)
+				if gap or climb or x > 32.0:
+					down("ability_1")
+				else:
+					up("ability_1")
+			"air":
+				look(yaw, -0.05)
+				if not air and (gap or x < 34.0) and (climb or gap or x > 29.0):
+					await hit("jump")
+				elif air and d.y > 0.5 and p.velocity.y < 2.0 and used <= 0:
+					await hit("jump")
+					used = 20
+				if air and d.y < 1.5:
+					down("ability_2")
+				else:
+					up("ability_2")
+			"fire":
+				look(yaw, clampf(pitch + 0.1, -0.6, 0.6))
+				if x < 36.0 and (gap or climb or x > 14.0 or p.energy > 60.0):
+					down("ability_1")
+				else:
+					up("ability_1")
+			"water":
+				look(yaw, 0.1)
+				if x < 33.0 and x > 14.0:
+					if air and p.velocity.y > 2.0 and x < 22.0:
+						up("ability_1")     # rising: let go
+						used = 60
+					if used <= 0 and not p.el.mode:
+						up("ability_1")
+						await ticks(1)
+						down("ability_1")
+						used = 20
+				else:
+					up("ability_1")
+				if climb and flat < 8.0 and used <= 0 and x < 0.0:
+					await hit("ability_3")
+					used = 80
+		await ticks()
+	print("TUT note: %s closing run in %.1f s, %d falls" % [el, (Engine.get_physics_frames() - t0) / 60.0, fell])
+
+
+## Hint, rebound key, hold-to-skip, falling, card keys.
 func extras() -> void:
 	await home()
 	t.begin("fire", false)
@@ -511,6 +599,21 @@ func extras() -> void:
 	await pic("fire_controls_open")
 	await tap("toggle_help", 0.2)
 	check(not t.panel.hud.help_open, "...and closes")
+	for at in ["yard", "high", "far", "court", "circle"]:      # off the edge, from anywhere
+		teleport(t.world.station(at)["pos"] + Vector3(0, -32, 0))
+		p.velocity = Vector3(5, -30, 5)
+		p.energy = 10.0
+		await ticks(4)
+		check(p.global_position.distance_to(t.world.station(t.step()["at"])["pos"]) < 2.0 and p.velocity.length() < 3.0
+			and p.energy > 100.0, "falling (%s) puts the player back at the station" % at)
+	check(t.at == 0, "...and does not count as doing the step")
+	p.yaw = 2.0
+	teleport(p.global_position + Vector3(6, 0, 0))
+	await hit("respawn")
+	check(p.global_position.distance_to(p.spawn) < 1.0 and absf(angle_difference(p.yaw, 0.0)) < 0.1, "Respawn does too, facing the lesson")
+	p.set_element("water")
+	await ticks(3)
+	check(p.el_name == "fire", "the hero stays the hero")
 	await hit("tut_skip", 6)
 	check(t.at == 0, "a tap does not skip")
 	down("tut_skip")
@@ -622,9 +725,9 @@ func pad_pass() -> void:
 	await hit("tut_again")
 	await ticks(3)
 	check(t.at == 0 and t.element == "fire", "X plays it again")
-	check(built > 0 and p.structures_root.get_child_count() >= built, "...without clearing the builds")
+	check(built > 0 and p.global_position.distance_to(t.world.station(t.step()["at"])["pos"]) < 2.0, "...from its first station")
 	check(InputMap.event_is_action(t.PadTable.event("j:3"), "ultimate")
-		and InputMap.event_is_action(t.PadTable.event("j:2"), "clear_builds"), "Y and X are back after the card")
+		and InputMap.event_is_action(t.PadTable.event("j:2"), "ability_4"), "Y and X are back after the card")
 
 	# View = next, Y = the course.
 	await skip_all()
@@ -657,7 +760,7 @@ func after_card() -> void:
 	var Table = load("res://scripts/input/pad_table.gd")
 	check(t == null and main.mode != null, "Y leaves for the course")
 	check(p.ult == null or not p.ult.is_active(), "...without firing the ultimate")
-	for pair in [["restart_run", "j:4"], ["ultimate", "j:3"], ["clear_builds", "j:2"]]:
+	for pair in [["restart_run", "j:4"], ["ultimate", "j:3"], ["ability_4", "j:2"]]:
 		check(InputMap.event_is_action(Table.event(pair[1]), pair[0]), "%s has its button back" % pair[0])
 	var back := InputEventKey.new()
 	back.physical_keycode = KEY_BACKSPACE

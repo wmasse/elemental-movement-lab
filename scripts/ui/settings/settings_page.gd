@@ -13,6 +13,8 @@ const HEIGHT := 352.0
 const TABS := ["GAME", "VIDEO", "AUDIO", "CONTROLLER"]
 const ROW_H := 40.0
 const ROW_GAP := 8.0
+const TIGHT_H := 33.0       # the game and controller tabs have six and seven rows: they are packed closer
+const TIGHT_GAP := 3.5
 
 var kit
 var width := 520.0
@@ -60,8 +62,10 @@ func _pct(v: float) -> String:
 
 func _row(title: String, kind: String, key: String, opts := {}) -> void:
 	var r = Row.new()
-	r.position = Vector2(0, kit.px(_rows.size() * (ROW_H + ROW_GAP)))
-	r.size = Vector2(kit.px(width), kit.px(ROW_H))
+	var tight := tab in [0, 3]
+	var h := TIGHT_H if tight else ROW_H
+	r.position = Vector2(0, kit.px(_rows.size() * (h + (TIGHT_GAP if tight else ROW_GAP))))
+	r.size = Vector2(kit.px(width), kit.px(h))
 	r.setup(kit, title, kind, Settings.val(key), opts, _changed.bind(key))
 	_holder.add_child(r)
 	_rows.append(r)
@@ -69,9 +73,14 @@ func _row(title: String, kind: String, key: String, opts := {}) -> void:
 
 func _changed(v, key: String) -> void:
 	Settings.put(key, v)
+	if key == "home_theme":
+		Settings.put("home_theme_chosen", true)
 	var audio := get_tree().current_scene.get_node_or_null("Audio")
 	if audio != null:
 		audio.play("ui_move")      # rows are not buttons, so the sound system does not hear them
+	var pad := get_tree().current_scene.get_node_or_null("Pad")
+	if pad != null and key in ["pad_vibration", "pad_rumble"]:
+		pad.rumble(0.3, 0.5, 0.18)      # feel the new strength (nothing while it is off)
 	if key == "home_theme" and calls.has("theme"):
 		calls["theme"].call(v)
 
@@ -93,6 +102,8 @@ func _fill(i: int) -> void:
 			_row("Invert vertical look", "toggle", "invert_y")
 			_row("Field of view", "slider", "fov", {"lo": 60.0, "hi": 110.0, "step": 1.0,
 				"show": func(v): return "%d" % int(v)})
+			_row("Camera distance", "slider", "cam_dist", {"lo": 3.0, "hi": 6.5, "step": 0.1,
+				"show": func(v): return "%.1f m" % v})
 			_row("Show frame rate", "toggle", "show_fps")
 			if calls.has("theme"):      # the home screen only: the pause menu cannot show the change
 				var names := []
@@ -120,7 +131,9 @@ func _fill(i: int) -> void:
 			_row("Up / down sensitivity", "slider", "pad_sens_y", {"lo": 0.2, "hi": 3.0, "step": 0.05, "show": times})
 			_row("Invert vertical look", "toggle", "invert_y")      # the same switch as on the first tab
 			_row("Stick dead zone", "slider", "pad_deadzone", {"lo": 0.05, "hi": 0.4, "step": 0.01, "show": _pct})
+			_row("Aim assist", "choice", "pad_assist", {"values": Settings.ASSISTS, "names": ["Off", "Light", "Strong"]})
 			_row("Vibration", "toggle", "pad_vibration")
+			_row("Vibration strength", "slider", "pad_rumble", {"lo": 0.2, "hi": 1.5, "step": 0.05, "show": _pct})
 	# Focus order: tabs across the top, then the rows, then BACK.
 	var column: Array = [_tab_buttons[tab]]
 	column.append_array(_rows)

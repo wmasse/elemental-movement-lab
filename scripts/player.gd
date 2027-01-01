@@ -30,28 +30,49 @@ var ice_speed := 20.0
 var ice_accel := 1.0
 var ice_friction := 0.45
 var ice_carve := 5.0  # how fast your skating direction turns toward your input, keeping speed
+var mud_slow := 0.72      # wet earth and mud are heavy: this share of the top speed the ground would allow...
+var mud_drag := 11.0      # ...and anything faster, or let go, sinks in (friction; more than dry ground)
+var mud_grip := 2.5       # poor traction below that speed: with the weak push you are slow to start...
+var mud_accel := 4.5      # ...and slow to turn
+var mud_slide := 3.5      # friction of a slide through it (dry ground: slide_friction)
+var mud_burst := 1.5      # least friction right after a burst (dry ground: 0.3)
 var earth_speed := 15.0  # running on built earth (ramps, pillars) is faster than bare ground
 var mouse_sens := 0.0025
 
 # ---- momentum and steering at speed ----
 var jump_cut := 1.0          # share of the rise kept when Space is let go early on a ground jump. 1 = off (every jump is full height, as before); 0.5 makes a tap a 0.55 m hop
-var carry_friction := 1.4    # ground friction while you are faster than run speed and still pushing that way (normal is ground_friction)
-var carry_min_dot := 0.0     # how closely your input must match your travel for that (1 = exactly, 0 = up to sideways; pulling back always brakes)
+var carry_friction := 2.2    # ground friction while you are faster than run speed and still pushing that way (normal is ground_friction)
+var carry_full_dot := 0.5    # input this close to your travel (1 = exactly, 0 = sideways) keeps the full carry; ...
+var carry_min_dot := -0.2    # ... it fades to ordinary friction by here: momentum bleeds only as you steer against it
 var land_grace := 0.1        # seconds of no ground friction after a fast landing: jump again inside it and lose nothing
-var air_steer := 36.0        # sideways pull (m/s^2) that turns your travel toward your input in the air, keeping speed
-var slide_steer := 24.0      # same while sliding (a slide is committed, so less)
-var ground_steer := 40.0     # same while running faster than run speed
-var steer_max_rate := 3.0    # never turn faster than this (rad/s), however slow you are
+var air_steer := 60.0        # sideways pull (m/s^2) that turns your travel toward your input in the air, keeping speed
+var slide_steer := 40.0      # same while sliding (a slide is committed, so less)
+var ground_steer := 90.0     # same while running faster than run speed
+var steer_max_rate := 5.0    # never turn faster than this (rad/s), however slow you are
 var earth_lip_boost := 1.25  # running off the top of built earth multiplies the upward speed the slope gave you
 var steer_lock := 0.0        # kits set this (seconds) while they do their own steering: jet, swing, zip
+
+# ---- the player is in command: speed lasts only while it is asked for ----
+var release_friction := 10.0 # ground friction with no movement key held: you stop where you let go
+var release_wet := 4.0       # same on a puddle
+var release_ice := 1.3       # same on ice: you still glide, but the glide runs out
+var burst_slick := 0.2       # a burst thrown with no key held still carries you this long (s) before that friction bites
+var air_release := 10.0      # braking in the air with no key held (m/s^2) ...
+var air_release_rate := 0.5  # ... plus this much per m/s of speed
+var air_brake := 30.0        # extra braking in the air while you press against your travel (m/s^2)
+var slide_brake := 40.0      # same in a slide
+var brake_dot := -0.3        # input this far against your travel counts as braking
+var ice_grip_slope := 14.0   # standing still on ice no steeper than this (degrees) does not slide you off
+var burst := 0.0             # time left of burst_slick
+var checkpoint := Callable() # the game mode sets this: where a respawn puts you (see respawn())
 
 # ---- camera ----
 var cam_fov := 78.0          # field of view standing still
 var cam_fov_speed := 22.0    # extra field of view at cam_speed_ref and above
 var cam_speed_ref := 35.0    # speed (m/s) at which the speed effects are at full strength
 var cam_fov_rate := 4.0      # how fast the field of view eases (1/s); slow on purpose, a snap is uncomfortable
-var cam_arm := 5.5           # camera distance standing still (m)
-var cam_arm_speed := 1.3     # extra distance at full speed: the world opens up as you go faster
+var cam_arm := 3.8           # camera distance standing still (m); the "Camera distance" setting
+var cam_arm_speed := 1.7     # extra distance at full speed: the world opens up as you go faster
 var cam_y_follow := 9.0      # how fast the camera follows you vertically (1/s): hops do not bounce the view
 var cam_y_max_lag := 1.0     # ...but it never trails more than this (m)
 
@@ -76,6 +97,7 @@ var pad_boost_wait := 0.12   # ... after this long (s), easing in over pad_boost
 var pad_boost_ease := 0.25
 var pad_full_run := 0.9      # left stick tilt for full running speed; less than that walks
 var pad_held := 0.0          # how long the stick has been hard over
+const AimAssist = preload("res://scripts/input/aim_assist.gd")   # controller only
 
 # ---- energy ----
 var max_energy := 130.0
@@ -96,6 +118,7 @@ var sliding := false
 var slide_cd := 0.0
 var no_friction := 0.0  # kits set this after a boost so the ground does not eat the speed
 var surface := "ground"
+var muddy := false      # standing on wet earth or mud (structure.gd): heavy, poor traction
 var yaw := 0.0
 var pitch := -0.25
 var spawn := Vector3(0, 2, 0)
@@ -152,7 +175,7 @@ func _ready() -> void:
 	pivot.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(pivot)
 	arm = SpringArm3D.new()
-	arm.spring_length = 5.5
+	arm.spring_length = cam_arm
 	arm.position = Vector3(0.7, 0.3, 0)
 	arm.collision_mask = 1
 	var probe := SphereShape3D.new()
@@ -225,6 +248,15 @@ func _pad_look(delta: float) -> void:
 	pad_held = pad_held + delta if tilt >= 0.98 and absf(v.x) > 0.8 else 0.0
 	var boost := 1.0 + pad_turn_boost * clampf((pad_held - pad_boost_wait) / pad_boost_ease, 0.0, 1.0)
 	v *= pow(tilt, pad_curve) * delta
+	var help := AimAssist.look(self)
+	if not help.is_empty():
+		if tilt < 0.98:
+			v *= float(help["slow"])      # friction near a target; a full flick passes straight by
+		var to: Vector2 = help["toward"]
+		if Vector2(-v.x, v.y * (1.0 if pad_invert else -1.0)).dot(to) > 0.0:      # never against the stick
+			to = to.limit_length(float(help["pull"]) * delta)
+			yaw += to.x
+			pitch = clampf(pitch + to.y, -1.45, 1.3)
 	yaw -= v.x * deg_to_rad(pad_turn_speed) * boost * pad_sens.x
 	pitch = clampf(pitch - v.y * deg_to_rad(pad_pitch_speed) * pad_sens.y * (-1.0 if pad_invert else 1.0), -1.45, 1.3)
 
@@ -274,6 +306,7 @@ func _physics_process(delta: float) -> void:
 	jump_buffer -= delta
 	slide_cd -= delta
 	no_friction -= delta
+	burst -= delta
 	steer_lock -= delta
 	var jump_pressed := Input.is_action_just_pressed("jump")
 	if jump_pressed:
@@ -294,6 +327,7 @@ func _physics_process(delta: float) -> void:
 		var ac := ground_accel
 		var mx := run_speed
 		var slope := false
+		var asking := wish_dir != Vector3.ZERO
 		if sliding:
 			fr = slide_friction
 			ac = 1.0
@@ -303,22 +337,43 @@ func _physics_process(delta: float) -> void:
 			ac = ice_accel
 			mx = ice_speed
 			slope = true
+			if not asking and not el.skating():
+				fr = release_ice
 		elif surface == "earth":
 			mx = earth_speed
+		if not asking and not sliding and surface != "ice" and surface != "water":
+			fr = release_friction
 		elif surface == "water":
-			fr = 2.0
+			fr = 2.0 if asking else release_wet
 			ac = 5.0
 			mx = 12.0
 		# Momentum carry: faster than this surface's top speed and still pushing that way,
 		# the ground lets the speed run out instead of grabbing it.
-		var carrying := not sliding and surface != "ice" and hv.length() > mx + 0.5 \
-				and wish_dir != Vector3.ZERO and wish_dir.dot(hv.normalized()) > carry_min_dot
+		# The more you steer against it, the more the ground takes.
+		var with_it := pushing(hv)
+		var keep := smoothstep(carry_min_dot, carry_full_dot, with_it)
+		var carrying := not sliding and surface != "ice" and hv.length() > mx + 0.5 and asking and keep > 0.0
 		if carrying:
-			fr = minf(fr, carry_friction)
-		if no_friction > 0.0:
+			fr = minf(fr, lerpf(ground_friction, carry_friction, keep))
+		# After a burst the ground lets go of you, as long as you go along with it.
+		if no_friction > 0.0 and (sliding or surface == "ice" or burst > 0.0):
 			fr = minf(fr, 0.3)
+		elif no_friction > 0.0 and asking:
+			fr = minf(fr, lerpf(fr, 0.3, keep))
+		if muddy:
+			carrying = false
+			if sliding:
+				fr = mud_slide
+			else:
+				mx *= mud_slow
+				fr = mud_grip if asking and hv.length() <= mx + 0.5 else mud_drag
+				ac = mud_accel
+			if no_friction > 0.0 and (sliding or burst > 0.0 or (asking and keep > 0.5)):
+				fr = minf(fr, mud_burst)
 		hv = _friction(hv, fr, delta)
 		if sliding:
+			if with_it < brake_dot:
+				hv = hv.move_toward(Vector3.ZERO, slide_brake * delta)
 			hv = _steer(hv, slide_steer, delta)
 		elif carrying:
 			hv = _steer(hv, ground_steer, delta)
@@ -327,6 +382,9 @@ func _physics_process(delta: float) -> void:
 		hv = _accelerate(hv, wish_dir, mx * tilt, ac / tilt, delta)   # walking is slower, not weaker
 		if surface == "ice" and not sliding and wish_dir != Vector3.ZERO and steer_lock <= 0.0:
 			hv = hv.lerp(wish_dir * hv.length(), minf(1.0, ice_carve * delta))
+		if slope and not sliding and not asking and hv.length() < 1.0 \
+				and get_floor_normal().y > cos(deg_to_rad(ice_grip_slope)):
+			slope = false      # standing still: skates hold on a gentle slope
 		if slope:
 			# Gravity pulls you along slopes when sliding or skating.
 			var n := get_floor_normal()
@@ -342,6 +400,11 @@ func _physics_process(delta: float) -> void:
 				velocity.y *= jump_cut
 				jump_rising = false
 		velocity.y -= gravity * el.gravity_scale() * delta
+		if steer_lock <= 0.0 and not (ult and ult.is_active()):
+			if pushing(hv) < brake_dot:
+				hv = hv.move_toward(Vector3.ZERO, air_brake * delta)
+			elif wish_dir == Vector3.ZERO and no_friction <= 0.0:
+				hv = hv.move_toward(Vector3.ZERO, (air_release + air_release_rate * hv.length()) * delta)
 		hv = _steer(hv, air_steer, delta)
 		hv = _accelerate(hv, wish_dir, run_speed, air_accel, delta)
 	velocity.x = hv.x
@@ -400,13 +463,12 @@ func _physics_process(delta: float) -> void:
 
 
 func _hotkeys() -> void:
-	for i in ORDER.size():
-		if Input.is_action_just_pressed("el_%d" % (i + 1)) and ORDER[i] != el_name:
-			set_element(ORDER[i])
-	if InputMap.has_action("el_next"):      # controller: step through the elements
-		var turn := int(Input.is_action_just_pressed("el_next")) - int(Input.is_action_just_pressed("el_prev"))
-		if turn != 0:
-			set_element(ORDER[posmod(ORDER.find(el_name) + turn, ORDER.size())])
+	# The hero picked on the home screen stays the hero. 1-5 switch element only for automated
+	# runs (--run=, --selftest, --playtest) and with the --devkeys flag: see main.gd.
+	if InputMap.has_action("el_1"):
+		for i in ORDER.size():
+			if Input.is_action_just_pressed("el_%d" % (i + 1)) and ORDER[i] != el_name:
+				set_element(ORDER[i])
 	if Input.is_action_just_pressed("toggle_energy"):
 		infinite_energy = not infinite_energy
 	if Input.is_action_just_pressed("respawn"):
@@ -417,6 +479,7 @@ func _hotkeys() -> void:
 
 func _update_surface() -> void:
 	surface = "ground"
+	muddy = false
 	var res := ray(global_position, global_position + Vector3.DOWN * (HALF_HEIGHT + 0.4))
 	if res.is_empty():
 		return
@@ -427,6 +490,9 @@ func _update_surface() -> void:
 		surface = "water"
 	elif col.is_in_group("earth"):
 		surface = "earth"
+		muddy = col.wet > 0.0
+	elif col.is_in_group("mud"):
+		muddy = true
 
 
 func _friction(v: Vector3, fr: float, delta: float) -> Vector3:
@@ -464,10 +530,30 @@ func _accelerate(v: Vector3, wish: Vector3, wish_speed: float, accel: float, del
 
 # ---------------------------------------------------------------- helpers for element kits
 
+## How far the input goes along with travel `v`: 1 = the same way, 0 = sideways, -1 = against.
+## 0 when no key is held or the body is hardly moving.
+func pushing(v: Vector3) -> float:
+	return wish_dir.dot(v.normalized()) if v.length() > 1.0 else 0.0
+
+
+## Kits call this after a burst (dash, blast, slam): for `t` seconds the ground does not eat the
+## speed, while the player goes along with it. Thrown with no key held, it carries for burst_slick.
+func boost(t: float) -> void:
+	no_friction = t
+	burst = minf(t, burst_slick) if wish_dir == Vector3.ZERO else 0.0
+
+
+## Back to the spawn point, or to the last gate passed while a time trial runs (the mode sets
+## `checkpoint`: a call that returns {"position", "yaw"}, or {} for the spawn point).
 func respawn() -> void:
 	end_abilities()
 	global_position = spawn
 	velocity = Vector3.ZERO
+	var back: Dictionary = checkpoint.call() if checkpoint.is_valid() else {}
+	if not back.is_empty():
+		global_position = back["position"]
+		yaw = back["yaw"]
+		pitch = -0.12
 	reset_physics_interpolation()
 
 
@@ -479,6 +565,7 @@ func end_abilities() -> void:
 		el.enter()
 	sliding = false
 	no_friction = 0.0
+	burst = 0.0
 	jump_buffer = 0.0
 	coyote = 0.0
 	under_ticks = 0
@@ -564,7 +651,7 @@ func ray(a: Vector3, b: Vector3) -> Dictionary:
 func aim_ray(dist: float) -> Dictionary:
 	var fwd := cam_forward()
 	var start: Vector3 = cam.global_position + fwd * arm.get_hit_length()
-	return ray(start, start + fwd * dist)
+	return AimAssist.snap(self, start, dist, ray(start, start + fwd * dist))      # a controller's near miss
 
 
 func spend(amount: float) -> bool:

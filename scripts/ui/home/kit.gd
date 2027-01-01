@@ -13,6 +13,7 @@ extends RefCounted
 
 const Hud = preload("res://scripts/hud.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
+const MouseIcon = preload("res://scripts/ui/home/mouse_icon.gd")
 const SKEW: float = Hud.SKEW
 
 var th: Dictionary            # colours, see scripts/ui/home/themes.gd
@@ -226,7 +227,7 @@ func line(ci: CanvasItem, a: Vector2, b: Vector2, c: Color, w := 2.0) -> void:
 
 
 func tw(t: String, size: float, f: Font = null) -> float:
-	return (f if f != null else font).get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs(size)).x / s
+	return MouseIcon.width(f if f != null else font, t, fs(size)) / s
 
 
 func text(ci: CanvasItem, pos: Vector2, t: String, size: float, c: Color, align := 0, outline := 0.0,
@@ -234,12 +235,9 @@ func text(ci: CanvasItem, pos: Vector2, t: String, size: float, c: Color, align 
 	var ff: Font = f if f != null else font
 	var p := pos * s
 	if align != 0:
-		p.x -= ff.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs(size)).x * (0.5 if align == 1 else 1.0)
-	if outline > 0.0:
-		var e: Color = edge if edge != null else th["ink"]
-		ci.draw_string_outline(ff, p, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs(size), int(round(outline * s)),
-			Color(e.r, e.g, e.b, c.a))
-	ci.draw_string(ff, p, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs(size), c)
+		p.x -= MouseIcon.width(ff, t, fs(size)) * (0.5 if align == 1 else 1.0)
+	var e: Color = edge if edge != null else th["ink"]
+	MouseIcon.draw(ci, ff, p, t, fs(size), c, int(round(outline * s)), Color(e.r, e.g, e.b, c.a))
 
 
 ## The element marks from the HUD badge, simplified to one ink shape each.

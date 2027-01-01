@@ -42,6 +42,7 @@ var toast_until := 0.0
 var toast_t := 0.0
 var _error := ""
 var _pad_shown := false       # the device the hints were drawn for
+var _fps_shown := false       # the frame rate counter has the top-right corner
 var _held_events := {}       # action -> its keys / buttons, taken away while the menu is open
 
 
@@ -423,6 +424,9 @@ func _process(delta: float) -> void:
 	var origin := _panel_origin()
 	offline_box.position = origin
 	online_box.position = origin
+	if _fps_shown != bool(Settings.val("show_fps")):
+		_fps_shown = bool(Settings.val("show_fps"))
+		canvas.queue_redraw()
 	if _pad_shown != Settings.pad_mode:
 		_pad_shown = Settings.pad_mode
 		canvas.queue_redraw()
@@ -508,7 +512,7 @@ func _draw_roster(wash: Color) -> void:
 		w = maxf(w, _tw(n, 14) + 52.0)
 	var h := 30.0 + names.size() * 19.0
 	var x := W - 26.0 - w - SKEW * h
-	var y := 22.0
+	var y := 34.0 if _fps_shown else 22.0     # under the frame rate counter
 	_poly(Kit.para(x, y, w, h, 4.0), Color(wash.r, wash.g, wash.b, 0.85), 0.0)
 	_poly(Kit.para(x, y, w, h), Color(PAPER.r, PAPER.g, PAPER.b, 0.95), 2.2)
 	var ry := y + 19.0

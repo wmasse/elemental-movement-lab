@@ -188,10 +188,14 @@ func _show(which: String, focus_on := "") -> void:
 			if main.net != null and main.net.ui != null and main.get_node_or_null("Tutorial") == null:
 				items.insert(3, ["PLAY TOGETHER", _to_net])      # F1's menu: a controller has no F1
 			items.insert(items.size() - 2, ["CHANGE MAP", _show.bind("change map")])      # the M key: same
-			_panel = Rect2((w - 400.0) * 0.5, 120.0, 400.0, 104.0 + items.size() * 54.0)
+			# With a controller, RESPAWN and infinite energy live here, side by side under RESUME
+			# (they have no button of their own; on a keyboard they are R and F).
+			var extra := 1 if Settings.pad_mode else 0
+			_panel = Rect2((w - 400.0) * 0.5, 120.0, 400.0, 104.0 + (items.size() + extra) * 54.0)
 			var buttons: Array = []
 			for i in items.size():
-				var b: Button = kit.button(holder, items[i][0], Vector2(_panel.position.x + 44.0, _panel.position.y + 86.0 + i * 54.0),
+				var row := i + (extra if i > 0 else 0)
+				var b: Button = kit.button(holder, items[i][0], Vector2(_panel.position.x + 44.0, _panel.position.y + 86.0 + row * 54.0),
 					Vector2(300, 44), items[i][1], 21, "card")
 				if items[i][0] == "CHANGE MAP" and not _can_change_map():
 					b.disabled = true      # online the host's map is everyone's; the tutorials are built on Sunwash
@@ -200,7 +204,22 @@ func _show(which: String, focus_on := "") -> void:
 				buttons.append(b)
 				if focus_on != "" and String(items[i][0]).to_lower() == focus_on:
 					first = b
+			var energy: Button = null
+			if extra == 1:
+				var at := _panel.position + Vector2(44.0, 140.0)
+				var back_up: Button = kit.button(holder, "RESPAWN", at, Vector2(96, 44), _tap.bind("respawn"), 14, "card")
+				energy = kit.button(holder, _energy_text(), at + Vector2(102.0, 0), Vector2(198, 44), _toggle_energy, 13, "card")
+				buttons.insert(1, back_up)
 			kit.chain(buttons)
+			if energy != null:
+				var left: Button = buttons[1]
+				left.focus_neighbor_left = left.get_path_to(energy)
+				left.focus_neighbor_right = left.get_path_to(energy)
+				energy.focus_neighbor_left = energy.get_path_to(left)
+				energy.focus_neighbor_right = energy.get_path_to(left)
+				energy.focus_neighbor_top = energy.get_path_to(buttons[0])
+				energy.focus_neighbor_bottom = energy.get_path_to(buttons[2])
+				energy.pressed.connect(func(): energy.text = _energy_text())
 			if first == null:
 				first = buttons[0]
 	first.grab_focus.call_deferred()
@@ -211,6 +230,26 @@ func _place(c: Control, at: Vector2) -> void:
 	c.position = Vector2(kit.px(at.x), kit.px(at.y))
 	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(c)
+
+
+func _energy_text() -> String:
+	var p = main.player
+	return "INFINITE ENERGY: %s" % ("ON" if is_instance_valid(p) and p.infinite_energy else "OFF")
+
+
+func _toggle_energy() -> void:
+	if is_instance_valid(main.player):
+		main.player.infinite_energy = not main.player.infinite_energy
+
+
+## Close the menu, then press a game action for one tick, as its key would: everything that
+## listens for it (the player, the sound, the ultimates) hears it.
+func _tap(act: String) -> void:
+	close_menu()
+	Input.action_press(act)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_release(act)
 
 
 func _to_net() -> void:
@@ -275,7 +314,8 @@ func _draw() -> void:
 		kit.s = s
 	var w: float = canvas.size.x / kit.s
 	if _fps > 0:
-		kit.text(canvas, Vector2(w * 0.5, 712.0), "%d FPS" % _fps, 12, Hud.PAPER, 1, 4.0)
+		# top-right corner; the online player list moves down to make room (scripts/net/net_ui.gd)
+		kit.text(canvas, Vector2(w - 12.0, 21.0), "%d FPS" % _fps, 12, Hud.PAPER, 2, 4.0)
 	if not open:
 		return
 	canvas.draw_rect(Rect2(Vector2.ZERO, canvas.size), kit.ink(0.5))

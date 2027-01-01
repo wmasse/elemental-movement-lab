@@ -32,7 +32,7 @@ const Fx = preload("res://scripts/fx.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 
-const PROTOCOL := 3               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 5               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
@@ -41,7 +41,7 @@ const CONNECT_TIMEOUT := 8.0
 const HELLO_TIMEOUT := 5.0        # a peer that has not introduced itself by then speaks another protocol
 const PEER_TIMEOUT_MIN := 4000    # ms without an answer before a vanished peer is dropped (ENet default 5000)
 const PEER_TIMEOUT_MAX := 10000   # ms: dropped by then whatever happens (ENet default 30000)
-const KINDS := ["box", "pillar", "ramp", "path", "wall", "sheet", "puddle", "disc"]
+const KINDS := ["box", "pillar", "ramp", "path", "wall", "sheet", "puddle", "disc", "mud"]
 
 var main                          # scripts/main.gd
 var player                        # the local player
@@ -60,6 +60,8 @@ var upnp_state := ""              # "", "working", "ok", "failed"
 var external_address := ""
 var peers := {}                   # peer id -> {"name": String, "puppet": Node, "body": Node}
 var found_games := {}             # "ip:port" -> {"name", "ip", "port", "players", "seen"}
+var shown_me := ""                # what the host calls me ("Sam (2)"); "" = my own name
+var _names := {}                  # guests: peer id -> the name the host gave that player
 
 var _structs := {}                # piece id -> node
 var _mine := {}                   # ids of pieces built on this machine
@@ -173,7 +175,7 @@ func _notification(what: int) -> void:
 
 ## Names come from other machines: keep them short, on one line and free of invisible or
 ## direction-changing characters (they would garble the player list).
-static func clean_name(n: String) -> String:
+static func clean_name(n: String, longest := 16) -> String:
 	var out := ""
 	for i in n.length():
 		var c := n.unicode_at(i)
@@ -187,16 +189,17 @@ static func clean_name(n: String) -> String:
 	n = out.strip_edges()
 	while n.contains("  "):
 		n = n.replace("  ", " ")
-	if n.length() > 16:
-		n = n.substr(0, 16).strip_edges()
+	if n.length() > longest:
+		n = n.substr(0, longest).strip_edges()
 	return n if n != "" else "Player"
 
 
-## Two players with the same name are told apart in the list: "Sam", "Sam (2)".
+## Two players with the same name are told apart everywhere: "Sam", "Sam (2)". Only the host
+## decides (and tells everyone, _r_names), so every screen shows the same names.
 func _shown_name(wanted: String, for_id: int) -> String:
 	var taken := [my_name]
 	for id in peers:
-		if id != for_id and peers[id]["known"]:
+		if id != for_id and peers[id]["known"] and not peers[id]["bad"]:
 			taken.append(peers[id]["name"])
 	if not taken.has(wanted):
 		return wanted
@@ -314,6 +317,8 @@ func _close_peer() -> void:
 
 
 func _go_offline() -> void:
+	_names.clear()
+	shown_me = ""
 	if not (multiplayer.multiplayer_peer is OfflineMultiplayerPeer):
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	for id in peers.keys():
@@ -475,7 +480,7 @@ func _peer(id: int) -> Dictionary:
 	body.add_child(pup)
 	pup.setup(body, self, id, "Player")
 	peers[id] = {"name": "Player", "puppet": pup, "body": body, "known": false, "bad": false,
-		"since": Time.get_ticks_msec() / 1000.0, "kick_at": 0.0}
+		"since": Time.get_ticks_msec() / 1000.0, "kick_at": 0.0, "announced": false}
 	return peers[id]
 
 
@@ -484,6 +489,7 @@ func _remove_peer(id: int) -> void:
 		return
 	var body = peers[id]["body"]
 	peers.erase(id)
+	_names.erase(id)
 	_chains.erase(id)
 	if is_instance_valid(body):
 		if body.el != null:
@@ -492,7 +498,7 @@ func _remove_peer(id: int) -> void:
 
 
 func player_names() -> Array:
-	var out := [my_name]
+	var out := [shown_me if online and shown_me != "" else my_name]
 	var ids := peers.keys()
 	ids.sort()
 	for id in ids:
@@ -550,7 +556,7 @@ func _r_hello(their_protocol: int, shown_name: String, their_map: String) -> voi
 	var e := _peer(id)
 	var first: bool = not e["known"]
 	e["known"] = true
-	e["name"] = _shown_name(clean_name(shown_name), id)
+	e["name"] = _shown_name(clean_name(shown_name), id) if hosting else _names.get(id, clean_name(shown_name))
 	e["puppet"].set_player_name(e["name"])
 	if their_protocol != protocol:
 		# Different builds do not speak the same messages: never mix them in one world.
@@ -566,8 +572,44 @@ func _r_hello(their_protocol: int, shown_name: String, their_map: String) -> voi
 	print("NET peer joined ", id, " ", e["name"])
 	if id == 1 and first:
 		_follow_host_map(their_map)
-	if first:
+	if hosting:
+		_send_names()
+	_announce(id)
+	changed.emit()
+
+
+## "Ana joined", once, and on a guest only when the host has said what Ana is called.
+func _announce(id: int) -> void:
+	var e: Dictionary = peers[id]
+	if e["known"] and not e["bad"] and not e["announced"] and (hosting or _names.has(id)):
+		e["announced"] = true
 		notice.emit("%s joined." % e["name"])
+
+
+func _send_names() -> void:
+	var table := {1: my_name}
+	for id in peers:
+		if peers[id]["known"] and not peers[id]["bad"]:
+			table[id] = peers[id]["name"]
+	_send(0, "_r_names", [table])
+
+
+@rpc("authority", "call_remote", "reliable")
+func _r_names(table: Dictionary) -> void:
+	if not online or hosting or table.size() > MAX_PLAYERS:
+		return
+	for id in table:
+		if typeof(id) != TYPE_INT or typeof(table[id]) != TYPE_STRING:
+			continue
+		var n := clean_name(table[id], 24)       # room for the " (2)" after a long name
+		if id == multiplayer.get_unique_id():
+			shown_me = n
+			continue
+		_names[id] = n
+		if peers.has(id):
+			peers[id]["name"] = n
+			peers[id]["puppet"].set_player_name(n)
+			_announce(id)
 	changed.emit()
 
 
@@ -644,6 +686,8 @@ func piece_count() -> int:
 func _shape_of(s: Node) -> int:
 	if s is Area3D:
 		return 2
+	if s.kind in ["sheet", "puddle", "mud", "disc"]:
+		return 1
 	for c in s.get_children():
 		if c is CollisionShape3D:
 			return 1 if c.shape is CylinderShape3D else 0
@@ -744,6 +788,12 @@ func on_froze(s: Node) -> void:
 		_send(0, "_r_freeze", [_id_of(s), s.global_position, s.size])
 
 
+## Melting, drying and wetness: the piece itself knows what the message means.
+func on_changed(s: Node, what: String, args: Array) -> void:
+	if online and not applying and _id_of(s) != 0:
+		_send(0, "_r_change", [_id_of(s), what, args])
+
+
 func on_damaged(s: Node) -> void:
 	if online and not applying and _id_of(s) != 0:
 		_send(0, "_r_hp", [_id_of(s), float(s.hp)])
@@ -796,7 +846,7 @@ func _build(d: Array) -> void:
 	elif Fx.COLORS.has(element) and KINDS.has(kind) and size.is_finite() \
 			and size.x > 0.01 and size.y > 0.01 and size.z > 0.01 and size.length() < 60.0:
 		if d[1] == 1:
-			Fx.disc_structure(root, xf.origin, size.x * 0.5, size.y, element, d[6], kind)
+			Fx.disc_structure(root, xf.origin, size.x * 0.5, size.y, element, d[6], kind, [xf, d[8]])
 		else:
 			var chained := _chain_begin(id, kind, xf, d[8])
 			if chained:
@@ -805,6 +855,9 @@ func _build(d: Array) -> void:
 			Fx.build_extra = null
 			if chained:
 				Fx.look_for("ice").path_done()
+		if d.size() > 9 and piece(id) != null:
+			piece(id).set_net_state(d[9])
+			piece(id).set_meta("joined", true)     # (what had to give way to it did so long ago)
 	applying = false
 	_apply_id = 0
 
@@ -879,6 +932,16 @@ func _r_freeze(id: int, pos: Vector3, size: Vector3) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
+func _r_change(id: int, what: String, args: Array) -> void:
+	var s := piece(id)
+	if not online or s == null or not s.has_method("apply_change"):
+		return
+	applying = true
+	s.apply_change(what, args)
+	applying = false
+
+
+@rpc("any_peer", "call_remote", "reliable")
 func _r_hp(id: int, hp: float) -> void:
 	var s := piece(id)
 	if online and s != null and s.get("hp") != null:
@@ -897,7 +960,9 @@ func _snapshot() -> Array:
 		if s.has_meta("net_rest"):
 			xf.origin = s.get_meta("net_rest")
 		var extra = s.get_meta("net_extra") if s.has_meta("net_extra") else null
-		if s.get("kind") != "path" or typeof(extra) != TYPE_ARRAY or extra.size() != 4:
+		if s.get("ground") != null and not s.ground.is_empty():
+			extra = s.ground          # rinks and puddles: how they lie on the ground
+		elif s.get("kind") != "path" or typeof(extra) != TYPE_ARRAY or extra.size() != 4:
 			extra = null
 		else:
 			# Ice paths are drawn joined to the piece before. If that piece is gone already
@@ -912,6 +977,8 @@ func _snapshot() -> Array:
 			d[6] = maxf(0.2, s.lifetime - s.age)   # send the time it has left
 		elif d[1] == 2:
 			d[6] = maxf(0.1, float(s.life))
+		if s.has_method("net_state"):
+			d.append(s.net_state())
 		out.append(d)
 	return out
 

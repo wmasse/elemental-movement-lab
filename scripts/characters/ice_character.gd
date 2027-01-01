@@ -5,8 +5,9 @@ extends Node3D
 ## Personality: precise, economical, never wastes a motion. One hand stays folded behind her
 ## back like a fencer's; the frosted hand does all the work.
 ##
-## The model (assets/characters/ice/ice.glb, built by tools/ice_character_build.py) is one
-## skinned mesh on one skeleton (the earlier stack of rigid parts is kept next to it as
+## The model (assets/characters/ice/ice.glb, built by tools/ice_character_build.py with
+## tools/hero_lib.py) is named parts (torso, back, head, arms, legs, prop, cloth), each with its
+## own ink hull, all skinned to one skeleton (the earlier stack of rigid parts is kept next to it as
 ## ice_rigid_backup.glb). Nothing is baked. Every frame this script
 ##   1. blends hand-written poses (idle, run, air, skate, slide, plus the lunge, hockey stop,
 ##      cast flick and Whiteout tuck layered on top) by smoothed weights. A pose is a set of
@@ -22,6 +23,19 @@ const Style = preload("res://scripts/style/style.gd")
 const FIGURE := {"shade": 1.2, "lift": 0.37, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
 const Figure = preload("res://scripts/characters/figure.gd")
 const GLB := "res://assets/characters/ice/ice.glb"
+# Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
+# material's name in the model (Figure.dress): the ice parts take a cold rim, the mint glows.
+const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(0.55, 0.88, 1.0)}
+const SHADE := {
+	"mint_hot": {"glow": 0.95, "ao": 0.0},
+	"mint": {"glow": 0.4, "ao": 0.4},
+	"visor": {"shade": 0.0},
+	"_ice": {"rim": 0.35, "glow": 0.15, "gloss": 0.5, "gloss_size": 0.1},
+	"cyan": {"rim": 0.35, "gloss": 0.4, "gloss_size": 0.08},
+	"violet_lt": {"rim": 0.35},
+	"snow": {"bands": 2, "glow": 0.1},
+	"navy_lite": {"gloss": 0.3, "gloss_size": 0.06, "gloss_color": Color(0.7, 0.85, 1.0)},
+}
 
 # rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
 const PELVIS := Vector3(0, 1.0, 0)
@@ -32,6 +46,7 @@ const SHIN := 0.41
 const UPPER := 0.27
 const FORE := 0.25
 const ANKLE := 0.135                           # ankle height when the blade is flat on the ground
+const FLOOR_PTS := [Vector3(0, -0.058, -0.27), Vector3(0, -0.058, 0.13), Vector3(0, -0.058, -0.19)]   # blade, in its bone
 const TAILS := ["FR", "FL", "BR", "BL"]
 const TAIL_LINKS := 4
 const BODY := ["pelvis", "spine", "chest", "head", "arm_u_R", "arm_l_R", "hand_R", "arm_u_L", "arm_l_L", "hand_L",
@@ -123,8 +138,7 @@ func setup(p) -> void:
 	skel = found[0]
 	for a in model.find_children("*", "AnimationPlayer", true, false):
 		a.queue_free()
-	Style.restyle(model)
-	_materials(model)
+	Figure.dress(model, SHADE, SHADE_BASE)
 	Figure.apply(model, FIGURE)
 	if not _read_skeleton():
 		_fallback()
@@ -211,31 +225,6 @@ func _read_skeleton() -> bool:
 			links.append(bi["tail_%s_%d" % [k, s]])
 		tail_ix[k] = links
 	return true
-
-
-## The washes follow the mesh (the body moves), ice parts get a cold rim, the mint parts glow.
-func _materials(model: Node) -> void:
-	for node in model.find_children("*", "MeshInstance3D", true, false):
-		var mi: MeshInstance3D = node
-		mi.extra_cull_margin = 2.5     # the bounds are the rest pose; she lunges and leans out of them
-		if mi.mesh == null:
-			continue
-		for i in mi.mesh.get_surface_count():
-			var src = mi.mesh.surface_get_material(i)
-			if not (src is BaseMaterial3D):
-				continue
-			var nm: String = src.resource_name
-			var c: Color = src.albedo_color
-			var o := {"local": true, "variation": 0.6}
-			if nm.ends_with("mint"):
-				o["glow"] = 0.35
-			elif nm.ends_with("visor"):
-				o["shade"] = 0.0
-			elif nm.ends_with("_ice") or nm.ends_with("cyan") or nm.ends_with("violet_lt"):
-				o["rim"] = 0.35
-			elif nm.ends_with("snow"):
-				o["bands"] = 2
-			mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
 
 
 func hand_position() -> Vector3:
@@ -744,6 +733,18 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	_tails(dt, pb, lv)
 	_write(Transform3D(pb, ppos))
+	# floor guard: no blade tip, heel or hand below the ground while she stands on it (the rig
+	# leans and banks round the capsule's foot, which can push the low side under)
+	var lift := 0.0
+	if on_floor:
+		var low := 0.0
+		for side: String in ["R", "L"]:
+			var bl: Transform3D = N[ix[side]["blade"]]
+			for pt: Vector3 in FLOOR_PTS:
+				low = minf(low, (rig.basis * (bl * pt)).y)
+			low = minf(low, (rig.basis * (N[ix[side]["hand"]] * Vector3(0, -0.2, 0))).y - 0.04)
+		lift = -low
+	rig.position.y = -0.9 + lift
 
 
 ## Forward kinematics over the whole skeleton, then hand the poses to the Skeleton3D.

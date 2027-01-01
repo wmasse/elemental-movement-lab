@@ -1,4 +1,5 @@
 extends Node3D
+const AirFx = preload("res://scripts/looks/air/air_fx.gd")
 ## All of the FIRE kit's visuals: hand and foot flames, glow, flight ribbon, blast, afterburner hoops,
 ## speed lines and the hover heat ripple. Created by scripts/elements/fire.gd; reads the kit's state
 ## every rendered frame in update(). Purely visual: nothing here touches movement.
@@ -54,6 +55,11 @@ static var _plane: PlaneMesh
 var p
 var kit
 var _em: Array = []
+var _wind := Vector3.ZERO     # the wind this player is in (gusts.gd); looked up here too, so copies of
+var _wind_t := 0.0            # other players show it without being told
+var _wisp_t := 0.0
+var _wind_hold := 0.0         # fanned flames burn on this long after the gust (fire.gd air_linger)
+var _gust := 0.0              # 0..1: how far the flames have taken to it
 var _t := 0.0
 var _kick := 0.0
 var _was_jet := false
@@ -78,6 +84,7 @@ func setup(player, k) -> void:
 	p = player
 	kit = k
 	top_level = true
+	add_to_group("burning")
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_ensure_meshes()
 	for i in 4:
@@ -253,6 +260,21 @@ func update(delta: float) -> void:
 		fuel = clampf(p.energy / p.max_energy, 0.0, 1.0)
 	var low := clampf(1.0 - fuel / 0.38, 0.0, 1.0)
 
+	_wind_t -= delta
+	if _wind_t <= 0.0:
+		_wind_t = 0.05
+		var now: Vector3 = load("res://scripts/gusts.gd").on(p)
+		if now != Vector3.ZERO:
+			_wind = now
+			_wind_hold = kit.air_linger if kit.air_mode == "fan" else 0.0
+		elif _wind_hold <= 0.0:
+			_wind = Vector3.ZERO
+	_wind_hold -= delta
+	_gust = lerpf(_gust, 1.0 if _wind != Vector3.ZERO else 0.0, 1.0 - exp(-14.0 * delta))
+	var fan: float = _gust if kit.air_mode == "fan" else 0.0
+	var dim: float = _gust - fan
+	low = maxf(low, dim * 0.75)     # blown down: small, dark red
+
 	var jet_on: bool = kit.jet_time > 0.0
 	var burn_on: bool = kit.burn_left > 0.0
 	var hover_on: bool = kit.vis_mode == "hover"
@@ -311,7 +333,13 @@ func update(delta: float) -> void:
 		var e: Dictionary = _em[i]
 		var target := (hp if i < 2 else fp) * starve
 		var dir: Vector3 = dirs[i]
-		var esize: float = e.size * (foot_size if i >= 2 else 1.0)
+		var esize: float = e.size * (foot_size if i >= 2 else 1.0) * (1.0 + 0.12 * fan)
+		target *= 1.0 + 0.25 * fan - 0.35 * dim
+		if dim > 0.01:
+			# pressed over sideways, across the way it wants to burn
+			var across := _wind.cross(dir)
+			across = across.normalized() if across.length() > 0.1 else dir.cross(Vector3.UP).normalized()
+			dir = (dir + (across * (1.0 if i % 2 == 0 else -1.0) + Vector3.UP * 0.25) * 1.5 * dim).normalized()
 		var rate := 16.0 if target > e.pw else 9.0
 		e.pw = lerpf(e.pw, target, 1.0 - exp(-rate * delta))
 		any = maxf(any, e.pw)
@@ -345,20 +373,45 @@ func update(delta: float) -> void:
 			var m: ShaderMaterial = e.mats[li]
 			var L: Dictionary = LAYERS[li]
 			m.set_shader_parameter("power", pw)
-			m.set_shader_parameter("len", FLAME_LEN * esize * L.l)
+			m.set_shader_parameter("len", FLAME_LEN * esize * L.l * (1.0 + 0.28 * fan + 0.1 * fan * sin(_t * 31.0 + i * 2.0) - 0.45 * dim))
 			m.set_shader_parameter("radius", rad * L.r)
 			m.set_shader_parameter("bend", bend)
-			m.set_shader_parameter("col_a", cols[li][0])
-			m.set_shader_parameter("col_b", cols[li][1])
+			m.set_shader_parameter("col_a", cols[li][0].lerp(CORE_A, 0.3 * fan))
+			m.set_shader_parameter("col_b", cols[li][1].lerp(BODY_A, 0.3 * fan))
 		halo.visible = true
-		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * esize), pts[i] + e.dir * 0.25)
+		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * esize * (1.0 + 0.3 * fan)), pts[i] + e.dir * 0.25)
 		e.halo_mat.set_shader_parameter("intensity", (0.22 + 0.2 * minf(pw, 1.5) + (_kick * 0.5 if i < 2 else 0.0)) * (1.0 - low * 0.6))
 		e.halo_mat.set_shader_parameter("col", Color(1.0, 0.42, 0.25).lerp(Color(0.8, 0.12, 0.1), low))
 
+	# streaming: strokes of the wind itself drawn in along the flames
+	_wisp_t -= delta
+	if _gust > 0.5 and any > 0.3 and _wisp_t <= 0.0:
+		_wisp_t = 0.07
+		var back: Vector3 = (_em[0].dir + _em[1].dir).normalized()
+		var around := Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized() * 0.9
+		var flow: Vector3 = back if fan > 0.0 and back != Vector3.ZERO else _wind
+		if flow != Vector3.ZERO:
+			AirFx.wisp(get_parent(), centre + around, flow, 2.6, 0.09, 0.9, 0.35)
 	_update_trail(delta, any if (jet_on or burn_on) else 0.0, centre, burn_on)
 	_update_hoops(delta, burn_on, centre)
 	_update_lines(delta, burn_on, jet_on, centre)
 	_update_ripple(delta, hover_on and not burn_on, centre)
+
+
+## Water lands at `pos`: the fire trailing there goes out, flames in it gutter for a moment.
+## (called on every machine by Fx.douse)
+func douse(pos: Vector3, radius: float) -> void:
+	var hit := false
+	for pt in _pts:
+		if pt.pos.distance_to(pos) < radius + 1.0:
+			pt.age = maxf(pt.age, pt.life * 0.8)
+			hit = true
+	for e in _em:
+		if e.pw > 0.1 and e.root.global_position.distance_to(pos) < radius + 1.0:
+			e.pw *= 0.15
+			hit = true
+	if hit:
+		load("res://scripts/looks/water/water_fx.gd").steam(get_parent(), pos, radius * 0.6)
 
 
 # ---------------------------------------------------------------- flight ribbon
@@ -373,7 +426,7 @@ func _update_trail(delta: float, any: float, centre: Vector3, burn_on: bool) -> 
 	if not _pts.is_empty() and _pts[-1].pos.distance_to(centre) > 5.0 + p.velocity.length() * 0.2:
 		_trail_on = false
 	var life := 1.7 if burn_on else 1.15
-	var width := 0.62 if burn_on else 0.34
+	var width := (0.62 if burn_on else 0.34) * (1.0 + 0.9 * (_gust if kit.air_mode == "fan" else -0.6 * _gust))
 	if on:
 		if not _trail_on or _pts.size() < 2:
 			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": true})

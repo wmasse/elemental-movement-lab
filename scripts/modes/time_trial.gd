@@ -11,10 +11,15 @@ extends Node
 ## Optional hooks on the world script (all optional, all checked with has_method):
 ##   course_points() -> Array[Vector3]   gate centres, in order
 ##   course_is_loop() -> bool            default true: the finish is the start gate again
-##   course_medals() -> Array            [gold, silver, bronze] in seconds
+##   course_medals() -> Dictionary       element -> [gold, silver, bronze] in seconds
+##                                       (or one Array for everybody)
+##
+## Falling off or respawning during a run puts the player back at the last gate passed, facing
+## the next one, standing still, with the clock still running (last_gate_spot).
 
 enum { IDLE, RUNNING, FINISHED }
 
+signal restarted            # the run was restarted (pickups.gd: the host's puts them back)
 const RING_RADIUS := 3.25      # drawn ring, centre of the tube (6.5 m across)
 const TRIGGER_RADIUS := 4.7    # generous: clipping the ring still counts
 const NEAR_RADIUS := 2.6       # being this close to the centre counts even without crossing
@@ -48,7 +53,9 @@ var result := {}           # set at the finish: time, element, new_best, prev_be
 var result_stamp := -100000
 var notice := ""
 var notice_stamp := -100000
-var medal_times := [30.0, 45.0, 70.0]   # gold, silver, bronze
+var medal_times: Array:    # gold, silver, bronze for the hero of this run
+	get: return medals_for(run_element if state != IDLE and run_element != "" else String(player.el_name))
+var _medals := {}          # element -> [gold, silver, bronze]; "" = every element without its own
 var course_id := ""
 var course_length := 0.0
 
@@ -77,6 +84,8 @@ func _ready() -> void:
 	_build_course()
 	_load_best()
 	_refresh_gates()
+	if player != null:
+		player.set("checkpoint", last_gate_spot)
 
 
 # ---------------------------------------------------------------- course
@@ -105,11 +114,13 @@ func _build_course() -> void:
 		course_length += points[i].distance_to(points[i + 1])
 	if loop:
 		course_length += points[n - 1].distance_to(points[0])
-	medal_times = [course_length / 20.0, course_length / 14.0, course_length / 9.0]
+	_medals = {"": [course_length / 20.0, course_length / 14.0, course_length / 9.0]}
 	if world != null and from_world and world.has_method("course_medals"):
 		var m = world.course_medals()
 		if m is Array and m.size() >= 3:
-			medal_times = [float(m[0]), float(m[1]), float(m[2])]
+			_medals = {"": m}
+		elif m is Dictionary:
+			_medals.merge(m, true)
 
 	# Bests belong to one exact course: if the map's course changes, old times do not carry over.
 	var h := 0
@@ -362,7 +373,7 @@ func _finish(t: float) -> void:
 	var new_best := not practice and (prev < 0.0 or t < prev)
 	result = {
 		"time": t, "element": run_element, "new_best": new_best, "prev_best": prev,
-		"medal": medal_for(t), "practice": practice,
+		"medal": medal_for(t, run_element), "practice": practice,
 	}
 	result_stamp = Time.get_ticks_msec()
 	if new_best:
@@ -382,6 +393,7 @@ func restart(why := "") -> void:
 	split_stamp = -100000
 	notice = why
 	notice_stamp = Time.get_ticks_msec() if why != "" else -100000
+	restarted.emit()
 	if player != null:
 		if player.structures_root:
 			load("res://scripts/fx.gd").clear_builds(player.structures_root)
@@ -401,6 +413,19 @@ func restart(why := "") -> void:
 		_prev_pos = st
 		_have_prev = true
 	_refresh_gates()
+
+
+## player.respawn() asks here: the ground under the last gate passed, facing the next gate.
+## {} (the ordinary spawn point) when no run is on.
+func last_gate_spot() -> Dictionary:
+	if state != RUNNING:
+		return {}
+	var c: Vector3 = points[(passes - 1) % points.size()]
+	var hit: Dictionary = player.ray(c, c + Vector3.DOWN * 40.0)
+	var at: Vector3 = c if hit.is_empty() else hit.position + Vector3.UP * 0.95
+	var d := target_position() - at
+	_have_prev = false         # the jump back is not a flight through a gate
+	return {"position": at, "yaw": atan2(-d.x, -d.z)}
 
 
 ## Where a restart puts the player: on the ground a few metres before the start gate.
@@ -449,23 +474,29 @@ func best_time(element: String) -> float:
 	return float(b["time"])
 
 
-## "gold", "silver", "bronze" or "" for a time (negative = no time).
-func medal_for(t: float) -> String:
+## [gold, silver, bronze] in seconds for one hero on this course.
+func medals_for(element: String) -> Array:
+	return _medals.get(element, _medals.get("", [30.0, 45.0, 70.0]))
+
+
+## "gold", "silver", "bronze" or "" for a hero's time (negative = no time).
+func medal_for(t: float, element: String) -> String:
 	if t < 0.0:
 		return ""
+	var times := medals_for(element)
 	for i in 3:
-		if t <= medal_times[i]:
+		if t <= times[i]:
 			return MEDALS[i]
 	return ""
 
 
 ## The next medal up from a time: {"name", "time"}, or {} when gold is already held.
-func next_medal(t: float) -> Dictionary:
-	var have := MEDALS.find(medal_for(t))
+func next_medal(t: float, element: String) -> Dictionary:
+	var have := MEDALS.find(medal_for(t, element))
 	if have == 0:
 		return {}
 	var i := 2 if have < 0 else have - 1
-	return {"name": MEDALS[i], "time": medal_times[i]}
+	return {"name": MEDALS[i], "time": medals_for(element)[i]}
 
 
 # ---------------------------------------------------------------- best times on disk
@@ -533,9 +564,32 @@ func _refresh_gates() -> void:
 		_beam.position = points[nxt] + Vector3.UP * (RING_RADIUS + 0.3 + 55.0)
 
 
+## A dim ring (passed, or not due yet) fades out when the camera is within a few metres of it,
+## so it does not hang across the view.
+func _fade_near_rings() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var nxt := next_gate()
+	var aft := after_gate()
+	for i in _gates.size():
+		var see := 1.0
+		if i != nxt and i != aft:
+			var local: Vector3 = cam.global_position - points[i]
+			var through := local.dot(normals[i])
+			var out := (local - normals[i] * through).length()
+			var d := Vector2(out - RING_RADIUS, through).length()     # to the ring itself
+			see = smoothstep(1.5, 6.0, d)
+		var g: Dictionary = _gates[i]
+		g["ring"].transparency = 1.0 - see
+		g["outline"].transparency = 1.0 - see
+		g["outline"].visible = see > 0.6      # its shell draws as a solid ink band when half faded
+
+
 func _process(delta: float) -> void:
 	if _gates.is_empty():
 		return
+	_fade_near_rings()
 	_clock += delta
 	var g: Dictionary = _gates[next_gate()]
 	var beat := 0.5 + 0.5 * sin(_clock * 5.0)

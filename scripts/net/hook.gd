@@ -48,6 +48,12 @@ static func damaged(s: Node) -> void:
 		inst.on_damaged(s)
 
 
+## A gradual change of a piece (melting, drying, getting wet: structure.gd apply_change).
+static func changed(s: Node, what: String, args: Array) -> void:
+	if _ok():
+		inst.on_changed(s, what, args)
+
+
 ## A built piece left the tree without going through destroy() (cleared, restart, ...).
 static func freed(s: Node) -> void:
 	if _ok():

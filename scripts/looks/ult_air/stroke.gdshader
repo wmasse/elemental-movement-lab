@@ -32,6 +32,11 @@ uniform float max_ang = 0.05;     // widest the stroke may look: width <= distan
 uniform vec3 eye_pos = vec3(0.0, -10000.0, 0.0);   // world position of the hero
 uniform float eye_inner = 1.3;    // strokes passing nearer than this to the line lens -> hero are invisible
 uniform float eye_outer = 2.7;    // ...and fully visible beyond this (metres)
+// The view from inside the storm (her own chase camera): 1 = strokes are kept to the edges of the
+// screen, so the middle, where she is going, stays clear. 0 = drawn everywhere (seen from outside).
+uniform float view_clear = 0.0;
+uniform float view_inner = 0.62;  // share of the half screen that is kept clear ...
+uniform float view_outer = 1.02;  // ... strokes are at full strength beyond this
 
 varying float v_near;
 
@@ -56,6 +61,10 @@ void vertex() {
 	off.y *= 0.7;                       // she is taller than she is wide
 	float win = smoothstep(eye_inner, eye_outer, length(off));
 	v_near *= mix(1.0, win, step(dist, along - 0.3));
+	vec4 clip = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(wp, 1.0));
+	vec2 ndc = clip.xy / max(clip.w, 0.001);
+	float edge_k = smoothstep(view_inner, view_outer, length(ndc * vec2(1.0, 0.8)));
+	v_near *= mix(1.0, edge_k, view_clear);
 	wp += side * (UV.y - 0.5) * w;
 	VERTEX = (VIEW_MATRIX * vec4(wp, 1.0)).xyz;
 	NORMAL = vec3(0.0, 0.0, 1.0);

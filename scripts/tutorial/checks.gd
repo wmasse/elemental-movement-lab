@@ -7,7 +7,10 @@ extends RefCounted
 ## To add a check: write `func c_<name>(args) -> float` and use ["<name>", ...] in steps.gd.
 ## Everything in the "since the step began" block is cleared by reset().
 
+const MELT_BITE := 0.05            # share of a piece of ice that has to go for "you melted it"
+
 var p                              # the player body
+var line                           # line.gd: the rings of the closing run, or null
 
 # ---- watched all the time ----
 var mode := ""                     # the kit's current mode ("jet", "swing", "trail", ...)
@@ -24,6 +27,7 @@ var _blast_age := 99.0
 var _wall_age := 99.0              # seconds since an ice wall went up at speed
 var _ramp = null                   # the ramp last stood on
 var _ramp_air := 0.0
+var _off_ramp := false             # in the air since running off a ramp
 var _drafts: Array = []            # updraft nodes
 var _puddles: Array = []           # puddle pieces, to notice one freezing
 var _speed := 0.0                  # speed a tick ago
@@ -103,7 +107,8 @@ func _on_broken(melted: bool, n: Node) -> void:
 	if n.get("element") != "ice":
 		return
 	if melted:
-		_count("melt")
+		if n.heated_here:              # by this player's fire, not by its own age
+			_count("melt")
 	elif n.lifetime <= 0.0 or n.age < n.lifetime:
 		_broke_age = 0.0               # not worn out: something hit it (see tick())
 
@@ -148,6 +153,9 @@ func tick(delta: float) -> void:
 			_ramp = null
 		if air and _ramp != null and _ramp_air > 0.12 and _ramp_air < 1.0 and feet.y > _ramp.global_position.y:
 			_count("ramp_off")
+			_off_ramp = true
+	if not air and _ramp == null:
+		_off_ramp = false
 
 	if _smash_age < 0.2 and _broke_age < 0.2:
 		_count("shatter")              # the ice breaks a moment before the kit reports its cast
@@ -165,9 +173,9 @@ func tick(delta: float) -> void:
 
 	# air
 	_hold("mode_glide", mode == "glide", delta)
-	_hold("throw_glide", mode == "glide" and _thrown, delta)
 	if not air:
 		seen.erase("jump")             # air jumps are counted within one flight
+	_hold("ramp_glide", mode == "glide" and _off_ramp, delta)
 	for i in range(_drafts.size() - 1, -1, -1):
 		var d = _drafts[i]
 		if not is_instance_valid(d):
@@ -181,6 +189,7 @@ func tick(delta: float) -> void:
 		held["rocket"] = maxf(float(held.get("rocket", 0.0)), p.velocity.y)
 
 	# water
+	_hold("swing_earth", mode == "swing" and _on_earth(p.el.vis()["target"]), delta)
 	if _prev_mode == "swing" and mode != "swing":
 		held["fling"] = maxf(float(held.get("fling", 0.0)), p.velocity.y)
 	if _prev_mode == "zip" and mode != "zip" and p.el_name == "water":
@@ -201,6 +210,16 @@ func tick(delta: float) -> void:
 	_prev_sliding = p.sliding
 	_prev_pos = pos
 	_speed = p.hv().length()
+
+
+## Is this world point on the surface of a piece of built earth?
+func _on_earth(at: Vector3) -> bool:
+	for s in p.structures_root.get_children():
+		if s.get("element") == "earth" and s.get("size") is Vector3:
+			var l: Vector3 = (s.global_transform.affine_inverse() * at).abs() - s.size * 0.5
+			if maxf(l.x, maxf(l.y, l.z)) < 0.3:
+				return true
+	return false
 
 
 # ---------------------------------------------------------------- the checks
@@ -243,7 +262,11 @@ func c_ramp_off(_a: Array) -> float:
 func c_shatter(_a: Array) -> float:
 	return _has("shatter")
 
+## Melt a piece of ice, or a bite out of one that anybody can see (a blast takes about a third of a rink).
 func c_melt(_a: Array) -> float:
+	for s in p.get_tree().get_nodes_in_group("ice"):
+		if s.heated_here and (s.melt > MELT_BITE or not s.mask.is_empty() and s.Drape.left_of(s.mesh_data, s.mask) < 1.0 - MELT_BITE):
+			return 1.0
 	return _has("melt")
 
 func c_freeze(_a: Array) -> float:
@@ -276,9 +299,17 @@ func c_glide(a: Array) -> float:
 func c_updraft(a: Array) -> float:
 	return _got("updraft", a[0])
 
-## Glide this long in the flight an Earth pillar threw you into.
-func c_throw_glide(a: Array) -> float:
-	return _got("throw_glide", a[0])
+## Glide this long in the flight that began off the top of a ramp.
+func c_ramp_glide(a: Array) -> float:
+	return _got("ramp_glide", a[0])
+
+## Swing this long from a piece of built earth.
+func c_swing_earth(a: Array) -> float:
+	return _got("swing_earth", a[0])
+
+## Go through every ring of the closing run, in order.
+func c_line(_a: Array) -> float:
+	return line.passed / maxf(line.points.size(), 1.0) if line != null else 0.0
 
 ## A blast that throws you up at this speed (m/s).
 func c_rocket(a: Array) -> float:

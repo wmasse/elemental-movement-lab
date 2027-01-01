@@ -15,6 +15,7 @@ extends CanvasLayer
 ## H toggles the control list.
 
 const Fx = preload("res://scripts/fx.gd")
+const MouseIcon = preload("res://scripts/ui/home/mouse_icon.gd")
 
 const SKEW := 0.24                         # x shift per unit of height, for every plate
 const INK := Color(0.13, 0.11, 0.16)
@@ -37,7 +38,6 @@ const EL := {
 const ORDER := ["earth", "ice", "air", "fire", "water"]
 const KEY_WORDS := ["LMB", "RMB", "Q", "E", "/", "Shift", "Space", "Ctrl", "C", "(hold)", "(tap)"]
 const GENERAL := [
-	["1-5", "Change element"],
 	["WASD", "Move"], ["Space", "Jump"], ["Ctrl / C", "Slide"],
 	["Backspace", "Restart run"],
 	["R", "Respawn"], ["T", "Clear builds"], ["F", "Infinite energy"],
@@ -202,7 +202,7 @@ func _fs(size: float) -> int:
 func _tw(t: String, size: float, f: Font = null) -> float:
 	if f == null:
 		f = font
-	return f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(size)).x / s
+	return MouseIcon.width(f, t, _fs(size)) / s
 
 
 ## Text with its baseline at pos. align: 0 left, 1 centre, 2 right. outline > 0 draws an ink edge.
@@ -212,11 +212,9 @@ func _text(pos: Vector2, t: String, size: float, c: Color, align := 0, outline :
 	var fs := _fs(size)
 	var p := pos * s
 	if align != 0:
-		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var w := MouseIcon.width(f, t, fs)
 		p.x -= w * (0.5 if align == 1 else 1.0)
-	if outline > 0.0:
-		canvas.draw_string_outline(f, p, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, int(round(outline * s)), _col(edge))
-	canvas.draw_string(f, p, t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, _col(c))
+	MouseIcon.draw(canvas, f, p, t, fs, _col(c), int(round(outline * s)), _col(edge))
 
 
 ## Clock digits in fixed cells so the time does not jitter as the numbers change.
@@ -449,7 +447,7 @@ func _draw_clock(main_c: Color) -> void:
 	_text(Vector2(cx - 6.0 - lw + 13, y + 15.5), left, 14, INK)
 	_shape(_para(cx + 2.0, y, rw, 21), PAPER, 1.8)
 	_text(Vector2(cx + 2.0 + 13, y + 15.5), right, 14, INK)
-	var medal: String = mode.medal_for(best_t)
+	var medal: String = mode.medal_for(best_t, player.el_name)
 	if best_t >= 0.0:
 		var mc: Color = MEDAL_COL.get(medal, Color(0, 0, 0, 0))
 		_circle(Vector2(cx + 2.0 + rw - 12, y + 10.5), 5.2, mc if medal != "" else PAPER_DIM, 1.6)
@@ -550,9 +548,10 @@ func _draw_finish() -> void:
 	# Medals: the three targets, the earned ones inked in.
 	var my := top + 143.0
 	var names := ["gold", "silver", "bronze"]
+	var targets: Array = mode.medals_for(r["element"])      # each hero has their own
 	for i in 3:
 		var mx := cx - 140.0 + i * 146.0 - SKEW * 30.0
-		var earned: bool = r["time"] <= mode.medal_times[i]
+		var earned: bool = r["time"] <= targets[i]
 		var mc: Color = MEDAL_COL[names[i]]
 		_circle(Vector2(mx - 34, my), 12.0, mc if earned else Color(mc.r, mc.g, mc.b, 0.22), 2.2,
 			INK if earned else Color(INK.r, INK.g, INK.b, 0.35))
@@ -560,7 +559,7 @@ func _draw_finish() -> void:
 			_circle(Vector2(mx - 34, my), 5.0, PAPER, 0.0)
 		var lc := INK if earned else Color(INK.r, INK.g, INK.b, 0.5)
 		_text(Vector2(mx - 16, my - 2), names[i].to_upper(), 12, lc)
-		_mono(Vector2(mx - 16, my + 13), _fmt(mode.medal_times[i]), 15, lc, 0, 0.0, font_slant)
+		_mono(Vector2(mx - 16, my + 13), _fmt(targets[i]), 15, lc, 0, 0.0, font_slant)
 
 	# Every element's best on this course.
 	var by := top + 186.0
@@ -577,7 +576,7 @@ func _draw_finish() -> void:
 			_text(Vector2(px + 13, by), "no time", 11.5, Color(INK.r, INK.g, INK.b, 0.45))
 
 	# What to chase next, and how to go again.
-	var nxt: Dictionary = mode.next_medal(r["time"])
+	var nxt: Dictionary = mode.next_medal(r["time"], r["element"])
 	var again := _key("Backspace").to_upper()
 	var foot := again + "  ·  GO AGAIN"
 	if not nxt.is_empty():
@@ -710,7 +709,7 @@ func _draw_help(main_c: Color) -> void:
 	for l in help_lines:
 		var hh := 20.0
 		if l[2] != "":
-			hh += font.get_multiline_string_size(_words(l[2]), HORIZONTAL_ALIGNMENT_LEFT, text_w * s, desc_fs).y / s + 2.0
+			hh += MouseIcon.height(font, _words(l[2]), desc_fs, text_w * s) / s + 2.0
 		hh += 7.0
 		heights.append(hh)
 		total += hh
@@ -739,8 +738,8 @@ func _draw_help(main_c: Color) -> void:
 		_text(Vector2(kx, y + 14.5), l[1], 14, INK)
 		if l[2] != "":
 			var dx := _row_x(x, top, total, y + 34.0) + pad
-			canvas.draw_multiline_string(font, Vector2(dx, y + 32.0) * s, _words(l[2]), HORIZONTAL_ALIGNMENT_LEFT,
-				text_w * s, desc_fs, -1, _col(Color(INK.r, INK.g, INK.b, 0.72)))
+			MouseIcon.draw_wrapped(canvas, font, Vector2(dx, y + 32.0) * s, _words(l[2]), desc_fs, text_w * s,
+				_col(Color(INK.r, INK.g, INK.b, 0.72)))
 		y += heights[i]
 	y += 4.0
 	_line(Vector2(_row_x(x, top, total, y) + pad, y), Vector2(_row_x(x, top, total, y) + w - pad, y), Color(INK.r, INK.g, INK.b, 0.35), 1.4)

@@ -3,15 +3,22 @@ extends Node
 ## when the player has done it. main.gd adds this node at the end of a tutorial launch
 ## (launch.gd); without it nothing in the game changes.
 ##
-## It never takes control away: no freezing, no locked keys, no teleporting. All it does to the
-## game is fill the ultimate for the last step and put down a rink or a puddle when a step
-## needs one and there is none.
+## It plays on the training map (scripts/world/training/world.gd), which has a station for every
+## lesson. It never takes control away: no freezing, no locked keys, and nobody is moved in the
+## middle of anything. What it does to the game:
+##   - a tutorial begins at its first station; falling off the map (or Respawn) puts the player
+##     back at the station of the step they are on, with a full bar, at once;
+##   - it sets down what "another hero" built for the element-combo step (a rink, a puddle, a
+##     ramp, a pillar), so nobody ever has to change element;
+##   - it shows the rings of the closing run (line.gd) and fills the ultimate for the last step.
+## On any other map (no stations) everything still works, right where the player stands.
 
 signal finished(element: String)
 
 const Launch = preload("res://scripts/tutorial/launch.gd")
 const Steps = preload("res://scripts/tutorial/steps.gd")
 const Checks = preload("res://scripts/tutorial/checks.gd")
+const Line = preload("res://scripts/tutorial/line.gd")
 const Prompt = preload("res://scripts/tutorial/panel.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const PadTable = preload("res://scripts/input/pad_table.gd")
@@ -20,8 +27,9 @@ const Fx = preload("res://scripts/fx.gd")
 
 const CHEER := 0.8                 # seconds the tick stays up before the next step
 const SKIP_HOLD := 0.55            # seconds to hold the skip key; keep holding for the next one
-const PROP_DIST := {"rink": 12.0, "puddle": 5.0}
-const PROP_RANGE := 45.0           # a rink or puddle farther away than this counts as gone
+const PROP_DIST := {"rink": 12.0, "puddle": 5.0, "ramp": 8.0, "pillar": 14.0}   # maps without a prop spot
+const PROP_RANGE := 45.0           # a prop farther away than this counts as gone (maps without a prop spot)
+const PILLAR := Vector3(3.2, 13.0, 3.2)   # the pillar to swing from: taller than the kit's own 6 m
 ## The tutorial's own keys and controller buttons (View, Y, X). They share buttons with the
 ## game: see _ready() for View and _card_buttons() for Y and X.
 const KEYS := {"tut_skip": KEY_TAB, "tut_play": KEY_ENTER, "tut_again": KEY_BACKSPACE}
@@ -46,6 +54,8 @@ var p
 var checks
 var panel
 var _prop: Node3D
+var world                          # the map, when it has stations; else null
+var line                           # line.gd while the closing run is on, else null
 var _look_t := 0.0
 var _basics := 0                   # how many of the steps are the shared basics
 var _need_release := false         # the key that closed something must be let go first
@@ -70,6 +80,7 @@ func _ready() -> void:
 		InputMap.erase_action("restart_run")
 	checks = Checks.new()
 	checks.setup(p)
+	world = main.world if main.world != null and main.world.has_method("station") else null
 	panel = Prompt.new()
 	panel.t = self
 	add_child(panel)
@@ -90,7 +101,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
-## Start (or restart) the tutorial of an element, right where the player is.
+## Start (or restart) the tutorial of an element, from its first station.
 func begin(el: String, with_basics = null) -> void:
 	element = el
 	var basics: bool = with_basics if with_basics != null else not Launch.is_done(Launch.BASICS)
@@ -105,6 +116,10 @@ func begin(el: String, with_basics = null) -> void:
 	if p.ult != null and not p.ult.is_active():
 		p.ult.charge = 0.0
 	_enter(0)
+	if world != null:
+		if p.structures_root != null:
+			Fx.clear_builds(p.structures_root)     # a pillar left at a station would be in the way
+		to_station()
 
 
 func step() -> Dictionary:
@@ -120,14 +135,10 @@ func card_open() -> bool:
 	return is_finished() and (p.ult == null or not p.ult.is_active())
 
 
-## The element the current step is played with.
-func wanted_element() -> String:
-	return String(step().get("el", element))
-
-
+## The hero picked is the hero. Only a developer build can still change element in a game; then
+## the tutorial puts its own hero back on the next tick, so this is never true for long.
 func wrong_element() -> bool:
-	var w := wanted_element()
-	return not is_finished() and w != "any" and p.el_name != w
+	return not is_finished() and p.el_name != element
 
 
 func _enter(i: int) -> void:
@@ -138,6 +149,12 @@ func _enter(i: int) -> void:
 	target = null
 	_look_t = 0.0
 	checks.reset()
+	if world != null and is_instance_valid(_prop) and _prop.element == "earth" and not _prop.dying:
+		_prop.destroy(false)           # done with: it would stand in the way of the closing run
+	_prop = null
+	_set_line(not is_finished() and step()["need"][0] == "line")
+	if world != null and not is_finished():
+		p.spawn = world.station(step()["at"])["pos"] + Vector3.UP * p.HALF_HEIGHT
 	if _basics > 0 and i == _basics and "done" in results.slice(0, _basics):
 		Launch.set_done(Launch.BASICS)
 	if is_finished():
@@ -163,12 +180,64 @@ func _sound(what: String) -> void:
 		audio.play(what)
 
 
+# ---------------------------------------------------------------- stations
+
+## Put the player at the station of the current step (the last one, once all are done), looking
+## at what the step is about.
+func to_station() -> void:
+	p.respawn()
+	p.energy = p.max_energy
+	_face_station()
+
+
+func _face_station() -> void:
+	var s: Dictionary = world.station((step() if not is_finished() else steps[-1])["at"])
+	var d: Vector3 = s["look"] - s["pos"] - Vector3.UP * 1.6
+	p.yaw = atan2(-d.x, -d.z)
+	p.pitch = atan2(d.y, Vector2(d.x, d.z).length()) - 0.06
+	if line != null:
+		line.restart(p.global_position)
+
+
+## Off the edge: straight back to the station. Respawn leads there too, and turns you the right way.
+func _watch_fall() -> void:
+	if world == null:
+		return
+	if p.global_position.y < world.fall_y():
+		to_station()
+	elif Input.is_action_just_pressed("respawn"):
+		p.energy = p.max_energy
+		_face_station()
+
+
+func _set_line(on: bool) -> void:
+	if line != null:
+		line.queue_free()
+		line = null
+	if on:
+		line = Line.new()
+		main.add_child(line)
+		line.setup(world.line_points() if world != null else _loose_line(), p.global_position)
+	checks.line = line
+
+
+## Five rings ahead of the player, for a map without a line of its own.
+func _loose_line() -> Array:
+	var out: Array = []
+	for i in 5:
+		out.append(p.global_position + p.flat_forward() * (14.0 + 16.0 * i) + Vector3.UP * (3.0 + 2.0 * (i % 2)))
+	return out
+
+
 # ---------------------------------------------------------------- every tick
 
 func _physics_process(delta: float) -> void:
 	if p == null or p.el == null:
 		return
+	_watch_fall()
 	checks.tick(delta)
+	if line != null and cheer <= 0.0 and line.tick(p.global_position) and line.next() != null:
+		_sound("tt_gate")
 	_no_pickups()
 	if _need_release:
 		_need_release = Input.is_action_pressed("tut_skip")
@@ -185,6 +254,8 @@ func _physics_process(delta: float) -> void:
 			_enter(at + 1)
 		return
 	step_time += delta
+	if wrong_element():
+		p.set_element(element)
 	if _skipping(delta):
 		_finish_step(true)
 		return
@@ -215,7 +286,7 @@ func _skipping(delta: float) -> bool:
 
 
 ## While the card is up its buttons belong to it alone: Y must not also fire the ultimate, nor X
-## clear the builds. Everything else still plays. Repeated every tick because closing the pause
+## cast. Everything else still plays. Repeated every tick because closing the pause
 ## menu or changing a button in the settings puts the events back.
 func _card_buttons(take: bool) -> void:
 	if take:
@@ -262,7 +333,8 @@ func _no_pickups() -> void:
 		p.ult.pickups = null
 
 
-## Keep a rink / puddle within reach while a step needs one (they melt away by themselves).
+## Keep the step's prop standing while the step is on (ice melts away, puddles dry up). On the
+## training map it has its own spot; elsewhere it goes on the ground ahead.
 func _keep_prop(kind: String) -> void:
 	if kind == "":
 		_prop = null
@@ -270,6 +342,10 @@ func _keep_prop(kind: String) -> void:
 	if _usable(_prop, kind):
 		return
 	_prop = null
+	if world != null:
+		_clear_spot(kind)
+		_prop = _make_prop(kind, world.prop_spot(), Vector3.BACK)
+		return
 	var best := PROP_RANGE
 	for s in p.structures_root.get_children():
 		if _usable(s, kind):
@@ -288,25 +364,67 @@ func _keep_prop(kind: String) -> void:
 		var hit: Dictionary = p.ray(there + Vector3.UP * 2.0, there + Vector3.DOWN * 6.0)
 		if hit.is_empty() or hit.normal.y < 0.95 or hit.collider.is_in_group("structure"):
 			continue
-		if kind == "rink":
-			_prop = Fx.disc_structure(p.structures_root, hit.position + Vector3.UP * 0.04, 7.0, 0.1, "ice", 30.0, "sheet")
-		else:
-			_prop = Fx.puddle(p.structures_root, hit.position)
+		_prop = _make_prop(kind, hit.position, dir)
 		return
+
+
+## Anything of the same kind of trouble lying on the spot goes first: a puddle needs bare stone.
+func _clear_spot(_kind: String) -> void:
+	for s in p.structures_root.get_children():
+		if s.has_method("destroy") and not s.dying and s.element != "earth" \
+				and s.global_position.distance_to(world.prop_spot()) < s.reach + 4.0:
+			s.queue_free()
+
+
+## Build a prop on the ground at `at`. `dir` is the way a ramp climbs.
+func _make_prop(kind: String, at: Vector3, dir: Vector3) -> Node3D:
+	var root: Node3D = p.structures_root
+	match kind:
+		"rink":
+			return Fx.disc_structure(root, at + Vector3.UP * 0.04, 7.0, 0.1, "ice", 30.0, "sheet")
+		"puddle":
+			return Fx.puddle(root, at, 4.2)
+		"pillar":
+			var top := at + Vector3.UP * PILLAR.y * 0.5
+			var s = Fx.box_structure(root, Transform3D(Basis.IDENTITY, top - Vector3.UP * PILLAR.y), PILLAR, "earth", 9999.0, -1.0, "pillar")
+			Fx.rise(s, top, 0.5)
+			return s
+		"ramp":                     # the same ramp the earth kit raises
+			var bs := Basis.looking_at(dir, Vector3.UP) * Basis(Vector3.RIGHT, deg_to_rad(24.0))
+			var c := at - dir * 4.5 + bs * Vector3.FORWARD * 5.0 - bs.y * 0.3 - Vector3.UP * 0.15
+			var s = Fx.box_structure(root, Transform3D(bs, c - Vector3.UP * 3.0), Vector3(4.5, 0.6, 10.0), "earth", 9999.0, -1.0, "ramp")
+			Fx.rise(s, c, 0.3)
+			return s
+	return null
 
 
 func _usable(s, kind: String) -> bool:
 	if s == null or not is_instance_valid(s) or not s.has_method("destroy") or s.dying:
 		return false
-	if s.global_position.distance_to(p.global_position) > PROP_RANGE:
+	if s.global_position.distance_to(world.prop_spot() if world != null else p.global_position) > (12.0 if world != null else PROP_RANGE):
 		return false
-	return (s.element == "ice" and s.kind == "sheet") if kind == "rink" else s.element == "water"
+	match kind:
+		"rink":
+			return s.element == "ice" and s.kind == "sheet"
+		"puddle":
+			return s.element == "water"
+	return s.element == "earth" and s.kind == kind
 
 
 func _marker(kind: String):
+	# First the way to the place, then what to do there.
+	if world != null and kind != "ring" and p.is_on_floor():
+		var s: Dictionary = world.station(step()["at"])
+		if p.global_position.distance_to(s["pos"]) > s["r"] and not (is_instance_valid(_prop)
+				and p.global_position.distance_to(_prop.global_position) < s["r"]):
+			return s["pos"] + Vector3.UP * 1.2
 	match kind:
+		"ring":
+			return line.next() if line != null else null
 		"prop":
-			return _prop.global_position if is_instance_valid(_prop) else null
+			if not is_instance_valid(_prop):
+				return null
+			return _prop.global_position + Vector3.UP * (PILLAR.y * 0.35 if _prop.kind == "pillar" else 0.0)
 		"anchor":
 			if p.el.has_method("_find_anchor") and p.el.get("mode") == 0:
 				var found: Dictionary = p.el._find_anchor(true)
@@ -332,8 +450,6 @@ func _rock_around():
 
 ## Text for a key cap: what the player has bound to an action right now.
 static func key_text(action: String) -> String:
-	if action == "el_cycle":
-		return Settings.key_label("1-5")
 	if Settings.pad_mode:
 		return PadTable.text(BUTTONS[action]) if BUTTONS.has(action) else Settings.cap_text(action)
 	if action in ["move", "look"]:
@@ -357,38 +473,22 @@ static func key_text(action: String) -> String:
 	return Settings.HUD_SHORT.get(text, text)
 
 
-## The prompt for right now: the step's, or the way back to the right element.
+## The prompt for right now.
 func say() -> String:
-	if wrong_element():
-		var w := wanted_element()
-		var act := "el_%d" % (Launch.ORDER.find(w) + 1)
-		if _cycles("{%s}" % act):
-			return Steps.WRONG_ELEMENT_PAD % w.capitalize()
-		return Steps.WRONG_ELEMENT % [act, w.capitalize()]
 	return _words("say")
 
 
-## A step's line; its "pad_" version while a controller is in use, unless that version is about
-## cycling through the elements and the player has given the element a button of its own.
+## A step's line, or its "pad_" version while a controller is in use and there is one.
 func _words(which: String) -> String:
 	var plain := String(step().get(which, ""))
-	var other := String(step().get("pad_" + which, ""))
-	if other == "" or not Settings.pad_mode or (other.contains("{el_cycle}") and not _cycles(plain)):
-		return plain
-	return other
-
-
-## True if a line names an element key that has no button on the controller in use.
-func _cycles(text: String) -> bool:
-	if Settings.pad_mode:
-		for i in range(1, 6):
-			if text.contains("{el_%d}" % i) and Settings.pad_text("el_%d" % i) == "unbound":
-				return true
-	return false
+	var text := String(step().get("pad_" + which, plain)) if Settings.pad_mode else plain
+	if text.contains("{respawn}") and key_text("respawn") == "unbound":
+		text = text.replace("{respawn}", "A fall")     # no button for it: falling does the same
+	return text
 
 
 func hint() -> String:
-	if wrong_element() or step_time < Steps.HINT_AFTER or cheer > 0.0:
+	if step_time < Steps.HINT_AFTER or cheer > 0.0:
 		return ""
 	return _words("hint")
 

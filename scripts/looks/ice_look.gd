@@ -8,6 +8,7 @@ extends RefCounted
 
 const IceFx = preload("res://scripts/looks/ice/ice_fx.gd")
 const Style = preload("res://scripts/style/style.gd")
+const Drape = preload("res://scripts/looks/drape.gd")
 
 const PATH_SHADER := "res://scripts/looks/ice/ice_path.gdshader"
 const WALL_SHADER := "res://scripts/looks/ice/ice_wall.gdshader"
@@ -33,7 +34,7 @@ static var _mats := {}
 static var _noise: ImageTexture
 static var _profile_n := PackedVector2Array()
 static var _wall_meshes := {}
-static var _sheet_meshes := []
+static var _sheet_meshes := {}
 static var _pending = null     # set by path_next() for the piece about to be built
 static var _rng := RandomNumberGenerator.new()
 
@@ -59,7 +60,7 @@ static func warm_up() -> void:
 	_material(WALL_SHADER)
 	_material(SHEET_SHADER)
 	_wall_mesh(Vector3(7.0, 5.0, 0.8), 0)
-	_sheet_mesh(0)
+	_sheet_mesh(7.0)
 
 
 # ------------------------------------------------------------------ shared resources
@@ -586,64 +587,65 @@ static func _tri(st: Dictionary, base_y: float, a: Vector3, b: Vector3, c: Vecto
 static func _sheet_visual(visual: Node3D, structure: Node3D, size: Vector3) -> void:
 	var fx = IceFx.get_inst()
 	var c: float = fx.clock
-	var mi := _instance(visual, _sheet_mesh(randi() % 3), _material(SHEET_SHADER), false)
-	var radius := size.x * 0.5
-	mi.scale = Vector3(radius, 1.0, radius)
-	mi.rotation.y = randf() * TAU
+	var mesh: ArrayMesh
+	if structure.mesh_data.is_empty():
+		mesh = _sheet_mesh(size.x * 0.5)         # a level rink with no ground to follow
+	else:
+		mesh = ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, structure.mesh_data)
+	var mi := _instance(visual, mesh, _material(SHEET_SHADER), false)
+	mi.name = "Ice"
 	mi.set_instance_shader_parameter("life", Vector4(c, _expire_time(structure, c), FAR, randf()))
 	structure.destroyed.connect(fx.piece_destroyed.bind(structure, mi, "sheet"))
 
 
-static func _sheet_mesh(variant: int) -> ArrayMesh:
-	while _sheet_meshes.size() < 3:
-		_sheet_meshes.append(_build_sheet_mesh(300 + _sheet_meshes.size() * 31))
-	return _sheet_meshes[variant % 3]
+static func _sheet_mesh(radius: float) -> ArrayMesh:
+	var key := snappedf(radius, 0.1)
+	if not _sheet_meshes.has(key):
+		var m := ArrayMesh.new()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,
+			Drape.arrays(PackedByteArray(), radius, "sheet", radius * 3.0, 0.055))
+		_sheet_meshes[key] = m
+	return _sheet_meshes[key]
 
 
-## Unit-radius frozen pool with a wandering, lobed outline (scaled per instance).
-## UV.x = 0 at the centre, 1 on the rim; COLOR.r = 1 on the outer lip.
-static func _build_sheet_mesh(seed_value: int) -> ArrayMesh:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	var seg := 48
-	var fr := [0.0, 0.42, 0.76, 0.93, 1.0, 1.035]
-	var ys := [0.062, 0.062, 0.062, 0.062, 0.05, -0.05]
-	var ph := [rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU, rng.randf() * TAU]
-	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	var uvs := PackedVector2Array()
-	var cols := PackedColorArray()
-	var idx := PackedInt32Array()
-	for r in fr.size():
-		for s in seg:
-			var th := TAU * float(s) / float(seg)
-			var lobe := 1.0 + 0.045 * sin(3.0 * th + ph[0]) + 0.035 * sin(5.0 * th + ph[1]) \
-				+ 0.022 * sin(8.0 * th + ph[2]) + 0.012 * sin(13.0 * th + ph[3])
-			var rad: float = fr[r] * lobe
-			verts.append(Vector3(cos(th) * rad, ys[r], sin(th) * rad))
-			var out := Vector3(cos(th), 0.0, sin(th))
-			norms.append(Vector3.UP if r < 4 else (Vector3.UP * (0.8 if r == 4 else 0.1) + out).normalized())
-			uvs.append(Vector2(minf(fr[r], 1.0), float(s) / float(seg)))
-			cols.append(Color(1.0 if r == 5 else 0.0, 0.0, 0.0, 1.0))
-	for r in fr.size() - 1:
-		for s in seg:
-			var a := r * seg + s
-			var b := r * seg + (s + 1) % seg
-			var c := (r + 1) * seg + (s + 1) % seg
-			var d := (r + 1) * seg + s
-			idx.append(a)
-			idx.append(c)
-			idx.append(b)
-			idx.append(a)
-			idx.append(d)
-			idx.append(c)
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
-	arrays[Mesh.ARRAY_COLOR] = cols
-	arrays[Mesh.ARRAY_INDEX] = idx
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return mesh
+static func _piece_mesh(structure: Node3D) -> MeshInstance3D:
+	var v := structure.get_node_or_null("Visual")
+	if v == null or v.get_child_count() == 0:
+		return null
+	return v.get_child(0) as MeshInstance3D
+
+
+## The grid of a rink changed (it melted somewhere, or lies differently): draw it again.
+static func sheet_mesh_changed(structure: Node3D) -> void:
+	var mi := _piece_mesh(structure)
+	if mi == null or structure.mesh_data.is_empty():
+		return
+	var mesh: ArrayMesh = mi.mesh
+	mesh.clear_surfaces()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, structure.mesh_data)
+
+
+## Cast again: its full time back, and a pale flash as it freezes over.
+static func sheet_renewed(structure: Node3D) -> void:
+	var mi := _piece_mesh(structure)
+	if mi == null:
+		return
+	var c: float = IceFx.get_inst().clock
+	mi.set_instance_shader_parameter("life", Vector4(c - 0.4, _expire_time(structure, c), FAR, randf()))
+
+
+## A path piece or wall melts: its end comes sooner, and the shaders already draw the end.
+static func time_left_changed(structure: Node3D) -> void:
+	var mi := _piece_mesh(structure)
+	if mi == null:
+		return
+	var at := _expire_time(structure, IceFx.get_inst().clock)
+	if structure.kind == "path":
+		var m = mi.get_instance_shader_parameter("melt")
+		if m is Vector4:
+			mi.set_instance_shader_parameter("melt", Vector4(at - 0.05, at, m.z, m.w))
+	elif structure.kind == "wall":
+		var l = mi.get_instance_shader_parameter("life")
+		if l is Vector4:
+			mi.set_instance_shader_parameter("life", Vector4(l.x, at, l.z, l.w))

@@ -92,15 +92,33 @@ func on_land(_vel: Vector3) -> void:
 		p.velocity.y = slam_bounce
 	else:
 		p.set_hv(dir * slam_dash)
-		p.no_friction = 0.6
+		p.boost(0.6)
+
+
+## Rock grows out of the ground, never out of ice. For a crosshair on ice: the ground right
+## under that spot when the new piece can come up through it from there, else whatever the
+## crosshair would hit without the ice. Empty when there is no such ground.
+func _under_ice(hit: Dictionary, reach: float, dist: float) -> Dictionary:
+	if hit.is_empty() or not hit.collider.is_in_group("ice"):
+		return hit
+	var root: Node3D = p.structures_root
+	var at: Vector3 = hit.position
+	# (just inside a wall, whose face may overhang the ground in front; never down into the ground)
+	var inside: Vector3 = at - Vector3(hit.normal.x, 0.0, hit.normal.z) * 0.3
+	var low := Fx.ray_past_ice(root, inside + Vector3.UP * 0.2, inside + Vector3.DOWN * reach)
+	if not low.is_empty() and low.normal.y > 0.5:
+		return low
+	var dir: Vector3 = p.cam_forward()
+	return Fx.ray_past_ice(root, at, at + dir * dist)
 
 
 func _pillar() -> void:
 	var res = p.aim_ray(35.0)
 	if res.is_empty():
 		res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 5.0)
-		if res.is_empty():
-			return
+	res = _under_ice(res, pillar_height, 35.0)
+	if res.is_empty():
+		return
 	if not p.spend(build_cost):
 		return
 	var pos: Vector3 = res.position
@@ -117,10 +135,10 @@ func _pillar() -> void:
 			pos.x = p.feet().x
 			pos.z = p.feet().z
 			under = true
-	# Rising rock shatters any ice in the way.
-	Fx.damage_radius(p.get_tree(), pos, 2.5, 999.0, "earth")
 	var bs = Fx.basis_from_up(n)
 	var size := Vector3(pillar_width, pillar_height, pillar_width)
+	# Rising rock shatters any ice in the way.
+	Fx.shatter_ice(p.structures_root, Transform3D(bs, pos + n * pillar_height * 0.5), size)
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, pos - n * pillar_height * 0.5),
 		size, "earth", 150.0, -1.0, "pillar")
 	Fx.rise(s, pos + n * pillar_height * 0.5, 0.22)
@@ -145,7 +163,7 @@ func _pillar() -> void:
 			# Out of a wall: shove sideways with a little lift, and let the speed carry.
 			p.launch(n * power)
 			p.velocity.y += 6.0
-			p.no_friction = 0.6
+			p.boost(0.6)
 		p.add_collision_exception_with(s)
 		# If the pillar is destroyed or cleared first, lift the exception as it leaves: the
 		# physics server otherwise keeps the dead body in the list for good (an error a tick).
@@ -163,9 +181,10 @@ func _pillar() -> void:
 func _ramp() -> void:
 	var fwd = p.flat_forward()
 	var res = p.aim_ray(30.0)
+	res = _under_ice(res, 8.0, 30.0)               # a wall of ice: the ramp starts at its foot
 	if res.is_empty() or res.normal.y < 0.5:
 		var top = p.global_position + fwd * 5.0 + Vector3.UP * 2.0
-		res = p.ray(top, top + Vector3.DOWN * 10.0)
+		res = Fx.ray_past_ice(p.structures_root, top, top + Vector3.DOWN * 10.0)
 	# Chain building: standing on your own earth with nothing to aim at but the drop below
 	# (a pillar top, the lip of a ramp), the next ramp starts from your feet and carries on up.
 	var feet: Vector3 = p.feet()
@@ -182,6 +201,8 @@ func _ramp() -> void:
 	var slope_dir = bs * Vector3.FORWARD
 	var thick := 0.6
 	var center = res.position + slope_dir * (ramp_length * 0.5) - bs.y * (thick * 0.5) - Vector3.UP * 0.15
+	# Like a pillar, it breaks the ice it comes up through (and its columns do, down to the ground).
+	Fx.shatter_ice(p.structures_root, Transform3D(bs, center), Vector3(ramp_width, thick, ramp_length), res.position.y)
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, center - Vector3.UP * 3.0),
 		Vector3(ramp_width, thick, ramp_length), "earth", 150.0, -1.0, "ramp")
 	Fx.rise(s, center, 0.18)

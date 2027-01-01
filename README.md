@@ -19,27 +19,34 @@ how each element feels.
 Install Godot 4.8 (`winget install GodotEngine.GodotEngine`), then run `play.bat`, or open the
 folder in Godot and press Play.
 
-Keys: WASD move, Space jump, Ctrl slide, mouse buttons / Q / E abilities, 1-5 change element,
-Backspace restart run, H show controls.
+Keys: WASD move, Space jump, Ctrl slide, mouse buttons / Q / E abilities,
+Backspace restart run, R respawn (during a time trial: back to the last gate passed, clock still
+running), H show controls. The hero picked on the home screen stays the hero; for testing,
+`-- --devkeys` lets 1-5 switch element.
 
 **Controller** (Xbox names; works beside keyboard and mouse, prompts follow the one used last):
 
 | Button | Does | Button | Does |
 |---|---|---|---|
 | Left stick | Move (half tilt walks) | Right stick | Look |
-| A or LB | Jump | B | Slide |
+| A or LB | Jump | B or L3 | Slide |
 | RT | Ability 1 | LT | Ability 2 |
-| RB | Ability 3 | R3 | Ability 4 (Ice), guard (Water's ultimate) |
-| Y | Ultimate | X | Clear builds |
-| D-pad left / right | Previous / next element | D-pad up / down | Infinite energy / respawn |
-| View | Restart run | L3 | Show controls |
-| Start | Pause menu | | In menus: d-pad or left stick, A select, B back |
+| RB | Ability 3 | X | Ability 4 (Ice) |
+| Y | Ultimate | R3 | Guard (Water's ultimate) |
+| View | Restart run | Start | Pause menu (also Respawn and Infinite energy) |
+| D-pad up | Show controls | D-pad down | Clear builds |
+
+Menus: d-pad or left stick, A select, B back. Rumble is on by default (hard landings, launches,
+the ultimate, course gates and the finish). Aim assist (Off / Light / Strong, Light by default,
+controller only) moves a near miss onto its target when an ability fires, and slows and gently
+draws the right stick near a target: high rock and walls for Water, ice for Fire and Earth,
+water for Ice.
 
 With a controller, A on a text field (your name, an address) opens an on-screen keyboard: A types,
 X deletes, Y switches capitals, B or DONE closes it. On a real keyboard you just type.
 
 Every button can be changed on the Controls page (CONTROLLER tab, two per action). Look
-sensitivity, dead zone, invert and vibration are in Settings, CONTROLLER tab. The default layout
+sensitivity, dead zone, invert, aim assist and vibration (with strength) are in Settings, CONTROLLER tab. The default layout
 is the table in `scripts/input/pad_table.gd`; turn speeds and the response curve are at the top
 of `scripts/player.gd`. `tools/controller_check.gd` tests all of it with made-up controller events.
 
@@ -47,12 +54,16 @@ The game opens on a home screen: pick a hero, a skin and a map, change settings 
 bindings, then Play. Esc in the game opens the pause menu, which also
 has **Change map** (M goes straight to the next one); it is greyed out online, where everybody plays
 on the host's map, and in the tutorials. Settings are kept in
-`user://settings.cfg`. `-- --hometheme=a|b|c` tries the three home screen looks; direct-launch
+`user://settings.cfg`. The title card (b) is the default home
+screen; `-- --hometheme=a|b|c` tries the three looks (`MENU_ROW` in `scripts/ui/home/home.gd` picks
+one of three button layouts for the title card). The first Play offers the tutorial once. direct-launch
 flags (`--solo`, `--host`, `--join=`, `--map=`, `--selftest`, `--run=`) skip the home screen.
 
 **Tutorial** on the home screen teaches the chosen hero step by step: do the thing to go on, hold
-Tab (View on a controller) to skip a step. `-- --tutorial` or `-- --tutorial=fire` starts one directly. The words and the
-order of the steps are in `scripts/tutorial/steps.gd`.
+Tab (View on a controller) to skip a step. It runs on its own small map, the Practice Court
+(`scripts/world/training/world.gd`, not in the map list): falling off puts you back at the lesson.
+`-- --tutorial` or `-- --tutorial=fire` starts one directly. The words (each hero teaches in their
+own voice) and the order of the steps are in `scripts/tutorial/steps.gd`.
 
 ## Play together (Windows, 2 to 8 players)
 
@@ -74,7 +85,9 @@ If the host leaves, everyone drops back to solo play and keeps what was built; a
 host a new game. Everybody plays on the host's map (a guest on another map switches to it
 when joining; the map cannot be changed in the middle of a game). Built terrain is shared: what one player builds, everyone can stand on, melt,
 freeze or break. Time trials stay personal: each player races their own clock, and restarting
-a run only clears your own builds. Play Together is closed while a tutorial is running (F1 says
+a run only clears your own builds. Pickups are shared: one player taking one removes it for
+everyone until it regrows, and the host restarting the run puts them all back. Two players with the
+same name show as "Sam" and "Sam (2)". Play Together is closed while a tutorial is running (F1 says
 so): finish or leave the tutorial first. With many players building at once the host keeps the
 world at the 220-piece cap by breaking the oldest pieces.
 

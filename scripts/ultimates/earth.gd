@@ -45,8 +45,11 @@ var slope_allow := 1.2            # extra rise accepted per metre ahead (so stee
 var look_ahead := 0.28            # s: the ground is read this far ahead so climbs start early
 var ground_reach := 3.2           # m: ground further below the ride height than this is "no ground" (falling)
 var swallow_reach := 0.3          # s: built earth this far ahead (at the current speed, at least 3 m) is swallowed
-var deflect_speed := 20.0         # m/s along an obstacle met at a full glancing angle (scaled down toward square-on)
-var deflect_min := 0.15           # share of that used when met dead centre, to slip off a post
+var wall_turn := 7.0              # rad/s: meeting a wall, the wave swings round to run along it
+var wall_memory := 0.35           # s the wall is remembered after the last touch (so the steering does not turn back into it)
+var stuck_speed := 3.0            # m/s: slower than this against something ...
+var stuck_time := 0.6             # ... for this long (a dead-end corner), the tide breaks: the ult ends cleanly
+var ridge_headroom := 0.5         # m of free space needed above a ridge piece: under a build or an arch it is left out
 var smash_ahead := 2.5            # m: ice is shattered around a point this far ahead...
 var smash_radius := 3.6           # ...within this radius
 var fov_extra := 4.0              # deg of extra field of view at full surf speed
@@ -91,6 +94,9 @@ var _no_launch := false
 var _linger_t := 0.0
 var _was_riding := false
 var _fov := 0.0
+var _wall_n := Vector3.ZERO
+var _wall_t := 0.0
+var _stuck_t := 0.0
 
 
 func title() -> String:
@@ -194,6 +200,11 @@ func physics(delta: float) -> void:
 	if absf(iv.x) > 0.1:
 		want_dir = want_dir.rotated(Vector3.UP, -iv.x * deg_to_rad(strafe_angle))
 	braking = iv.y > 0.5
+	_wall_t -= delta
+	if _wall_t > 0.0 and want_dir.dot(_wall_n) < 0.0:
+		# a wall is there: he can steer along it or away from it, never into it
+		var slid := want_dir - _wall_n * want_dir.dot(_wall_n)
+		want_dir = slid.normalized() if slid.length() > 0.2 else _dir
 	var ang := _dir.signed_angle_to(want_dir, Vector3.UP)
 	var turn_step := steer_rate * delta
 	_dir = _dir.rotated(Vector3.UP, clampf(ang, -turn_step, turn_step))
@@ -246,18 +257,40 @@ func physics(delta: float) -> void:
 	# ---- something solid in the way: wash along it instead of grinding against it ----
 	# (a lantern post, a tree, the corner of a wall: the tide parts around it; a wall met
 	# square-on still stops it, and steering away is up to him)
-	if elapsed > 0.2 and p.is_on_wall() and along < surf_speed * 0.5:
+	# The tide swings round to run ALONG a wall it meets (toward the side he is looking, or was
+	# already heading), keeping its speed; it never grinds to a halt with the camera in the rock.
+	if elapsed > 0.2 and p.is_on_wall():
 		var wn: Vector3 = p.get_wall_normal()
 		wn.y = 0.0
 		if wn.length() > 0.3:
-			wn = wn.normalized()
-			var tangent := _dir - wn * _dir.dot(wn)
-			if tangent.length() < deflect_min:
-				# dead centre: lean to the side he is steering toward (or the right)
-				var side := _dir.cross(Vector3.UP)
-				tangent = side * (deflect_min * (-1.0 if lean > 0.05 else 1.0))
-			v.x += tangent.x * deflect_speed
-			v.z += tangent.z * deflect_speed
+			_wall_n = wn.normalized()
+			_wall_t = wall_memory
+	if _wall_t > 0.0:
+		var into := _dir.dot(_wall_n)
+		if into < 0.0:
+			var tangent := _dir - _wall_n * into
+			if tangent.length() < 0.25:
+				# met square-on: the side he is looking toward, else the side he was leaning
+				tangent = _wall_n.cross(Vector3.UP)
+				var pick: float = tangent.dot(p.flat_forward())
+				if absf(pick) < 0.1:
+					pick = -lean
+				if pick < 0.0:
+					tangent = -tangent
+			_dir = _dir.slerp(tangent.normalized(), minf(1.0, wall_turn * delta))
+			_dir.y = 0.0
+			_dir = _dir.normalized()
+			v.x = _dir.x * maxf(speed, brake_speed)
+			v.z = _dir.z * maxf(speed, brake_speed)
+			speed = maxf(speed, brake_speed)
+	# A dead end (a corner, a pocket in the rock): the tide breaks and the ult ends cleanly.
+	var real_speed := Vector2(step.x, step.z).length() / maxf(delta, 0.001)
+	_stuck_t = _stuck_t + delta if (elapsed > 0.4 and real_speed < stuck_speed) else 0.0
+	if _stuck_t > stuck_time:
+		p.velocity = v
+		_no_launch = true
+		finish()
+		return
 	p.velocity = v
 	p.no_friction = maxf(p.no_friction, 0.2)
 	p.steer_lock = maxf(p.steer_lock, 0.2)
@@ -380,6 +413,11 @@ func _piece(at: Vector3, dir: Vector3) -> void:
 		return                         # never stacked on a ramp, a pillar or ice
 	if _someone_at(hit.position):
 		return                         # never raised under or into a player (anyone's)
+	# Something over this spot that the piece would rise into or through (a build that sits
+	# above the ground: an ice path, a bridge of ramps; or an arch of the map): left out.
+	var over: Dictionary = p.ray(hit.position + Vector3.UP * 0.3, hit.position + Vector3.UP * (ridge_height + ridge_headroom))
+	if not over.is_empty():
+		return
 	var n: Vector3 = hit.normal
 	var slope := sqrt(maxf(1.0 - n.y * n.y, 0.0)) / maxf(n.y, 0.3)
 	var sink := clampf(snappedf(0.3 + slope * ridge_width * 0.5, 0.5), 0.5, ridge_sink_max)

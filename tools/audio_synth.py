@@ -1,4 +1,5 @@
 """Synthesises every sound in assets/audio/ from scratch (numpy + ffmpeg for the .ogg files).
+The music (music_*.ogg) has its own script, tools/music_synth.py, which uses the writers here.
 
     python tools/audio_synth.py                 # rebuild everything
     python tools/audio_synth.py fire_ wind_     # only sounds whose name starts with one of these
@@ -1330,7 +1331,7 @@ def ult_impact():
     return finish_shot(reverb(_explosion(d, 90, 0.9, 1.0, 50), 1.0, 0.22, 3000), d + 0.3, -11, fade_out=0.2)
 
 
-# ---------------------------------------------------------------- ambience beds and music (stereo)
+# ---------------------------------------------------------------- ambience beds (stereo)
 
 def stereo(make):
     """Two takes of the same recipe (different noise): wide, with nothing that jumps from side to side."""
@@ -1388,44 +1389,6 @@ def amb_cloudrest():
         bells = reverb(bells, 2.0, 0.9, 4000, wrap=True)
         return wind / np.std(wind) + 0.35 * whistle / (np.std(whistle) + 1e-9) + 0.22 * bells / (np.std(bells) + 1e-9)
     return finish_loop(stereo(side), -24)
-
-
-@sound("music_theme.ogg")
-def music_theme():
-    """One slow looping theme in D: four pad chords, a kalimba figure over them, a low pulse.
-    64 seconds. It breathes out to silence at the very end and back in at the start: the loop
-    point sits in that silence (Vorbis leaves a faint tick when a sustained chord crosses it)."""
-    bar = 8.0
-    chords = [
-        ([D4 / 2, A4 / 2, E4, FS4, A4], [FS5, A5, B5, D6, A5, FS5]),        # Dadd9
-        ([B4 / 4, FS4 / 2, D4, FS4, A4], [D5, FS5, A5, B5, FS5, D5]),       # Bm7
-        ([D4 / 2 * 4 / 3, D4, B4 / 2, D4, 391.995], [B4, D5, E5, A5, D5, B4]),   # G (G2 D3 B3 D4 G4)
-        ([A4 / 4, E4 / 2, 277.18, E4, A4], [E5, A5, B5, E6, A5, E5]),       # A
-    ]
-    d = bar * len(chords) * 2
-    n = n_of(d)
-    t_bar = tt(bar + 3.0)
-    env = np.minimum(t_bar / 2.5, 1.0) * np.minimum((bar + 3.0 - t_bar) / 3.0, 1.0)   # bars overlap and cross-fade
-
-    def side():
-        pad = np.zeros(n)
-        pluck = np.zeros(n)
-        bass = np.zeros(n)
-        for rep in range(2):
-            for ci, (ch, mel) in enumerate(chords):
-                at = (rep * len(chords) + ci) * bar
-                put(pad, _chord(bar + 3.0, ch, 900 + 250 * rep, 0.01) * env, at, 1.0, True)
-                put(bass, tone(ch[0], 6.0) * decay(6.0, 7.0, 0.4), at, 1.0, True)
-                for k, f in enumerate(mel):
-                    if rep == 0 and k % 2 == 1:
-                        continue      # first pass is sparser
-                    put(pluck, note(f, 1.6, 0.7), at + 1.0 + k * 1.0 + rng.uniform(-0.02, 0.02), rng.uniform(0.6, 1.0), True)
-        pluck = pluck + 0.35 * np.roll(pluck, n_of(0.375)) + 0.18 * np.roll(pluck, n_of(0.75))
-        x = pad / np.std(pad) + 0.55 * pluck / np.std(pluck) + 0.5 * bass / np.std(bass)
-        return reverb(x, 2.2, 0.35, 4500, wrap=True)
-    t = tt(d)
-    breath = np.sin(0.5 * np.pi * np.clip(np.minimum(t / 3.0, (d - t) / 4.0), 0.0, 1.0)) ** 2
-    return finish_loop(stereo(side) * breath[:, None], -22, -4, 60.0)
 
 
 # ---------------------------------------------------------------- run

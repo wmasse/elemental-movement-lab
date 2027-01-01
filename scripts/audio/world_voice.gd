@@ -35,9 +35,7 @@ func _ready() -> void:
 	if main.get("world") != null:
 		id = load("res://scripts/world/maps.gd").current_id()
 	set_map(id)
-	var music = audio.loop(Table.MUSIC)
-	if music != null:
-		music.level = 1.0
+	audio.play_music("home" if main.get_node_or_null("Home") != null else "game")
 
 	var structures: Node = main.get_node_or_null("Structures")
 	if structures != null:

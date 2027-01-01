@@ -16,7 +16,7 @@ extends "res://scripts/world/shared/map_kit.gd"
 ##   cloth            element banners on the plaza stones, pennant lines, four kites (no collision)
 ## Course (20 gates, a loop): plaza -> kicker -> North Gate -> round the table mesa -> up the
 ## dune's west flank -> crest -> chute -> salt flats -> oasis -> slot canyon (south mouth, east
-## bend, west bend) -> the Needle's staircase (islands 4, 9, 14, 19, 24) -> dive -> plaza.
+## bend, west bend) -> the Needle's staircase (every third island) -> dive -> plaza.
 ## The layout is drawn from _rng; all later detail (rock slabs, drips, flora, ruins, cloth) from
 ## _rng2, so adding detail never moves a rock.
 ## Public: spawn_point(), course_points(), course_is_loop(), course_medals(), height_at(x, z).
@@ -134,8 +134,10 @@ func course_points() -> Array:
 	pts.append(_gate(-91.5, 41, 1.5))                       # the slot's east bend
 	pts.append(_gate(-108.5, -5, 1.5))                      # the west bend, past the chockstone
 	# the Needle's staircase, joined at the island that hangs over the slot's north mouth:
-	# every fifth island, so each gate is in plain view of the last and well clear of the rim
-	for i in [4, 9, 14, 19, 24]:
+	# every third island, a fifth of the way round at a time, so the line winds round the Needle in
+	# one steady curve (every fifth one doubled back 135 degrees at each gate, across the Needle's
+	# foot), each gate is in plain view of the last, and the top one faces the dive
+	for i in [4, 7, 10, 13, 16, 19, 22, 24]:
 		if i < _islands.size():
 			pts.append(_islands[i] + Vector3(0, 1.5, 0))
 	pts.append(Vector3(-30, 1.5, -36))                          # the dive back down
@@ -1396,7 +1398,7 @@ func _scatter_flora() -> void:
 				Vector3(q.x + cos(a1) * r, -0.4, q.y + sin(a1) * r), Vector3.UP, false)
 	# cairns: small trail markers beside the ground gates, on the outside of the line
 	var pts := course_points()
-	for gi in [3, 7, 8, 10, 18]:
+	for gi in [3, 7, 8, 10, pts.size() - 2]:
 		if gi >= pts.size():
 			continue
 		var c: Vector3 = pts[gi]
@@ -1635,7 +1637,14 @@ func _commit_cloth() -> void:
 	add_child(mi)
 
 
-## Set from full laps run by tools/course_bot_*.gd with each element (88 to 118 s): bronze is
-## within reach of the slowest kit driven carefully, gold asks for a quick kit driven well.
-func course_medals() -> Array:
-	return [75.0, 100.0, 120.0]
+## Gold, silver, bronze for each hero, from the best clean lap of their own bot (tools/course_bot_*.gd,
+## six laps each: earth 124, ice 97, air 61, fire 93, water 68 s). Bronze is 1.35 times that, silver
+## 1.05 times, gold 0.85: it asks for a better line than the bot finds.
+func course_medals() -> Dictionary:
+	return {
+		"earth": [105.0, 130.0, 167.0],
+		"ice": [82.0, 102.0, 131.0],
+		"air": [52.0, 64.0, 82.0],
+		"fire": [79.0, 98.0, 126.0],
+		"water": [58.0, 71.0, 92.0],
+	}

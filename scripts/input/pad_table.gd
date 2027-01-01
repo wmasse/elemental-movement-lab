@@ -7,39 +7,36 @@ extends RefCounted
 ##   "j:<JoyButton>"   a button        "t:<JoyAxis>"   a trigger (4 = left, 5 = right)
 ## The sticks are fixed: left moves, right looks. Start is fixed: it opens the pause menu.
 ##
-## Why it looks like this: everything used at speed is under a finger that never leaves the
-## sticks (bumpers, triggers, stick click), because the camera has to keep turning while you
-## jump and cast. A also jumps and B slides, where most games put them. Two actions can share a
-## button only if they can never both apply (see SHARED).
+## Why it looks like this: jump is on A and also on LB, and slide on B and also the left stick
+## click, so both can be done without taking the right thumb off the camera (the "bumper jumper"
+## habit). The two main abilities are on the triggers (mouse buttons), the third on RB, the
+## ultimate on Y. The rarer things sit out of the way. Developer switches (infinite energy,
+## respawn) have no button: they are in the pause menu. Two actions can share a button only if
+## they can never both apply (see SHARED).
 
 const START := JOY_BUTTON_START
 
 ## [action, label, [default tokens, at most two]] in menu order (two columns on the page).
 const ACTIONS := [
 	["jump", "Jump", ["j:0", "j:9"]],                # A, LB
-	["slide", "Slide", ["j:1"]],                     # B
+	["slide", "Slide", ["j:1", "j:7"]],              # B, L3
 	["ability_1", "Ability 1", ["t:5"]],             # RT (held: jet, ice path, swing)
-	["ability_2", "Ability 2", ["t:4"]],             # LT (held: glide, zip)
+	["ability_2", "Ability 2", ["t:4"]],             # LT (held: glide, zip; Water's ultimate: guard)
 	["ability_3", "Ability 3", ["j:10"]],            # RB
-	["ability_4", "Ability 4", ["j:8"]],             # R3 (Ice only)
+	["ability_4", "Ability 4", ["j:2"]],             # X (Ice only)
 	["ultimate", "Ultimate", ["j:3"]],               # Y
 	["ult_guard", "Ultimate: guard", ["j:8"]],       # R3 (Water's ultimate only)
-	["el_prev", "Previous element", ["j:13"]],       # D-pad left
-	["el_next", "Next element", ["j:14"]],           # D-pad right
 	["restart_run", "Restart run", ["j:4"]],         # View
-	["respawn", "Respawn", ["j:12"]],                # D-pad down
-	["clear_builds", "Clear builds", ["j:2"]],       # X
-	["toggle_energy", "Infinite energy", ["j:11"]],  # D-pad up
-	["toggle_help", "Show controls", ["j:7"]],       # L3
-	["el_1", "Switch to Earth", []], ["el_2", "Switch to Ice", []], ["el_3", "Switch to Air", []],
-	["el_4", "Switch to Fire", []], ["el_5", "Switch to Water", []],
+	["clear_builds", "Clear builds", ["j:12"]],      # D-pad down
+	["toggle_help", "Show controls", ["j:11"]],      # D-pad up
+	["respawn", "Respawn", []],                      # pause menu (may be bound here)
 ]
 ## Pairs that may sit on one button: Ability 4 exists only in the Ice kit, the guard only in
 ## Water's ultimate.
 const SHARED := [["ability_4", "ult_guard"]]
 
 ## Actions that exist only for the controller (made by settings.gd, polled by player.gd).
-const OWN_ACTIONS := ["el_prev", "el_next", "look_left", "look_right", "look_up", "look_down"]
+const OWN_ACTIONS := ["look_left", "look_right", "look_up", "look_down"]
 ## Stick directions: action -> [axis, sign].
 const STICKS := {
 	"move_left": [JOY_AXIS_LEFT_X, -1.0], "move_right": [JOY_AXIS_LEFT_X, 1.0],

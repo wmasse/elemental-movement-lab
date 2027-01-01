@@ -9,6 +9,7 @@ extends Control
 
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const Pad = preload("res://scripts/input/pad_table.gd")
+const MouseIcon = preload("res://scripts/ui/home/mouse_icon.gd")
 
 const WIDTH := 716.0
 const HEIGHT := 452.0
@@ -26,7 +27,7 @@ var _tabs: Array = []         # the two tab buttons
 var _holder: Control          # the slots of the tab that is open
 var _slots: Array = []        # [button, action, slot]
 var _listen := -1             # index into _slots while waiting for a key
-var _note: Label
+var _note: MouseIcon.Note      # a Label would print mouse button names as words
 var _back: Button
 var _reset: Button
 
@@ -38,7 +39,14 @@ func setup(the_kit, callbacks: Dictionary) -> void:
 		var b: Button = kit.button(self, TABS[i], Vector2(i * 220.0, 0), Vector2(210, 32), _show_tab.bind(i), 15, "card")
 		b.focus_entered.connect(_show_tab.bind(i))      # moving along the tabs turns the page
 		_tabs.append(b)
-	_note = kit.label(self, "", 13, Vector2(2, HEIGHT - 69.0), kit.ink(0.7), WIDTH - 4.0)
+	_note = MouseIcon.Note.new()
+	_note.font = kit.font
+	_note.fs = kit.fs(13)
+	_note.col = kit.ink(0.7)
+	_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_note.position = Vector2(kit.px(2), kit.px(HEIGHT - 69.0))
+	_note.size = Vector2(kit.px(WIDTH - 4.0), kit.px(28))
+	add_child(_note)
 	_reset = kit.button(self, "RESET TO DEFAULTS", Vector2(200, HEIGHT - 40.0), Vector2(250, 40), _on_reset, 18, "card")
 	_back = kit.button(self, "BACK", Vector2(0, HEIGHT - 40.0), Vector2(180, 40), callbacks["back"], 19, "card")
 	_fill(1 if Settings.pad_mode else 0)
@@ -121,7 +129,30 @@ func _hint() -> void:
 func _refresh() -> void:
 	for i in _slots.size():
 		var e: Array = _slots[i]
-		(e[0] as Button).text = ("press a button" if tab == 1 else "press a key") if i == _listen else _cap_of(e[1], e[2])
+		_set_cap(e[0], ("press a button" if tab == 1 else "press a key") if i == _listen else _cap_of(e[1], e[2]))
+
+
+## A slot's key cap. A mouse button is drawn (the button carries a small canvas for it).
+func _set_cap(b: Button, cap: String) -> void:
+	var art: Control = b.get_node_or_null("Mouse")
+	var mouse := MouseIcon.has(cap)
+	b.text = "" if mouse else cap
+	if art == null:
+		if not mouse:
+			return
+		art = Control.new()
+		art.name = "Mouse"
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		art.set_anchors_preset(Control.PRESET_FULL_RECT)
+		art.draw.connect(func():
+			var fs: int = kit.fs(15)
+			var t: String = art.get_meta("cap", "")
+			var w := MouseIcon.width(kit.font, t, fs)
+			MouseIcon.draw(art, kit.font, Vector2((art.size.x - w) * 0.5, art.size.y * 0.5 + fs * 0.36), t, fs, kit.ink()))
+		b.add_child(art)
+	art.visible = mouse
+	art.set_meta("cap", cap)
+	art.queue_redraw()
 
 
 func _cap_of(act: String, slot: int) -> String:

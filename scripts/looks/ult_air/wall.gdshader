@@ -23,6 +23,7 @@ uniform float near_fade = 7.0;
 uniform vec3 eye_pos = vec3(0.0, -10000.0, 0.0);   // world position of the hero
 uniform float eye_inner = 1.5;
 uniform float eye_outer = 3.2;
+uniform float view_clear = 0.0;   // 1 = seen from inside (her own camera): kept to the edges of the screen
 
 varying float v_y;
 varying float v_h;
@@ -78,6 +79,8 @@ void fragment() {
 	vec3 offv = to_eye - ray * along;
 	offv.y *= 0.7;
 	near *= mix(1.0, smoothstep(eye_inner, eye_outer, length(offv)), step(dist, along - 0.3));
+	vec2 sc = (SCREEN_UV - 0.5) * vec2(2.0, 1.6);
+	near *= mix(1.0, smoothstep(0.7, 1.1, length(sc)) * 0.6, view_clear);
 	float far = clamp((dist - 25.0) / 45.0, 0.0, 1.0);
 	// Thinner in the band level with the hero: the eye.
 	float eye = mix(eye_dim, 1.0, smoothstep(1.6, 3.4, abs(v_y - 0.4)));

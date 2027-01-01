@@ -4,7 +4,8 @@ extends Node
 ##   - walks the menus with the d-pad and the left stick, with a repeat while held. Menus see
 ##     ordinary ui_up / ui_down / ui_left / ui_right steps, so one push is one step
 ##   - A on a text field opens the on-screen keyboard (scripts/ui/home/osk.gd)
-##   - light rumble on a few strong moments in the game (settings: "Vibration")
+##   - rumble on the strong moments: hard landings, launches, the ultimate starting and
+##     landing, course gates and the finish (settings: "Vibration" and its strength)
 ##   - a controller that is unplugged lets go of everything and opens the pause menu
 ## Added by scripts/ui/home/boot.gd, to the home screen and to the game. A, B and Start are
 ## handled by the menus themselves; the camera and movement by scripts/player.gd.
@@ -21,7 +22,13 @@ const HARD_LANDING := 16.0         # m/s downward; a jump on the flat lands at a
 const DIRS := {JOY_BUTTON_DPAD_UP: "ui_up", JOY_BUTTON_DPAD_DOWN: "ui_down",
 	JOY_BUTTON_DPAD_LEFT: "ui_left", JOY_BUTTON_DPAD_RIGHT: "ui_right"}
 ## What shakes: effect event -> [weak motor, strong motor, seconds].
-const RUMBLE := {"slam": [0.25, 0.55, 0.16], "ult_on": [0.35, 0.3, 0.28], "ult_impact": [0.35, 0.65, 0.25]}
+const RUMBLE := {"slam": [0.25, 0.55, 0.16], "geyser": [0.2, 0.4, 0.2], "blast": [0.2, 0.45, 0.14],
+	"ult_on": [0.4, 0.35, 0.3], "ult_impact": [0.45, 0.8, 0.3]}
+const LAUNCH := [0.2, 0.35, 0.16]  # any other sudden throw upward (ramps, pads, rockets)
+const LAUNCH_UP := 12.0            # ... leaving this fast (m/s; a jump is 9.5)
+const LAUNCH_KICK := 10.0          # ... and gaining this much in one tick
+const GATE := [0.35, 0.0, 0.07]    # a course gate
+const FINISH := [0.5, 0.6, 0.45]   # the finish gate
 
 var main
 var device := 0                    # the controller used last
@@ -42,6 +49,11 @@ var _quiet_until := 0
 var _body                          # the player whose effects we listen to
 var _fall := 0.0
 var _was_floor := true
+var _vy := 0.0
+var _passes := 0                   # course gates passed, last seen
+var _result := -100000             # the last finish seen (its time stamp)
+var _last_msec := -100000          # when something last shook
+var _busy_until := 0               # a heavy shake is running until then: a gate tick waits
 
 
 ## Sees every event before any menu can take it. Kept last in the tree by _ready().
@@ -247,9 +259,13 @@ func _first(n: Node) -> Control:
 func rumble(weak: float, strong: float, seconds: float) -> void:
 	if not Settings.pad_mode or not Settings.val("pad_vibration"):
 		return
-	last_rumble = [weak, strong, seconds]
+	var k := float(Settings.val("pad_rumble"))
+	last_rumble = [minf(weak * k, 1.0), minf(strong * k, 1.0), seconds]
+	_last_msec = Time.get_ticks_msec()
+	if strong > 0.1:
+		_busy_until = _last_msec + int(seconds * 1000.0)
 	if device in Input.get_connected_joypads():
-		Input.start_joy_vibration(device, weak, strong, seconds)      # does nothing without motors
+		Input.start_joy_vibration(device, last_rumble[0], last_rumble[1], seconds)      # does nothing without motors
 
 
 func _on_fx(what: String, _args: Array) -> void:
@@ -271,3 +287,22 @@ func _physics_process(_delta: float) -> void:
 		rumble(0.15 + 0.15 * k, 0.2 + 0.35 * k, 0.1 + 0.08 * k)
 	_was_floor = floor_now
 	_fall = -p.velocity.y if not floor_now else 0.0
+	var vy: float = p.velocity.y
+	if vy > LAUNCH_UP and vy - _vy > LAUNCH_KICK and Time.get_ticks_msec() - _last_msec > 200:
+		rumble(LAUNCH[0], LAUNCH[1], LAUNCH[2])
+	_vy = vy
+	_course()
+
+
+## Gates and the finish of the time trial (there is none online or in the tutorials).
+func _course() -> void:
+	var m = main.get("mode")
+	if m == null or not is_instance_valid(m) or m.get("passes") == null:
+		return
+	if m.result_stamp != _result:
+		_result = m.result_stamp
+		if not m.result.is_empty():
+			rumble(FINISH[0], FINISH[1], FINISH[2])
+	elif m.passes > _passes and m.result.is_empty() and Time.get_ticks_msec() >= _busy_until:
+		rumble(GATE[0], GATE[1], GATE[2])
+	_passes = m.passes

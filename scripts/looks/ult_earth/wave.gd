@@ -13,14 +13,14 @@ const SHADER := "res://scripts/looks/ult_earth/wave.gdshader"
 
 # ---- shape (metres) ----
 var hex_radius := 0.55        # column size
-var half_width := 3.6         # the wave reaches this far to either side of the hero
-var rows := 14                # rows of columns along the travel (field length = rows * 0.953 m at this size)
-var rear := -8.0              # the field starts this far behind the hero
-var front_len := 4.2          # bow meets the ground this far ahead
-var back_len := 7.0           # tail has sunk away this far behind
+var half_width := 4.5         # the wave reaches this far to either side of the hero
+var rows := 19                # rows of columns along the travel (field length = rows * 0.953 m at this size)
+var rear := -11.5              # the field starts this far behind the hero
+var front_len := 5.6          # bow meets the ground this far ahead
+var back_len := 10.5           # tail has sunk away this far behind
 var rise_rate := 5.5          # 1/s: how fast the wave comes up under her
 var sink_rate := 3.2          # 1/s: how fast it sinks when it is let go
-var chip_every := 0.09        # s between bow chip bursts while moving fast
+var chip_every := 0.07        # s between bow chip bursts while moving fast
 var max_crest := 3.4          # m: the columns never stand taller than this, whatever the clearance
 
 var amount := 0.0
@@ -154,7 +154,7 @@ func update(delta: float, ground: Vector3, fwd: Vector3, normal: Vector3, cleara
 	var speed: float = _p.velocity.length() if _p != null else 0.0
 	if riding and amount > 0.6 and speed > 12.0 and _chip_t <= 0.0:
 		_chip_t = chip_every
-		_chips(ground, -z, x, speed, 4)
+		_chips(ground, -z, x, speed, 5)
 
 
 func _chips(ground: Vector3, fwd: Vector3, right: Vector3, speed: float, count: int) -> void:
@@ -164,12 +164,12 @@ func _chips(ground: Vector3, fwd: Vector3, right: Vector3, speed: float, count: 
 	var parts := []
 	for i in count:
 		var side := randf_range(-1.0, 1.0)
-		var o := fwd * randf_range(1.6, 3.0) + right * side * half_width * 0.75 + _normal * randf_range(0.6, _crest)
-		# thrown ahead a little faster than the wave so they arc out of the bow and are overtaken
-		var life := randf_range(0.4, 0.6)
-		var travel := fwd * speed * life * randf_range(0.9, 1.15) + right * side * randf_range(1.0, 3.0) \
-				+ Vector3.UP * randf_range(2.0, 4.5)
-		parts.append(EarthFx.chip(o, travel, randf_range(0.2, 0.42), life, randf_range(3.0, 6.0)))
+		var o := fwd * randf_range(2.6, 4.2) + right * side * half_width * 0.8 + _normal * randf_range(0.8, _crest * 1.1)
+		# debris thrown off the curl, ahead of the wave and faster than it: it arcs out in front and is overtaken
+		var life := randf_range(0.45, 0.7)
+		var travel := fwd * speed * life * randf_range(1.15, 1.45) + right * side * randf_range(1.0, 3.5) \
+				+ Vector3.UP * randf_range(1.5, 5.5)
+		parts.append(EarthFx.chip(o, travel, randf_range(0.26, 0.6), life, randf_range(5.0, 9.0)))
 	EarthFx.bits(root, ground, parts)
 
 

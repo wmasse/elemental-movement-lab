@@ -13,6 +13,8 @@ var path_follow := 5.0   # how hard your skating direction is pulled along the p
 var max_pitch := 0.45
 var max_bend := 10.0     # most a path piece may bend from the one before it (degrees), so joints never form a lip
 var sheet_radius := 7.0
+var sheet_life := 16.0
+var sheet_same := 0.6    # aiming within this share of an existing rink's radius renews it; further out adds to it
 var wall_width := 7.0
 var wall_height := 5.0
 var wall_dist := 4.0   # how far ahead of you the stop-wall appears
@@ -67,6 +69,10 @@ func _aim_dir() -> Vector3:
 	return (flat * cos(pit) + Vector3.UP * sin(pit)).normalized()
 
 
+func skating() -> bool:
+	return trailing
+
+
 func physics(delta: float) -> void:
 	dash_cd -= delta
 	if Input.is_action_just_pressed("ability_1"):
@@ -86,7 +92,7 @@ func physics(delta: float) -> void:
 	if Input.is_action_just_pressed("ability_3") and dash_cd <= 0.0 and p.spend(20.0):
 		dash_cd = 0.5
 		since_cast = 0.0
-		p.no_friction = 0.8
+		p.boost(0.8)
 		var d = p.wish_dir
 		if d == Vector3.ZERO:
 			d = p.flat_forward()
@@ -116,7 +122,7 @@ func _extend(delta: float) -> void:
 	while (head - p.feet()).dot(flat) < trail_lead and made < 4:
 		if not p.drain(2.5):
 			trailing = false
-			p.no_friction = 1.0  # glide out instead of stopping dead when the bar runs dry
+			p.boost(1.0)  # glide out instead of stopping dead when the bar runs dry
 			return
 		# Limit how sharply the path can bend from the previous piece.
 		if last_dir != Vector3.ZERO:
@@ -147,7 +153,8 @@ func _extend(delta: float) -> void:
 		last_dir = d2
 		made += 1
 	# The path carries you: skating forward is automatic while you hold it.
-	if p.is_on_floor():
+	# Pressing against it brakes: the push and the pull of the road wait until you let it carry you.
+	if p.is_on_floor() and p.wish_dir.dot(flat) > p.brake_dot:
 		var v = p.hv()
 		if v.dot(flat) < p.ice_speed:
 			v += flat * trail_push * delta
@@ -192,9 +199,24 @@ func _sheet() -> void:
 			return
 	if not p.spend(35.0):
 		return
-	Fx.damage_radius(p.get_tree(), res.position, sheet_radius, 0.0, "ice")
-	Fx.disc_structure(p.structures_root, res.position + Vector3.UP * 0.04, sheet_radius, 0.1, "ice", 16.0, "sheet")
+	var old = _rink_at(res.position)
+	if old != null:
+		old.renew(sheet_life)
+	else:
+		Fx.damage_radius(p.get_tree(), res.position, sheet_radius, 0.0, "ice")
+		Fx.disc_structure(p.structures_root, res.position + Vector3.UP * 0.04, sheet_radius, 0.1, "ice", sheet_life, "sheet")
 	since_cast = 0.0
 	vis_target = res.position
 	IceFx.get_inst().cast_sheet(p, res.position, sheet_radius)
 	p.fx_event("sheet", [res.position, sheet_radius])
+
+
+## The full-size rink already lying around `pos`, if any (anyone's).
+func _rink_at(pos: Vector3):
+	for s in p.get_tree().get_nodes_in_group("ice"):
+		if s.kind != "sheet" or s.dying or s.size.x < sheet_radius * 1.8:
+			continue
+		var l: Vector3 = s.global_transform.affine_inverse() * pos
+		if absf(l.y) < 1.0 and Vector2(l.x, l.z).length() < sheet_radius * sheet_same:
+			return s
+	return null

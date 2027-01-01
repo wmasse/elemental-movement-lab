@@ -39,6 +39,13 @@ extends RefCounted
 ##                                       the heroes look see-through. The map is unaffected.
 ##                                       (Implemented as ink = 0.6 in the roughness channel;
 ##                                       scripts/characters/figure.gd applies it to a rig.)
+##       "fig": bool (false)             HERO MESHES (tools/hero_lib.py): use the ambient occlusion
+##                                       baked in vertex colour R, and allow
+##       "ao": float (0.6)                 how dark the occlusion pools,
+##       "gloss": float (0.0)              a hard highlight for metal / lacquer / leather,
+##       "gloss_size": float (0.12)        its width, "gloss_color": Color (white),
+##       "cam_rim": float (0.0)            a rim on the upper edges as the camera sees them,
+##       "cam_rim_color": Color (white)
 ##       "priority": int (0)             render_priority (transparent sorting)
 ##
 ##   Style.restyle(root)     imported / StandardMaterial3D surfaces under root -> washes
@@ -177,6 +184,8 @@ static func _make(color: Color, opts: Dictionary) -> ShaderMaterial:
 		defs.append("W_TEX")
 	if opts.get("local", false):
 		defs.append("W_LOCAL")
+	if opts.get("fig", false):
+		defs.append("W_FIG")
 	if opts.get("double_sided", false):
 		modes += ", cull_disabled"
 
@@ -208,6 +217,12 @@ static func _make(color: Color, opts: Dictionary) -> ShaderMaterial:
 		m.set_shader_parameter("ink", 0.0)
 	elif opts.get("figure", false):
 		m.set_shader_parameter("ink", 0.6)
+	if opts.get("fig", false):
+		for k in ["gloss", "gloss_size", "gloss_color", "cam_rim", "cam_rim_color"]:
+			if opts.has(k):
+				m.set_shader_parameter(k, opts[k])
+		if opts.has("ao"):
+			m.set_shader_parameter("ao_depth", float(opts["ao"]))
 	if opts.has("priority"):
 		m.render_priority = int(opts["priority"])
 	return m

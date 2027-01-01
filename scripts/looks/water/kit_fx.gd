@@ -65,6 +65,8 @@ func geyser(base: Vector3, grounded: bool) -> void:
 	if grounded:
 		WaterFx.ring(root, base, Vector3.UP, 3.4, 0.5)
 		WaterFx.ring(root, base, Vector3.UP, 2.2, 0.45, 0.12)
+	# (runs for the local player and for the copies of others alike, like all of this file)
+	load("res://scripts/fx.gd").douse(get_tree(), base, 4.0)
 	drops.burst(base + Vector3.UP * 0.3, Vector3.UP, 16, 8.0, 1.1, 0.16)
 
 

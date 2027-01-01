@@ -29,6 +29,8 @@ var swing_accel := 11.0          # forward push along the look direction (m/s^2)
 var swing_max_speed := 30.0      # push stops adding speed here (m/s)
 var overspeed_drag := 10.0       # how fast speed above the cap bleeds off while swinging (m/s^2)
 var swing_pump := 6.0            # extra push from WASD while swinging (m/s^2)
+var swing_lean := 0.5            # A / D bend the heading this much toward that side (0.5 = 27 degrees)
+var swing_brake := 20.0          # pressing back while swinging slows you by this (m/s^2) instead of pushing on
 var attach_hop := 5.0            # upward pop when you attach while standing on the ground (m/s)
 
 # ---- swing: staying off the ground ----
@@ -272,6 +274,8 @@ func physics(delta: float) -> void:
 		var g = p.ray(p.global_position, p.global_position + Vector3.DOWN * 6.0)
 		if not g.is_empty() and g.normal.y > 0.7 and not g.collider.is_in_group("water"):
 			Fx.puddle(p.structures_root, g.position)
+		if not g.is_empty():
+			Fx.soak(p.get_tree(), g.position, 2.6)     # built earth it falls on gets slick
 		if is_instance_valid(fx):
 			if g.is_empty():
 				fx.geyser(p.feet() + Vector3.DOWN * 3.0, false)
@@ -316,13 +320,17 @@ func _swing(delta: float) -> void:
 	var hv := Vector3(v.x, 0, v.z)
 	var sp := hv.length()
 	if sp > 0.5:
-		var ang := hv.signed_angle_to(fwd, Vector3.UP)
+		var side: Vector3 = fwd.cross(Vector3.UP)
+		var toward: Vector3 = (fwd + side * p.wish_dir.dot(side) * swing_lean).normalized()
+		var ang := hv.signed_angle_to(toward, Vector3.UP)
 		hv = hv.rotated(Vector3.UP, ang * (1.0 - exp(-steer_rate * delta)))
 	# 2. Push along the look direction until the cap, plus a little from WASD.
 	var along := hv.dot(fwd)
-	if along < swing_max_speed:
-		hv += fwd * minf(swing_accel * delta, swing_max_speed - along)
 	var wish: Vector3 = p.wish_dir
+	if p.pushing(hv) < p.brake_dot:
+		hv = hv.move_toward(Vector3.ZERO, swing_brake * delta)
+	elif along < swing_max_speed:
+		hv += fwd * minf(swing_accel * delta, swing_max_speed - along)
 	if wish != Vector3.ZERO and hv.length() < swing_max_speed:
 		hv += wish * swing_pump * delta
 	v.x = hv.x

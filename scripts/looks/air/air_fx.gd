@@ -270,6 +270,8 @@ static func jump(root: Node, feet: Vector3, vel: Vector3) -> void:
 static func dash(root: Node, from: Vector3, dir: Vector3, speed: float) -> void:
 	var b := facing(dir)
 	var fx = _spawn(root, Transform3D(b, from), 0.9)
+	# while it hangs there, the wake is wind for everybody else (see gusts.gd)
+	load("res://scripts/gusts.gd").mark(fx, from, from + dir.normalized() * clampf(speed * 0.42, 8.0, 14.0), 2.6)
 	# The gates: rings stand in the plane across the dash (ring local Y = dash direction).
 	var gate := Node3D.new()
 	gate.basis = Basis(Vector3.RIGHT, -PI * 0.5)

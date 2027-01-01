@@ -14,6 +14,10 @@ var air_dashes := 2      # dashes allowed before touching the ground again
 var dashes_left := 2
 var dash_cd := 0.0
 var gliding := false
+var dash_wind := 0.0     # seconds the last gust still blows along with you (dries what it passes)
+var wind_from := Vector3.ZERO
+var wind_t := 0.0
+var storm_t := 0.0       # time to the next drying tick of the Eye of the Storm
 
 # ---- visuals only (see scripts/looks/air/) ----
 const AirFx = preload("res://scripts/looks/air/air_fx.gd")
@@ -31,7 +35,7 @@ func help() -> Array:
 	return [
 		"Space      Double and triple jump in mid-air",
 		"LMB        Gust dash: fling yourself exactly where you look",
-		"RMB (hold) Glide: float forward and fall slowly",
+		"RMB (hold) Glide: fall slowly and float where you steer",
 		"Q / Shift  Updraft: a column of rising air where you aim. Lasts 8 seconds",
 	]
 
@@ -126,6 +130,7 @@ func air_jump() -> bool:
 		var sp = maxf(p.hv().length() + air_jump_push, 8.0)
 		p.set_hv(p.hv().lerp(p.wish_dir * sp, 0.6))
 	AirFx.jump(p.get_parent(), p.feet(), p.velocity)
+	Fx.wind(p.get_tree(), p.feet(), p.feet() + Vector3.DOWN * 1.5, 2.0, 0.3)
 	p.fx_event("jump", [p.feet(), p.velocity])
 	return true
 
@@ -145,20 +150,41 @@ func physics(delta: float) -> void:
 			dashes_left -= 1
 		dash_cd = 0.35
 		since_cast = 0.0
-		p.no_friction = 0.5
+		p.boost(0.5)
 		var d = p.cam_forward()
 		p.velocity = d * maxf(p.velocity.length() + 5.0, dash_speed)
+		dash_wind = 0.35
+		wind_from = p.global_position
+		wind_t = 0.1
 		AirFx.dash(p.get_parent(), p.global_position, d, p.velocity.length())
 		p.fx_event("dash", [p.global_position, d, p.velocity.length()])
+
+	# The gust dries what it passes over: about half a puddle per pass.
+	if dash_wind > 0.0:
+		dash_wind -= delta
+		wind_t -= delta
+		if wind_t <= 0.0:
+			wind_t = 0.1
+			Fx.wind(p.get_tree(), wind_from, p.global_position, 2.4, 0.17)
+			wind_from = p.global_position
+
+	# The Eye of the Storm dries what its column stands on, as fast as an updraft does.
+	storm_t -= delta
+	if storm_t <= 0.0 and p.ult and p.ult.is_active() and p.ult.ult and p.ult.ult.has_method("cyclone_info"):
+		storm_t = 0.25
+		var eye: Dictionary = p.ult.ult.cyclone_info()
+		if eye.active:
+			Fx.wind(p.get_tree(), Vector3(eye.pos.x, eye.bottom, eye.pos.z), eye.pos, eye.radius, 0.13)
 
 	var can_glide: bool = gliding or p.infinite_energy or p.energy >= 5.0  # needs a little energy to start
 	gliding = Input.is_action_pressed("ability_2") and not p.is_on_floor() and can_glide and p.drain(8.0 * delta)
 	vis_mode = "glide" if gliding else ""
 	if gliding:
 		p.velocity.y = maxf(p.velocity.y, -glide_fall)
-		var f = p.flat_forward()
+		# The glide pushes the way you steer; with no key held you hang there instead of flying off.
+		var f = p.wish_dir
 		var v = p.hv()
-		if v.dot(f) < glide_speed:
+		if f != Vector3.ZERO and v.dot(f) < glide_speed:
 			p.set_hv(v + f * 14.0 * delta)
 
 	if Input.is_action_just_pressed("ability_3"):

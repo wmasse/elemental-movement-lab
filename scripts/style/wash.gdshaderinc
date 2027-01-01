@@ -1,6 +1,9 @@
 // "Line & Wash" surface shader body. NOT a complete shader: style.gd prepends
 // `shader_type spatial;`, the render_mode line and the #defines for each variant
-// (W_ALPHA, W_VCOL, W_GRAD, W_GRAD_WORLD, W_TEX, W_LOCAL).
+// (W_ALPHA, W_VCOL, W_GRAD, W_GRAD_WORLD, W_TEX, W_LOCAL, W_FIG).
+// W_FIG = hero figures (tools/hero_lib.py meshes): vertex colour R is baked ambient occlusion,
+// which pools a darker wash in the folds and pulls them into the shadow band; plus an optional
+// hard highlight for glossy materials and a rim that follows the camera.
 
 global uniform vec4 style_shadow_tint;   // colour (linear) that unlit areas are multiplied by
 global uniform vec4 style_horizon;
@@ -21,6 +24,16 @@ uniform float band_soft = 0.035;   // softness of the band steps
 uniform float shade = 1.0;         // 0 = no shading at all (flat), 1 = full
 uniform float edge_dark = 0.1;     // watercolour "edge darkening" where a tone band ends
 uniform float ink = 1.0;           // 0 = the outline pass skips this surface
+#ifdef W_FIG
+uniform float ao_depth = 0.6;      // how dark the baked occlusion pools
+uniform float ao_band = 0.55;      // how far occlusion pushes a surface toward the shadow band
+uniform float gloss = 0.0;         // strength of the hard highlight (0 = matte cloth)
+uniform float gloss_size = 0.12;   // how wide the highlight is
+uniform vec4 gloss_color : source_color = vec4(1.0);
+uniform float cam_rim = 0.0;       // rim on the upper edges as seen from the camera
+uniform vec4 cam_rim_color : source_color = vec4(1.0);
+varying float v_ao;
+#endif
 #ifdef W_TEX
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_enable;
 #endif
@@ -72,6 +85,10 @@ void fragment() {
 	base *= texture(tex, UV);
 #endif
 	vec3 col = base.rgb;
+#ifdef W_FIG
+	v_ao = COLOR.r;
+	col *= mix(vec3(1.0), style_shadow_tint.rgb * vec3(0.78, 0.74, 0.86), (1.0 - v_ao) * ao_depth);
+#endif
 
 	// Wash variation ("pigment turbulence"): broad pooled patches plus a finer mottle.
 	float n1 = w_noise(v_np * vec3(0.23, 0.55, 0.23));
@@ -88,6 +105,11 @@ void fragment() {
 	// Unlit base tone (cool shadow); the light() pass adds the rest.
 	vec3 amb = mix(vec3(1.0), style_shadow_tint.rgb, shade);
 	vec3 em = col * amb + glow_color.rgb * glow;
+#ifdef W_FIG
+	float c_fr = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float c_up = smoothstep(-0.15, 0.55, NORMAL.y + NORMAL.x * 0.25);
+	em += cam_rim_color.rgb * (cam_rim * smoothstep(0.62, 0.76, c_fr) * c_up * v_ao);
+#endif
 	EMISSION = em;
 
 #ifdef W_ALPHA
@@ -101,6 +123,9 @@ void fragment() {
 
 void light() {
 	float ndl = dot(NORMAL, LIGHT);
+#ifdef W_FIG
+	ndl -= (1.0 - v_ao) * ao_band;
+#endif
 	float b0 = smoothstep(-band_soft, band_soft, ndl);
 	float b1 = smoothstep(band_edge - band_soft, band_edge + band_soft, ndl);
 	float s = b0 * band_mid + b1 * (1.0 - band_mid);
@@ -118,4 +143,11 @@ void light() {
 	// Rim: a lighter lick of the wash on grazing edges, only where the light reaches.
 	float fres = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	DIFFUSE_LIGHT += LIGHT_COLOR / PI * rim_color.rgb * (rim * smoothstep(0.6, 0.72, fres) * b0 * att);
+#ifdef W_FIG
+	if (gloss > 0.0) {
+		float nh = max(dot(NORMAL, normalize(LIGHT + VIEW)), 0.0);
+		float hl = smoothstep(1.0 - gloss_size, 1.0 - gloss_size * 0.82, nh);
+		DIFFUSE_LIGHT += LIGHT_COLOR / PI * gloss_color.rgb * (gloss * hl * b0 * att);
+	}
+#endif
 }

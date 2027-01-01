@@ -4,8 +4,9 @@ extends Node3D
 ## it down; when the cliff finally took the monastery, he took the cliff with him.
 ## Patient, dry, unhurried. Never wastes a step, and never takes one back.
 ##
-## The model is assets/characters/earth/earth.glb (built by tools/earth_character_build.py):
-## one skinned mesh on one skeleton. Nothing is baked. Every frame this script blends a few
+## The model is assets/characters/earth/earth.glb (built by tools/earth_character_build.py with
+## tools/hero_lib.py): named parts (torso, head, arms, legs, cloth, prop), each with its own ink
+## hull, all skinned to one skeleton. Materials are set up by Figure.dress. Nothing is baked. Every frame this script blends a few
 ## hand-written poses (stand / run, air, slide, slam dive, Stone Tide surf) by smoothed weights,
 ## layers landing, cast and look overlays on top, solves the legs with two-bone IK to foot
 ## targets, swings the cloth chains (robe skirt, tabards, sash and scarf tails) as damped
@@ -17,6 +18,19 @@ const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.4, "sat": 1.3, "val": 0.95}
 const Figure = preload("res://scripts/characters/figure.gd")
+# Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
+# material's name in the model (Figure.dress); ACCENT is the lit teal of the stone inlays.
+const ACCENT := Color(0.35, 0.95, 0.86)
+const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.22, "cam_rim_color": Color(1.0, 0.86, 0.62)}
+const SHADE := {
+	"teal_hot": {"glow": 0.95, "ao": 0.0},
+	"teal": {"glow": 0.25},
+	"stone_light": {"glow": 0.1, "gloss": 0.22, "gloss_size": 0.05, "gloss_color": Color(1.0, 0.96, 0.88)},
+	"robe_trim": {"gloss": 0.3, "gloss_size": 0.07, "gloss_color": Color(1.0, 0.97, 0.8)},
+	"under": {"glow": 0.08},
+}
+# floor guard: points of the boots and fists that must not pass below the ground (bone space)
+const FOOT_PTS := [Vector3(0, -0.08, -0.31), Vector3(0.07, -0.08, -0.26), Vector3(-0.07, -0.08, -0.26), Vector3(0, -0.08, 0.13)]
 const GLB := "res://assets/characters/earth/earth.glb"
 const ANKLE := 0.08          # ankle height above the sole
 const SIDES := ["R", "L"]
@@ -69,6 +83,7 @@ var bounce_vel := 0.0
 var leg_pts := PackedVector3Array()   # knees and raised feet in pelvis space: the cloth keeps clear of them
 var l1 := 0.39
 var l2 := 0.39
+var grounded := true          # feet on the ground this frame (not the surf wave, not the air)
 
 
 static func load_glb(path: String) -> Node3D:
@@ -88,7 +103,7 @@ func setup(p) -> void:
 	pivot.add_child(rig)
 	for a in rig.find_children("*", "AnimationPlayer", true, false):
 		a.queue_free()
-	Style.restyle(rig)
+	Figure.dress(rig, SHADE, SHADE_BASE)
 	Figure.apply(rig, FIGURE)
 	for mi in rig.find_children("*", "MeshInstance3D", true, false):
 		(mi as MeshInstance3D).extra_cull_margin = 3.0   # the pose leaves the rest-pose bounds
@@ -493,6 +508,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		if c < 0.2 and c + dt >= 0.2:
 			bounce_vel -= 2.5
 
+	grounded = on_floor and not surf
 	_apply(P, dt, vel)
 
 
@@ -580,6 +596,20 @@ func _apply(P: Dictionary, dt: float, vel: Vector3) -> void:
 		leg_pts.append(hip_local.lerp(knee, 0.55))
 		if foot.y > -0.62:
 			leg_pts.append(foot)
+
+	# ---- floor guard: no boot toe, heel or fist below the ground while he stands on it
+	var lift := 0.0
+	if grounded:
+		var low := 0.0
+		var pb := pivot.basis
+		for tag in SIDES:
+			var b_f: int = bi["foot_" + tag]
+			for pt in FOOT_PTS:
+				low = minf(low, (pb * (J[b_f] + M[b_f] * pt + Vector3(0, -0.9, 0))).y + 0.9)
+			var b_h: int = bi["hand_" + tag]
+			low = minf(low, (pb * (J[b_h] + M[b_h] * Vector3(0, -0.16, 0) + Vector3(0, -0.9, 0))).y + 0.9 - 0.1)
+		lift = -low
+	rig.position.y = -0.9 + lift
 
 	_cloth_step(dt, vel, P)
 

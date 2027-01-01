@@ -15,6 +15,9 @@ extends "res://scripts/dev/capture.gd"
 ##   --grid-speed=3           run the game N times faster (same 1/60 s physics step)
 ##   --grid-stacks            only the stacked / timing scenarios (see _stacks())
 ##   --grid-nostacks          skip them
+##   --grid-rules             only the agreed rules between elements (see _rules()): one PASS / FAIL
+##                            row each, and when windowed a set of shots per rule (rule_<name>_<n>.png)
+##   --grid-rule=melt,mud     ...only these
 ##   --grid-site=flat|slope|ledge   where on the map (default flat): "slope" is an open 12-25
 ##                            degree hillside, "ledge" a flat spot with a drop of 3 m or more
 ##                            6 m ahead (the side every step faces and moves toward)
@@ -33,6 +36,7 @@ const TARGETS := [
 	["earth", "pillar"], ["earth", "ramp"],
 	["ice", "path"], ["ice", "wall"], ["ice", "sheet"], ["ice", "frozen"],
 	["air", "updraft"], ["fire", "none"], ["water", "puddle"],
+	["water", "mud"], ["earth", "wetramp"],
 ]
 # Per acting element: [step name, where the player starts: "near" / "on" / "above"].
 const ACTIONS := {
@@ -52,11 +56,15 @@ const BODY_TUNING := ["gravity", "run_speed", "jump_speed", "ground_accel", "gro
 	"infinite_energy", "collision_layer", "collision_mask", "floor_snap_length", "cam_fov", "cam_arm"]
 # Kit variables that are state (timers, flags, counters), not tuning.
 const KIT_STATE := ["since_cast", "build_wait", "ride_wait", "dash_cd", "blast_cd", "jet_off", "mode_time",
-	"since_fling", "ledge_y", "rope_len", "rope_target", "jumps_left", "mantle_left"]
+	"since_fling", "ledge_y", "rope_len", "rope_target", "jumps_left", "mantle_left",
+	"dash_wind", "wind_t", "draught", "fan_over", "wind_left", "storm_t"]
 
 var out_dir := "user://interaction_grid"
 var only_a: Array = []
 var only_b: Array = []
+var only_rules: Array = []
+var rule_fails := 0
+var rule_shots := {}
 var speed := 1
 var headless := false
 var trace := false          # --grid-trace: print the body's position whenever the safety net moves it
@@ -139,6 +147,7 @@ func run() -> void:
 	var stacks_only := false
 	var no_stacks := false
 	var ults_only := false
+	var rules_only := false
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--grid-out="):
 			out_dir = a.substr(11)
@@ -154,6 +163,11 @@ func run() -> void:
 			stacks_only = true
 		elif a == "--grid-nostacks":
 			no_stacks = true
+		elif a == "--grid-rules":
+			rules_only = true
+		elif a.begins_with("--grid-rule="):
+			rules_only = true
+			only_rules = Array(a.substr(12).split(","))
 		elif a == "--grid-ults":
 			ults_only = true
 		elif a.begins_with("--grid-site="):
@@ -169,6 +183,13 @@ func run() -> void:
 	print("GRID | site ", site, " (", site_kind, ") ground 6 m ahead ", snappedf(_ground(site.x, site.z - 6.0) - site.y, 0.01),
 		", 6 m behind ", snappedf(_ground(site.x, site.z + 6.0) - site.y, 0.01))
 
+	if rules_only:
+		await _rules()
+		_save()
+		release_all()
+		print("GRID | rules done, ", rule_fails, " failed")
+		finish()
+		return
 	if ults_only:
 		await _ults()
 		_save()
@@ -331,7 +352,7 @@ func _build(t: Array) -> void:
 			tg.high = o + Vector3(0, 5.0, 1.6)
 			tg.near = o + Vector3(0, 0.95, 5.6)
 			tg.on = o + up * 6.95
-		"ramp":
+		"ramp", "wetramp":
 			var foot := o + Vector3(0, 0, 3.0)
 			var bs := Basis.looking_at(Vector3.FORWARD, up) * Basis(Vector3.RIGHT, deg_to_rad(24.0))
 			var slope: Vector3 = bs * Vector3.FORWARD
@@ -344,6 +365,8 @@ func _build(t: Array) -> void:
 			tg.high = foot + slope * 9.0
 			tg.near = foot + Vector3(0, 0.95, 2.5)
 			tg.on = center + bs.y * 0.3 + up * 1.0
+			if t[1] == "wetramp":
+				s.soak(s.WET_TIME)
 		"path":
 			# four pieces, laid like ice.gd _extend() does on level ground
 			var head := o + Vector3(0, 0.06, 4.0)
@@ -380,8 +403,10 @@ func _build(t: Array) -> void:
 			tg.aim = o + Vector3(0, 0.06, 1.6)
 			tg.near = o + Vector3(0, 0.95, 5.6)
 			tg.on = o + up * 1.02
-		"puddle":
+		"puddle", "mud":
 			tg.node = Fx.puddle(root, o)
+			if t[1] == "mud":
+				tg.node.turn_to_mud()
 			tg.aim = o + Vector3(0, 0.06, 1.6)
 			tg.near = o + Vector3(0, 0.95, 5.6)
 			tg.on = o + up * 1.02
@@ -1044,3 +1069,638 @@ func _ult_drive(u: String, act: String) -> void:
 			await press("ability_3")            # geyser with the arms out
 	await _ult_wait_end(900)
 	release_all()
+
+
+# ---------------------------------------------------------------- the rules between elements
+
+const RULES := ["pillar", "ramp", "melt", "phoenix", "dry", "fan", "drape", "recast", "mud", "douse", "support"]
+
+
+func _rules() -> void:
+	# (not exactly on a seam between ground blocks: a ray along a seam can slip through)
+	site += Vector3(0.31, 0.0, 0.23)
+	site.y = _ground(site.x, site.z)
+	for r in RULES:
+		if only_rules.is_empty() or r in only_rules:
+			print("GRID CASE | rule ", r)
+			await _clear()
+			await call("_rule_" + r)
+			player_camera()
+			_save()
+
+
+func _check(rule: String, what: String, ok: bool, detail: String) -> void:
+	if not ok:
+		rule_fails += 1
+	records.append({"a": "rule", "action": rule, "what": what, "ok": ok, "note": detail})
+	print("GRID RULE | %s | %s | %s | %s" % ["PASS" if ok else "FAIL", rule, what, detail])
+
+
+## Picture number n of a rule, from `from` (relative to what it looks at).
+func _rule_shot(rule: String, at: Vector3, from: Vector3, fov := 55.0) -> void:
+	if headless:
+		return
+	var n: int = rule_shots.get(rule, 0)
+	rule_shots[rule] = n + 1
+	free_camera(at + from, at, fov)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await _shot("%s/rule_%s_%d.png" % [out_dir, rule, n])
+	player_camera()
+
+
+func _alive(group: String, kind := "") -> Array:
+	return get_tree().get_nodes_in_group(group).filter(func(s):
+		return not s.is_queued_for_deletion() and s.get("dying") != true and (kind == "" or s.kind == kind))
+
+
+func _stand(el: String, back: float) -> void:
+	p.set_element(el)
+	var z := site.z + back
+	_put(Vector3(site.x, _ground(site.x, z) + 0.95, z), 0.0, -0.2)
+	await ticks(14)
+	p.energy = p.max_energy
+
+
+func _wall() -> Node3D:
+	var w = Fx.box_structure(p.structures_root, Transform3D(Basis.IDENTITY, site + Vector3.UP * 1.5),
+		Vector3(7.0, 5.0, 0.8), "ice", 1.0, 30.0, "wall")
+	return w
+
+
+## How far the foot of a built rock is from the ground under it (0 = stands on it).
+func _foot_gap(s: Node3D) -> float:
+	var foot: Vector3 = s.global_position - s.global_transform.basis.y * s.size.y * 0.5
+	if s.kind == "ramp":
+		foot = s.global_transform * Vector3(0, s.size.y * 0.5, s.size.z * 0.5)
+	var q := PhysicsRayQueryParameters3D.create(foot + Vector3.UP * 3.0, foot + Vector3.DOWN * 20.0, 1)
+	q.exclude = [s.get_rid()]
+	var hit: Dictionary = get_viewport().world_3d.direct_space_state.intersect_ray(q)
+	return INF if hit.is_empty() else foot.y - hit.position.y
+
+
+## a, b: rock through ice shatters it and stands on the ground.
+func _rule_pillar() -> void:
+	await _rock("pillar", "ability_1")
+
+
+func _rule_ramp() -> void:
+	await _rock("ramp", "ability_2")
+
+
+func _rock(rule: String, action: String) -> void:
+	for over in ["wall", "rink", "path"]:
+		await _clear()
+		await _stand("earth", 9.0)
+		var ice: Array = []
+		match over:
+			"wall":
+				ice = [_wall()]
+			"rink":
+				ice = [Fx.disc_structure(p.structures_root, site + Vector3.UP * 0.04, 7.0, 0.1, "ice", 30.0, "sheet")]
+			"path":
+				await _build(["ice", "path"])
+				ice = [tg.node]
+		await ticks(40)
+		await _aim(site + Vector3.UP * (1.6 if over == "wall" else 0.1))
+		if over != "path":
+			await _rule_shot(rule, site + Vector3.UP * 1.5, Vector3(9, 4, 9))
+		await press(action)
+		await ticks(4)
+		if over == "wall":
+			await _rule_shot(rule, site + Vector3.UP * 1.5, Vector3(9, 4, 9))
+		await ticks(40)
+		if over != "path":
+			await _rule_shot(rule, site + Vector3.UP * 1.5, Vector3(9, 4, 9))
+		var rocks := _alive("earth", rule)
+		var left := ice.filter(func(i): return is_instance_valid(i) and not i.dying).size()
+		var gap := INF if rocks.is_empty() else _foot_gap(rocks[0])
+		_check(rule, over, left == 0 and rocks.size() == 1 and absf(gap) < 0.5,
+			"ice left %d, rocks %d, foot %.2f m from the ground" % [left, rocks.size(), gap])
+
+
+## c: every flame melts.
+func _rule_melt() -> void:
+	# the jet along a rink: a track, not the whole rink
+	var rink = await _rink(6.0)
+	p.set_element("fire")
+	_put(site + Vector3(0, 1.15, 6.0), 0.0, 0.0)
+	await ticks(2)
+	Input.action_press("ability_1")
+	await ticks(36)
+	release_all()
+	await _rule_shot("melt", site, Vector3(5, 9, 9))
+	await ticks(10)
+	var left := _ice_left(rink)
+	_check("melt", "jet across a rink", left > 0.3 and left < 0.97, "ice left %.2f" % left)
+	# hover over one spot
+	rink = await _rink(6.0)
+	await _hover_hop(site + Vector3(0, 1.05, 0.0), "melt")
+	left = _ice_left(rink)
+	await _rule_shot("melt", site, Vector3(5, 9, 9))
+	_check("melt", "hover on a rink", left < 0.995 and left > 0.3, "ice left %.2f, puddles %d" % [left, _alive("water").size()])
+	# afterburner
+	rink = await _rink(6.0)
+	p.set_element("fire")
+	_put(site + Vector3(0, 1.15, 5.0), 0.0, 0.0)
+	await ticks(2)
+	await press("ability_3")
+	await ticks(50)
+	left = _ice_left(rink)
+	_check("melt", "afterburner across a rink", left < 0.97, "ice left %.2f" % left)
+	# blast takes a bite
+	rink = await _rink(6.0)
+	await _stand("fire", 9.0)
+	await _aim(site + Vector3(0, 0.05, 3.0))
+	await press("ability_2")
+	await ticks(30)
+	left = _ice_left(rink)
+	await _rule_shot("melt", site, Vector3(5, 9, 9))
+	_check("melt", "blast on a rink", left < 0.97, "ice left %.2f" % left)
+	# a puddle under the hover boils away
+	await _clear()
+	var pud = Fx.puddle(p.structures_root, site)
+	await ticks(50)
+	var hops := 0
+	while hops < 6 and is_instance_valid(pud) and not pud.dying:
+		await _hover_hop(site + Vector3(0, 1.0, 0.0), "melt" if hops == 0 else "")
+		hops += 1
+	_check("melt", "hover boils a puddle", hops < 4, "gone after %d hovers" % hops)
+	# walls and paths
+	for what in ["wall", "path"]:
+		await _clear()
+		await _build(["ice", what])
+		hops = 0
+		while hops < 6 and is_instance_valid(tg.node) and not tg.node.dying:
+			await _hover_hop(tg.on, "")
+			hops += 1
+		_check("melt", "hover on a " + what, hops < 4, "gone after %d hovers" % hops)
+
+
+## Jump, then hold jump: the hover as it is really used, for about half a second.
+func _hover_hop(from: Vector3, rule: String) -> void:
+	p.set_element("fire")
+	_put(from, 0.0, 0.0)
+	await ticks(6)
+	await press("jump", 3)
+	await ticks(14)
+	Input.action_press("jump")
+	await ticks(16)
+	if rule != "":
+		await _rule_shot(rule, site, Vector3(5, 5, 8))
+	await ticks(14)
+	Input.action_release("jump")
+
+
+func _rink(_r0: float) -> Node3D:
+	await _clear()
+	var s = Fx.disc_structure(p.structures_root, site + Vector3.UP * 0.04, 7.0, 0.1, "ice", 30.0, "sheet")
+	await ticks(50)
+	return s
+
+
+func _ice_left(rink) -> float:
+	if not is_instance_valid(rink) or rink.dying:
+		return 0.0
+	return rink.Drape.left_of(rink.mesh_data, rink.mask) if not rink.mask.is_empty() else 1.0
+
+
+func _phoenix_at(at: Vector3) -> void:
+	p.ult.always_ready = true
+	p.ult.charge = 100.0
+	await _stand("fire", 11.0)
+	await _aim(at)
+	await press("ultimate", 3)
+	await ticks(70)
+	for i in 300:
+		if p.ult.ult == null:
+			break
+		if i % 10 == 0:
+			await _aim(at)
+		else:
+			await ticks(1)
+
+
+func _rule_phoenix() -> void:
+	var rink = await _rink(6.0)
+	var far = Fx.puddle(p.structures_root, site + Vector3(8.5, 0, 0))
+	await _rule_shot("phoenix", site, Vector3(8, 10, 14))
+	await _phoenix_at(site)
+	await ticks(12)
+	await _rule_shot("phoenix", site, Vector3(8, 10, 14))
+	await ticks(60)
+	await _rule_shot("phoenix", site, Vector3(8, 10, 14))
+	_check("phoenix", "dive into a rink", _ice_left(rink) < 0.2, "ice left %.2f" % _ice_left(rink))
+	_check("phoenix", "puddle 8.5 m away", not is_instance_valid(far) or far.dying, _state(far))
+	await _ult_wait_end(900)
+
+
+## d: wind dries water.
+func _rule_dry() -> void:
+	await _clear()
+	var pud = Fx.puddle(p.structures_root, site)
+	await ticks(50)
+	await _rule_shot("dry", site, Vector3(3, 4, 6))
+	var passes := 0
+	while passes < 8 and is_instance_valid(pud) and not pud.dying:
+		await _stand("air", 4.0)
+		await press("ability_1")
+		await ticks(10)
+		if passes == 0:
+			await ticks(12)
+			await _rule_shot("dry", site, Vector3(3, 4, 6))
+		await ticks(20)
+		passes += 1
+		print("GRID | dash ", passes, " dry ", pud.dry if is_instance_valid(pud) else 1.0)
+		p.el.dash_cd = 0.0
+	_check("dry", "gusts over a puddle", passes >= 2 and passes <= 5, "gone after %d passes" % passes)
+	await _clear()
+	pud = Fx.puddle(p.structures_root, site)
+	await ticks(50)
+	Fx.updraft(p.structures_root, site)
+	var t := 0
+	while t < 400 and is_instance_valid(pud) and not pud.dying:
+		await ticks(1)
+		t += 1
+		if t == 70:
+			await _rule_shot("dry", site, Vector3(3, 4, 6))
+	_check("dry", "updraft on a puddle", t > 30 and t < 400, "gone after %.2f s" % (t / 60.0))
+	await ticks(30)
+	# the Eye of the Storm, hovering over it
+	await _clear()
+	pud = Fx.puddle(p.structures_root, site)
+	await ticks(50)
+	p.ult.always_ready = true
+	p.ult.charge = 100.0
+	p.set_element("air")
+	_put(site + Vector3.UP * 1.0, 0.0, 0.0)
+	await ticks(4)
+	await press("ultimate", 3)
+	t = 0
+	while t < 400 and is_instance_valid(pud) and not pud.dying:
+		await ticks(1)
+		t += 1
+	_check("dry", "Eye of the Storm over a puddle", t > 30 and t < 400 and p.ult.ult != null, "gone after %.2f s" % (t / 60.0))
+	p.ult.end_ult(false)
+	await ticks(30)
+	_check("dry", "no mud after wind", _alive("mud").is_empty(), "mud pieces %d" % _alive("mud").size())
+	await _rule_shot("dry", site, Vector3(3, 4, 6))
+
+
+## Gap between a piece and the ground under it, sampled over the whole piece: [lowest, highest, samples].
+func _gaps(s: Node3D) -> Array:
+	var space := get_viewport().world_3d.direct_space_state
+	var lo := INF
+	var hi := -INF
+	var n := 0
+	for i in 24:
+		for k in range(1, 9):
+			var ang := i * TAU / 24.0
+			var at: Vector3 = s.global_transform * (Vector3(cos(ang), 0, sin(ang)) * s.size.x * 0.5 * k / 8.0)
+			var q := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 4.0, at + Vector3.DOWN * 6.0, 1)
+			q.hit_back_faces = false
+			var skip: Array[RID] = []
+			for g in _alive("ice") + _alive("water") + _alive("mud"):
+				if g != s:
+					skip.append(g.get_rid())
+			q.exclude = skip
+			q.from += Vector3(0.013, 0, 0.007)     # (not exactly along a seam between triangles)
+			q.to += Vector3(0.013, 0, 0.007)
+			var on: Dictionary = space.intersect_ray(q)
+			if on.is_empty() or on.collider != s:
+				continue
+			q.exclude = skip + [s.get_rid()]
+			var under: Dictionary = space.intersect_ray(q)
+			var gap: float = 99.0 if under.is_empty() else on.position.y - under.position.y
+			lo = minf(lo, gap)
+			hi = maxf(hi, gap)
+			n += 1
+	return [lo, hi, n]
+
+
+## e: rinks and puddles follow the ground, whatever it is.
+func _rule_drape() -> void:
+	var keep := site
+	for where in ["flat", "slope", "ledge"]:
+		site = _find_site() if where == "flat" else _find_rough_site(where)
+		for what in ["sheet", "puddle"]:
+			await _clear()
+			_put(site + Vector3(0, 3, 12), 0.0, 0.0)
+			# on a ledge, lay it so that part of it would hang over
+			var at := site + (Vector3(0, 0, -1.5) if where == "ledge" else Vector3.ZERO)
+			at.y = _ground(at.x, at.z)
+			var s
+			if what == "sheet":
+				s = Fx.disc_structure(p.structures_root, at + Vector3.UP * 0.04, 7.0, 0.1, "ice", 30.0, "sheet")
+			else:
+				s = Fx.puddle(p.structures_root, at)
+			await ticks(50)
+			var g := _gaps(s)
+			await _rule_shot("drape", at, Vector3(9, 5, 9) if what == "sheet" else Vector3(4, 2.5, 4))
+			_check("drape", "%s on %s" % [what, where], g[2] > 20 and g[0] > -0.02 and g[1] < 0.35,
+				"%.2f to %.2f m above the ground at %d points, tilt %.0f deg" % [g[0], g[1], g[2],
+				rad_to_deg(s.global_transform.basis.y.angle_to(Vector3.UP))])
+	site = keep
+
+
+## f: one rink, renewed.
+func _rule_recast() -> void:
+	await _clear()
+	await _stand("ice", 9.0)
+	await _aim(site)
+	await press("ability_4")
+	await ticks(60)
+	var first := _alive("ice", "sheet")
+	if first.is_empty():
+		_check("recast", "first cast", false, "no rink")
+		return
+	var s = first[0]
+	Fx.heat(get_tree(), site + Vector3(2, 0.1, 0), site + Vector3(-2, 0.1, 0), 2.0, 2.0)
+	s.age = 13.5
+	await ticks(5)
+	var before := _ice_left(s)
+	await _rule_shot("recast", site, Vector3(6, 8, 10))
+	p.energy = p.max_energy
+	await _aim(site)
+	await press("ability_4")
+	await ticks(8)
+	await _rule_shot("recast", site, Vector3(6, 8, 10))
+	await ticks(40)
+	await _rule_shot("recast", site, Vector3(6, 8, 10))
+	var now := _alive("ice", "sheet")
+	_check("recast", "same spot", now.size() == 1 and now[0] == s and s.age < 2.0 and _ice_left(s) > 0.99,
+		"rinks %d at %s, age %.1f of %.0f s, ice %.2f -> %.2f" % [now.size(), now.map(func(r): return _r(r.global_position - site)),
+		s.age, s.lifetime, before, _ice_left(s)])
+	# half beside it: a second rink, and the first gives way where they overlap
+	var side := site + Vector3(6.0, 0, 0)
+	side.y = _ground(side.x, side.z)
+	p.energy = p.max_energy
+	await _aim(side)
+	await press("ability_4")
+	await ticks(60)
+	await _rule_shot("recast", site + Vector3(3, 0, 0), Vector3(6, 10, 12))
+	_check("recast", "overlapping", _alive("ice", "sheet").size() == 2 and _ice_left(s) < 0.95,
+		"rinks %d, first keeps %.2f" % [_alive("ice", "sheet").size(), _ice_left(s)])
+
+
+## g: water on earth is slick, and dries.
+func _rule_mud() -> void:
+	await _clear()
+	var pud = Fx.puddle(p.structures_root, site)
+	await ticks(50)
+	await _rule_shot("mud", site, Vector3(3, 4, 6))
+	pud.age = pud.lifetime - 0.02
+	await ticks(6)
+	var became: bool = is_instance_valid(pud) and pud.element == "mud"
+	await ticks(40)
+	await _rule_shot("mud", site, Vector3(3, 4, 6))
+	_check("mud", "a dried puddle leaves mud", became, _state(pud))
+	if became:
+		p.set_element("earth")
+		_put(site + Vector3.UP * 0.97, 0.0, 0.0)
+		await ticks(10)
+		_check("mud", "standing on it counts as mud", p.muddy, "surface %s" % p.surface)
+		pud.age = pud.lifetime * 0.75
+		await ticks(20)
+		await _rule_shot("mud", site, Vector3(3, 4, 6))
+		pud.age = pud.lifetime - 0.02
+		await ticks(40)
+		_check("mud", "it goes", _alive("mud").is_empty(), "left %d" % _alive("mud").size())
+	# how far you slide on a wet pillar top against a dry one
+	var slid := []
+	for wet in [false, true]:
+		await _clear()
+		await _build(["earth", "pillar"])
+		p.set_element("water")
+		_put(tg.on, 0.0, 0.0)
+		await ticks(20)
+		if wet:
+			await press("ability_3")       # the geyser throws you up and soaks the rock
+			await ticks(20)
+			await _rule_shot("mud", site + Vector3.UP * 5.0, Vector3(4, 4, 6))
+			_put(tg.on, 0.0, 0.0)
+			await ticks(20)
+		if wet:
+			for w in get_tree().get_nodes_in_group("water"):
+				w.queue_free()          # the geyser's own puddle: this row is about the wet rock
+			await ticks(3)
+		p.velocity = Vector3(0, 0, -4.0)
+		var z0: float = p.global_position.z
+		await ticks(20)
+		slid.append(z0 - p.global_position.z)
+		if wet:
+			_check("mud", "geyser wets built earth", tg.node.wet > 5.0, "wet %.1f s" % tg.node.wet)
+			tg.node.wet = 1.0
+			await ticks(70)
+			_check("mud", "built earth dries", tg.node.wet == 0.0, "wet %.1f s" % tg.node.wet)
+			await _rule_shot("mud", site + Vector3.UP * 5.0, Vector3(4, 4, 6))
+	# a wet ramp beside a dry one, close up
+	await _clear()
+	await _build(["earth", "wetramp"])
+	Fx.rise(Fx.box_structure(p.structures_root, tg.node.global_transform.translated(Vector3(5.5, -3.0, 0)),
+		Vector3(4.5, 0.6, 10.0), "earth", 150.0, -1.0, "ramp"), tg.node.global_position + Vector3(5.5, 0, 0), 0.18)
+	await ticks(60)
+	await _rule_shot("mud", site + Vector3(2.7, 1.5, 0), Vector3(2, 5, 9))
+	_check("mud", "let go at 4 m/s: no glide", slid[1] <= slid[0] * 1.02, "dry rock %.2f m, wet rock %.2f m" % slid)
+	# the same moves on dry ground and on a field of mud
+	var run := {}
+	for mud in [false, true]:
+		await _clear()
+		if mud:
+			Fx.disc_structure(p.structures_root, site + Vector3.UP * 0.03, 16.0, 0.06, "water", 60.0, "puddle").turn_to_mud()
+		p.set_element("earth")
+		_put(site + Vector3(0.7, 0.98, 10), 0.0, 0.0)
+		await ticks(10)
+		var got := {}
+		Input.action_press("move_forward")
+		var n := 0
+		var off := 0
+		while n < 90:
+			await ticks(1)
+			n += 1
+			off += int(p.muddy != mud)
+			if not got.has("start") and p.hv().length() > 5.0:
+				got["start"] = n / 60.0
+		got["top"] = p.hv().length()
+		got["off"] = off
+		# a quarter turn: how long until you go where you steer?
+		Input.action_release("move_forward")
+		Input.action_press("move_right")
+		n = 0
+		while n < 120 and p.hv().normalized().dot(Vector3.RIGHT) < 0.95:
+			await ticks(1)
+			n += 1
+		got["turn"] = n / 60.0
+		release_all()
+		for how in ["coast", "push", "slide"]:
+			_put(site + Vector3(0.7, 0.98, 12), 0.0, 0.0)
+			await ticks(10)
+			p.velocity = Vector3(0, 0, -14.0)
+			if how != "coast":
+				Input.action_press("move_forward")
+			if how == "slide":
+				Input.action_press("slide")
+			await ticks(36)
+			got[how] = p.hv().length()
+			got["muddy"] = p.muddy
+			release_all()
+		run[mud] = got
+	var d: Dictionary = run[false]
+	var m: Dictionary = run[true]
+	_check("mud", "top speed", m.muddy and m.top / d.top > 0.68 and m.top / d.top < 0.77, "dry %.1f m/s, mud %.1f m/s; ticks on the wrong ground %d / %d" % [d.top, m.top, d.off, m.off])
+	_check("mud", "slow to start and to turn", m.start > d.start * 1.5 and m.turn > d.turn * 1.5,
+		"to 5 m/s: dry %.2f s, mud %.2f s; quarter turn: dry %.2f s, mud %.2f s" % [d.start, m.get("start", 9.0), d.turn, m.turn])
+	_check("mud", "14 m/s dies faster", m.coast <= d.coast + 0.05 and m.push < d.push and m.slide < d.slide,
+		"after 0.6 s: let go %.1f / %.1f, pushing on %.1f / %.1f, sliding %.1f / %.1f (dry / mud)" % [d.coast, m.coast, d.push, m.push, d.slide, m.slide])
+
+
+## g: water puts out what burns.
+func _rule_douse() -> void:
+	await _clear()
+	await _phoenix_at(site)
+	await ticks(30)
+	var marks := get_tree().get_nodes_in_group("burning").filter(func(n): return "out" in n)
+	await _rule_shot("douse", site, Vector3(5, 7, 9))
+	await _ult_wait_end(900)
+	p.set_element("water")
+	_put(site + Vector3.UP * 0.97, 0.0, 0.0)
+	await ticks(14)
+	await press("ability_3")
+	await ticks(14)
+	await _rule_shot("douse", site, Vector3(5, 7, 9))
+	await ticks(60)
+	await _rule_shot("douse", site, Vector3(5, 7, 9))
+	var out := marks.filter(func(n): return not is_instance_valid(n) or n.out).size()
+	_check("douse", "geyser on a scorch mark", marks.size() > 0 and out == marks.size(), "marks %d, out %d" % [marks.size(), out])
+
+
+## h: no rink stays in the air.
+func _rule_support() -> void:
+	await _clear()
+	await _build(["earth", "pillar"])
+	var rink = Fx.disc_structure(p.structures_root, site + Vector3.UP * 6.04, 7.0, 0.1, "ice", 30.0, "sheet")
+	await ticks(40)
+	var g := _gaps(rink)
+	_check("support", "rink on a pillar top ends at its edge", g[2] > 5 and g[1] < 0.35, "%.2f to %.2f m above the rock" % [g[0], g[1]])
+	await _rule_shot("support", site + Vector3.UP * 4.0, Vector3(7, 5, 9))
+	p.set_element("earth")
+	_put(site + Vector3(4, 1, 12), 0.0, 0.0)
+	tg.node.destroy(false)
+	await ticks(5)
+	await _rule_shot("support", site + Vector3.UP * 4.0, Vector3(7, 5, 9))
+	await ticks(40)
+	await _rule_shot("support", site + Vector3.UP * 4.0, Vector3(7, 5, 9))
+	_check("support", "the pillar breaks", not is_instance_valid(rink) or rink.dying, _state(rink))
+	# a rink on the ground does not care about a pillar beside it
+	await _clear()
+	await _build(["earth", "pillar"])
+	var low = Fx.disc_structure(p.structures_root, site + Vector3(0, 0.04, 5.0), 7.0, 0.1, "ice", 30.0, "sheet")
+	await ticks(20)
+	tg.node.destroy(false)
+	await ticks(40)
+	_check("support", "rink on the ground beside it stays", is_instance_valid(low) and not low.dying, _state(low))
+	# cleared (the C key) instead of broken
+	await _clear()
+	await _build(["earth", "pillar"])
+	rink = Fx.disc_structure(p.structures_root, site + Vector3.UP * 6.04, 7.0, 0.1, "ice", 30.0, "sheet")
+	await ticks(20)
+	tg.node.queue_free()
+	await ticks(40)
+	_check("support", "the pillar is cleared", not is_instance_valid(rink) or rink.dying, _state(rink))
+
+
+## d2: wind feeds the flames (or blows them down): the real volumes, then a long placed gust to
+## measure thrust and top speed, in both modes of fire.gd AIR_ON_FIRE.
+func _rule_fan() -> void:
+	const Gusts := preload("res://scripts/gusts.gd")
+	const AirFx := preload("res://scripts/looks/air/air_fx.gd")
+	await _clear()
+	p.set_element("fire")
+	_put(site + Vector3.UP * 2.0, 0.0, 0.0)
+	await ticks(2)
+	var calm: float = p.el.draught
+	Fx.updraft(p.structures_root, site)
+	await ticks(2)
+	var up: float = p.el.draught
+	_put(site + Vector3(6, 2, 0), 0.0, 0.0)
+	var after := 0
+	while after < 120 and p.el.draught > 1.0:
+		await ticks(1)
+		after += 1
+	_check("fan", "updraft", calm == 1.0 and up > 1.0 and absf(after / 60.0 - 0.5) < 0.06, "before %.2f, in it %.2f, lasts %.2f s after it" % [calm, up, after / 60.0])
+	await _clear()
+	_put(site + Vector3.UP * 2.0, 0.0, 0.0)
+	AirFx.dash(main, site + Vector3(0, 2, 4), Vector3.FORWARD, 25.0)
+	await ticks(2)
+	up = p.el.draught
+	await ticks(70)
+	await ticks(36)
+	_check("fan", "wake of a gust dash", up > 1.0 and p.el.draught == 1.0, "in it %.2f, when it has died down %.2f" % [up, p.el.draught])
+	var storm = load("res://scripts/ultimates/air.gd").make_area(main, null, 4.5, 12.0)
+	storm.global_position = site + Vector3.UP * 5.0
+	_put(site + Vector3(2, 3, 0), 0.0, 0.0)
+	await ticks(2)
+	up = p.el.draught
+	storm.queue_free()
+	await ticks(36)
+	_check("fan", "another player's Eye of the Storm", up > 1.0 and p.el.draught == 1.0, "in it %.2f, after %.2f" % [up, p.el.draught])
+	# high over the site, level flight: [speed after 0.5 s, top speed, 1.5 s after the gust ends]
+	var got := {}
+	var high := site + Vector3.UP * 130.0
+	for mode in ["calm", "fan", "dim"]:
+		await _clear()
+		p.set_element("fire")
+		p.infinite_energy = true
+		p.el.air_mode = "dim" if mode == "dim" else "fan"
+		var wind: Node3D = null
+		if mode != "calm":
+			wind = Node3D.new()
+			main.add_child(wind)
+			Gusts.mark(wind, high + Vector3(0, 0, 20), high + Vector3(0, 0, -400), 60.0)
+		_put(high, 0.0, 0.06)
+		Input.action_press("ability_1")
+		await ticks(30)
+		var a: float = p.velocity.length()
+		if not headless:
+			free_camera(p.global_position + Vector3(4.2, 0.6, 1.6), p.global_position + Vector3(0, 0, 1.6), 55.0)
+			await get_tree().process_frame
+			free_camera(p.global_position + Vector3(4.2, 0.6, 1.6), p.global_position + Vector3(0, 0, 1.6), 55.0)
+			await _shot("%s/air_on_fire_%s.png" % [out_dir, mode])
+			player_camera()
+		await ticks(60)
+		if not headless:
+			await _shot("%s/air_on_fire_%s_play.png" % [out_dir, mode])
+		await ticks(60)
+		var b: float = p.velocity.length()
+		if wind != null:
+			wind.queue_free()
+		await ticks(90)
+		got[mode] = [a, b, p.velocity.length()]
+		release_all()
+	p.infinite_energy = false
+	p.el.air_mode = p.el.AIR_ON_FIRE
+	var c: float = got.calm[1]
+	var text := "speed after 0.5 s / top / 1.5 s after it ends: calm %.1f %.1f %.1f, fan %.1f %.1f %.1f, dim %.1f %.1f %.1f" % (got.calm + got.fan + got.dim)
+	_check("fan", "fan: faster", absf(got.fan[1] / c - 1.3) < 0.08 and absf(got.fan[2] / c - 1.0) < 0.05, text)
+	_check("fan", "dim: slower", absf(got.dim[1] / c - 0.62) < 0.08, "")
+	# a real pass through an updraft at full speed: what is it worth?
+	var ends := []
+	for with_it in [false, true]:
+		await _clear()
+		p.set_element("fire")
+		p.infinite_energy = true
+		if with_it:
+			Fx.updraft(p.structures_root, site)
+		_put(site + Vector3(0, 6, 12), 0.0, 0.05)
+		p.velocity = Vector3(0, 0, -30)
+		Input.action_press("ability_1")
+		var best := 0.0
+		for i in 45:
+			await ticks(1)
+			best = maxf(best, p.velocity.length())
+			if p.global_position.z < site.z - 3.2:
+				break
+		ends.append(best)
+		release_all()
+	p.infinite_energy = false
+	_check("fan", "flying through an updraft", ends[1] > ends[0], "fastest %.1f without, %.1f with" % ends)

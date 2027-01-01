@@ -30,6 +30,8 @@ var grow_time := 0.55        # s: spins out of her at the start
 var end_time := 0.9          # s: unravels at the end
 var spin_speed := 2.6        # rad/s of the body
 
+const VIEW_NEAR := 9.5    # a camera nearer than this to her is looking out of the storm: the strokes keep to
+const VIEW_FAR := 15.0    # the edges of its screen and every other one is left out; beyond this it is all drawn
 const NEAR := 8.5         # strokes are invisible within 0.3 x this of the lens, full beyond it
 # Wind strokes of the wall round her: radius share, turns, metres climbed, width, cycles/s, spin (rad/s).
 const EYE_STROKES := [
@@ -75,6 +77,9 @@ var _crown: Array = []
 var _wall: MeshInstance3D
 var _wall_mat: ShaderMaterial
 var _eye_mats: Array = []    # materials that need the hero's position for the eye window
+var _stroke_mats: Array = [] # the wind strokes (not the halo rings)
+var own_view := true         # false on another player's storm: always drawn in full
+var _inside := 0.0           # 1: the camera is inside the storm (her own view)
 
 static var _stroke_meshes := {}
 
@@ -122,6 +127,7 @@ func _ready() -> void:
 			var mat: ShaderMaterial = AirFx.ribbon_mat(d[3])
 			mat.shader = STROKE
 			_eye_mats.append(mat)
+			_stroke_mats.append(mat)
 			mat.set_shader_parameter("soft_head", 0.05)
 			mat.set_shader_parameter("soft_tail", 0.3)
 			mat.set_shader_parameter("tip_bright", 0.6)
@@ -296,6 +302,15 @@ func _update(delta: float) -> void:
 	var tail_k := clampf((tail_len - 1.5) / 3.0, 0.0, 1.0)
 
 	var eye := global_position + Vector3(0, 0.1, 0)
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	var want_in := 0.0
+	if cam != null and own_view:
+		want_in = 1.0 - smoothstep(VIEW_NEAR, VIEW_FAR, cam.global_position.distance_to(global_position))
+	_inside = want_in if age < 0.1 else lerpf(_inside, want_in, minf(1.0, 6.0 * delta))
+	_wall_mat.set_shader_parameter("view_clear", _inside)
+	for m in _stroke_mats:
+		m.set_shader_parameter("view_clear", _inside)
+	var thin := 1.0 - _inside          # every other stroke, puff and ripple is left out of her own view
 	_wall_mat.set_shader_parameter("eye_pos", eye)
 	for m in _eye_mats:
 		m.set_shader_parameter("eye_pos", eye)
@@ -309,10 +324,12 @@ func _update(delta: float) -> void:
 	_wall_mat.set_shader_parameter("reveal", rise)
 	_wall_mat.set_shader_parameter("alpha", out * (1.0 - e))
 
-	for sk in _eye:
-		_stroke(sk, maxf(-1.6, _bottom), top_height, grow, out, e, true)
-	for sk in _tail:
-		_stroke(sk, _bottom, -1.0, grow, out * tail_k, e, tail_k > 0.01)
+	for i in _eye.size():
+		var k := 1.0 if i % 2 == 0 else thin
+		_stroke(_eye[i], maxf(-1.6, _bottom), top_height, grow, out * k, e, k > 0.02)
+	for i in _tail.size():
+		var k := 1.0 if i % 2 == 0 else thin
+		_stroke(_tail[i], _bottom, -1.0, grow, out * tail_k * k, e, tail_k * k > 0.02)
 
 	for h in _halos:
 		var mi: MeshInstance3D = h.mi
@@ -345,7 +362,7 @@ func _update(delta: float) -> void:
 		mi.position = foot + Vector3(cos(a) * rr, 0.4 + f * 1.1, sin(a) * rr)
 		mi.scale = Vector3.ONE * lerpf(1.3, 2.3, f)
 		p.mat.set_shader_parameter("t", f)
-		p.mat.set_shader_parameter("alpha", out)
+		p.mat.set_shader_parameter("alpha", out * thin)
 	for p in _crown:
 		var f := fposmod(age * 0.5 + p.phase, 1.0)
 		var mi: MeshInstance3D = p.mi
@@ -353,6 +370,6 @@ func _update(delta: float) -> void:
 		var rr := wall_radius * top_flare * grow * lerpf(0.75, 1.35, 1.0 - pow(1.0 - f, 2.0)) * (1.0 + 0.6 * ee)
 		mi.position = Vector3(cos(a) * rr, top_height - 1.6 + f * 1.8, sin(a) * rr)
 		mi.scale = Vector3.ONE * lerpf(1.8, 3.2, f)
-		mi.visible = rise >= 1.0
+		mi.visible = rise >= 1.0 and thin > 0.02
 		p.mat.set_shader_parameter("t", f)
-		p.mat.set_shader_parameter("alpha", out)
+		p.mat.set_shader_parameter("alpha", out * thin)

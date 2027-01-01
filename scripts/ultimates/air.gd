@@ -170,6 +170,7 @@ func start() -> void:
 	cyclone = Cyclone.new()
 	cyclone.wall_radius = cyclone_radius * 0.93
 	cyclone.top_height = cyclone_above
+	cyclone.own_view = not mirror      # only her own camera gets the cleared view; everyone else sees the whole storm
 	root.add_child(cyclone)
 	cyclone.follow(0.0, p.global_position, _ground_y, _has_ground)
 	Cyclone.burst(root, p.feet(), p.global_position, cyclone_radius)

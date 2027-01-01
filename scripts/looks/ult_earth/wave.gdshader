@@ -24,8 +24,12 @@ uniform float f_min = -7.5;        // rear end of the field (metres ahead of the
 uniform float front_len = 4.2;     // where the bow meets the ground, metres ahead
 uniform float back_len = 7.0;      // where the tail has sunk away, metres behind
 uniform float half_width = 3.6;    // metres to either side
-uniform float chevron = 0.42;      // how far the flanks trail behind the centre (m per m sideways)
-uniform float lip = 0.32;          // extra height of the bow ahead of the hero (share of crest)
+uniform float chevron = 0.3;      // how far the flanks trail behind the centre (m per m sideways)
+uniform float lip_at = 2.5;        // metres ahead of him that the lip stands
+uniform float lip = 0.7;           // extra height of the lip just ahead of the hero (share of crest)
+uniform float face_from = 3.0;     // metres ahead: the face starts to fall away here ...
+uniform float face_to = 4.3;       // ... and meets the ground here
+uniform float slabs = 5.0;         // layers the back rises in
 uniform float lean = 0.6;          // forward lean of the bow columns / backward lean of the tail
 uniform float foot = 2.6;          // metres the columns reach below the ground
 uniform float turn = 0.0;          // -1..1: the wave banks into a turn (inside flank drops)
@@ -80,21 +84,29 @@ void vertex() {
 	float x = c.x;
 	float ax = abs(x) / half_width;
 
-	// Envelope: steep bow, flat crest under the feet, long tail; the flanks trail back.
+	// Envelope, read from the side as a WAVE, not a mound: a long back rising toward him in
+	// layered slabs, the crest under his feet, a lip just ahead of it, then a steep face that
+	// curls forward (see the lean below) with broken ground popping up in front of it.
+	// The crest line is wide; the flanks trail back a little (a shallow chevron).
 	float fe = fp + chevron * abs(x);
-	float bow = 1.0 - smoothstep(1.0, front_len, fe);
-	float tail = pow(smoothstep(-back_len, -0.4, fe), 2.1);
-	float prof = bow * tail;
-	// The bow stands up ahead of him on both sides (two horns of taller rock, open in the middle).
-	prof += lip * exp(-(fe - 1.9) * (fe - 1.9) / 1.1) * smoothstep(0.7, 1.8, abs(x));
-	// The tail narrows as it trails: a teardrop from above, and little of it under the camera.
-	float narrow = mix(0.5, 1.0, smoothstep(-back_len, 0.0, fp));
-	float wide = 1.0 - smoothstep(0.3 * narrow, narrow, ax);
+	float d = length(vec2(x, fp));
+	float back = pow(smoothstep(-back_len, -0.3, fe), 1.8);
+	float stepped = min((floor(back * slabs + r * 0.3) + 0.55) / slabs, 1.0);
+	back = mix(back, stepped, 0.8) * step(0.02, back);
+	float face = 1.0 - smoothstep(face_from, face_to, fe);
+	float prof = fe < 0.0 ? back : face;
+	// the lip: taller than the crest he stands on, to either side of his line of sight
+	prof *= 1.0 + lip * exp(-(fe - lip_at) * (fe - lip_at) / 1.3) * mix(0.25, 1.0, smoothstep(0.7, 2.1, abs(x)));
+	// ground breaking ahead of the face: short columns flicking up and dropping back
+	float ahead = smoothstep(front_len, front_len - 1.0, fe) * step(face_to - 0.5, fe);
+	prof = max(prof, ahead * 0.26 * r * step(0.45, r));
+	// The tail narrows as it trails, so little of it sits under the chase camera.
+	float narrow = mix(0.22, 1.0, pow(smoothstep(-back_len, 1.5, fp), 1.6));
+	float wide = 1.0 - smoothstep(0.78 * narrow, narrow, ax);
 	wide *= 1.0 - 0.35 * clamp(turn * sign(x), 0.0, 1.0) * smoothstep(0.2, 1.0, ax);
 	// Uneven tops everywhere except right under the hero, who stands on a solid step.
-	float d = length(vec2(x, fp));
 	float rough = smoothstep(0.7, 2.2, d);
-	float vary = mix(1.0, 0.62 + 0.62 * r, rough);
+	float vary = mix(1.0, 0.8 + 0.34 * r, rough);
 	float roll = 1.0 + 0.05 * rough * sin(TIME * 9.0 + fp * 1.3 + rnd0 * 6.283);
 	float h = crest * amount * prof * wide * vary * roll;
 	// A column that barely clears the ground is drawn in, not shown as a stub.
@@ -103,14 +115,16 @@ void vertex() {
 	float top = step(0.5, VERTEX.y);
 	float y = mix(-foot, h - (1.0 - VERTEX.y), top);
 	// Bow columns lean into the travel, tail columns are left tipping back, flanks splay out.
-	float ln = lean * (smoothstep(-1.0, 2.2, fe) - 0.6 * smoothstep(-1.2, -back_len, fe));
+	// The curl: the face leans further forward the nearer the front it stands, so its tops
+	// overhang; the slabs of the back are left tipping backward.
+	float ln = lean * (smoothstep(0.6, face_from, fe) * 1.9 - 0.45 * smoothstep(-1.2, -back_len, fe));
 	vec2 push = vec2(sign(x) * 0.16 * smoothstep(0.35, 1.0, ax), -ln) * h * top;
 	VERTEX = vec3(c.x + off.x + push.x, y, -fp + off.y + push.y);
 	v_np = vec3(c.x, y, c.y) + vec3(off.x, 0.0, off.y);
 	v_rand = fract(rnd0 + r);
 	v_h = y + rnd0 * 0.3;
 	// Columns freshly pushed up at the bow are a little paler (same beat as a built piece).
-	v_fresh = smoothstep(1.2, front_len, fe) * top;
+	v_fresh = smoothstep(1.0, face_to, fe) * top;
 	v_dist = length((MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
 }
 

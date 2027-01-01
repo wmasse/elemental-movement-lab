@@ -142,11 +142,13 @@ func _setup_input() -> void:
 	_key("ability_3", KEY_Q)
 	_key("ability_3", KEY_SHIFT)
 	_key("ability_4", KEY_E)
-	_key("el_1", KEY_1)
-	_key("el_2", KEY_2)
-	_key("el_3", KEY_3)
-	_key("el_4", KEY_4)
-	_key("el_5", KEY_5)
+	# testing only: the player keeps the hero picked on the home screen
+	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a.begins_with("--run=") or a in ["--selftest", "--playtest", "--devkeys"]:
+			for i in 5:
+				_key("el_%d" % (i + 1), (KEY_1 + i) as Key)
+			break
 	_key("toggle_energy", KEY_F)
 	_key("respawn", KEY_R)
 	_key("clear_builds", KEY_T)

@@ -78,12 +78,17 @@ func course_points() -> Array:
 	]
 
 
-## Set from full laps run by tools/course_bot_*.gd with each element (65 to about 150 s): bronze is
-## within reach of the slowest kit driven carefully (ice, 149 s; earth is 127 s with a pillar and
-## ramp chain up the temple and stacked pillars up to the west deck), gold asks for a quick kit
-## driven well.
-func course_medals() -> Array:
-	return [85.0, 125.0, 155.0]
+## Gold, silver, bronze for each hero, from the best clean lap of their own bot (tools/course_bot_*.gd,
+## six laps each: earth 115, ice 119, air 61, fire 97, water 87 s). Bronze is 1.35 times that, silver
+## 1.05 times, gold 0.85: it asks for a better line than the bot finds.
+func course_medals() -> Dictionary:
+	return {
+		"earth": [98.0, 121.0, 155.0],
+		"ice": [101.0, 125.0, 161.0],
+		"air": [52.0, 64.0, 82.0],
+		"fire": [82.0, 102.0, 131.0],
+		"water": [74.0, 91.0, 117.0],
+	}
 
 
 func _ready() -> void:

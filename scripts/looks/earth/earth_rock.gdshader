@@ -18,6 +18,7 @@ global uniform vec4 style_ink;
 instance uniform float build = 1.0;    // 0..1: columns rise and lock in, staggered
 instance uniform float crumble = 0.0;  // 0..1: chunks tip over, drop and shrink away
 instance uniform float rise = 2.2;     // metres a column starts below its final place
+instance uniform float wet = 0.0;      // 0..1: water on it, dark and shining until it has dried
 
 uniform vec3 band_cream : source_color = vec3(0.95, 0.80, 0.56);
 uniform vec3 band_rose : source_color = vec3(0.86, 0.55, 0.52);
@@ -138,6 +139,25 @@ void fragment() {
 	}
 	if (kind > 1.5) {
 		line = 0.0;
+	}
+	if (wet > 0.001 && kind < 1.5) {
+		// Wet rock: the wash goes dark and a little cooler, drying in patches from the edges of
+		// each column; on the caps lies a film of water with drawn sky shapes in it, and the
+		// sides carry a few runs.
+		vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		float pn = w_noise(v_np * 1.3 + 5.0) * 0.6 + w_noise(v_np * 4.1) * 0.4;
+		float soaked = smoothstep(0.0, 0.05, wet * 1.25 - pn);
+		vec3 dark = col * vec3(0.36, 0.33, 0.43);
+		col = mix(col, dark, soaked);
+		if (kind > 0.5) {
+			vec2 q = wp.xz * 0.9 + normalize(CAMERA_POSITION_WORLD - wp).xz * 1.1;
+			float sh = w_noise(vec3(q.x, 3.0, q.y * 0.55 + TIME * 0.06));
+			col = mix(col, vec3(0.42, 0.50, 0.66), step(0.56, sh) * soaked * 0.55);
+			col = mix(col, vec3(0.80, 0.88, 0.96), step(0.72, sh) * soaked * 0.8);
+		} else {
+			float run = w_noise(vec3(v_np.x * 5.0, v_np.y * 0.5 + TIME * 0.5, v_np.z * 5.0));
+			col = mix(col, vec3(0.45, 0.55, 0.72), step(0.77, run) * soaked * 0.6 * (1.0 - smoothstep(15.0, 40.0, v_dist)));
+		}
 	}
 	col = mix(col, ink, line);
 	// Fresh rock flashes pale while it is still moving into place.

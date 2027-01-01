@@ -36,6 +36,11 @@ const MENU := [
 	["PLAY", "play"], ["PLAY TOGETHER", "together"], ["TUTORIAL", "tutorial"], ["HERO", "hero"], ["MAP", "map"],
 	["SKINS", "skins"], ["SETTINGS", "settings"], ["CONTROLS", "controls"], ["QUIT", "quit"],
 ]
+## The main page's button row (theme B, "block" menu). All three are kept; change the number:
+##   1  a big PLAY in the middle, everything else on one quiet strip under it   (the default)
+##   2  a tall PLAY block on the left, the rest in two short rows beside it
+##   3  one banner across the screen, PLAY standing taller in its middle
+const MENU_ROW := 1
 const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS",
 	"settings": "SETTINGS", "controls": "CONTROLS"}
 ## Theme A: where the plinth floats over each map and which way the camera looks (degrees).
@@ -47,7 +52,7 @@ const VIEWS := {
 const VIEW_DEFAULT := {"pos": Vector3(0, 40, 0), "yaw": 0.0}   # a map added later, until it gets a view
 
 var main
-var theme_id := "a"
+var theme_id := "b"
 var th: Dictionary
 var kit
 var page := ""
@@ -214,7 +219,7 @@ func _build_stage() -> void:
 
 ## Where the hero should stand on screen for the page that is open.
 func _aim_shot() -> void:
-	if page == "main" and th["lineup"]:
+	if page in ["main", "offer"] and th["lineup"]:
 		_shot = Vector3(W * 0.5, 528.0, 126.0)
 	elif page == "main":
 		_shot = Vector3(fx + fw * 0.67, 624.0, 248.0)
@@ -222,10 +227,10 @@ func _aim_shot() -> void:
 		_shot = Vector3((_panel.end.x + _card.position.x) * 0.5, 640.0, 262.0)
 	else:
 		_shot = Vector3((_panel.end.x + fx + fw) * 0.5, 624.0, 236.0)
-	stage.show_hero(element, page == "main" and th["lineup"])
+	stage.show_hero(element, page in ["main", "offer"] and th["lineup"])
 	stage.spin = 0.45 if page in ["hero", "skins"] else 0.0
 	if stage.spin == 0.0:
-		stage.turn = 0.0 if (page == "main" and th["lineup"]) else 0.35
+		stage.turn = 0.0 if (page in ["main", "offer"] and th["lineup"]) else 0.35
 
 
 func _place_camera(delta: float) -> void:
@@ -286,6 +291,7 @@ func _open(which: String, focus_back := false) -> void:
 		"skins": first = _page_skins()
 		"settings": first = _page_settings()
 		"controls": first = _page_controls()
+		"offer": first = _page_offer()
 		_: first = _page_main(focus_back)
 	_aim_shot()
 	if first != null:
@@ -305,12 +311,7 @@ func _wash() -> Color:
 func _page_main(focus_back: bool) -> Control:
 	var buttons: Array = []
 	if th["menu"] == "block":
-		var bw := 200.0
-		var x0 := (W - (5.0 * bw + 4.0 * 12.0)) * 0.5
-		for i in MENU.size():
-			buttons.append(kit.button(holder, MENU[i][0], Vector2(x0 + (i % 5) * (bw + 12.0), 592.0 + (i / 5) * 50.0),
-				Vector2(bw, 40), _menu.bind(i), 19, "", _wash()))
-		kit.grid(buttons, 5)
+		buttons = _button_row(MENU_ROW)
 	else:
 		for i in MENU.size():
 			buttons.append(kit.button(holder, MENU[i][0], Vector2(fx + MARGIN + 8.0, 236.0 + i * 48.0),
@@ -319,11 +320,178 @@ func _page_main(focus_back: bool) -> Control:
 	return buttons[_menu_focus if focus_back else 0]
 
 
+# ---------------------------------------------------------------- the title card's button row
+
+## One clear primary (PLAY: large, always filled, with a play mark), the others quieter; every
+## plate leans like the title; the focused one fills, gets a second outline and lifts.
+## Returns the buttons in MENU order.
+func _button_row(style: int) -> Array:
+	var out: Array = []
+	out.resize(MENU.size())
+	var rows: Array = []          # visual rows of MENU indices, left to right
+	match style:
+		2:
+			var bw := 176.0
+			var x0 := (W - (300.0 + 18.0 + 4.0 * bw + 3.0 * 8.0)) * 0.5
+			out[0] = _row_button(0, Rect2(x0, 586.0, 300.0, 96.0), 40.0, true)
+			for i in range(1, MENU.size()):
+				var k := i - 1
+				out[i] = _row_button(i, Rect2(x0 + 318.0 + (k % 4) * (bw + 8.0), 586.0 + (k / 4) * 52.0, bw, 44.0), 17.0, false)
+			rows = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8]]
+		3:
+			var order := [1, 2, 3, 4, 0, 5, 6, 7, 8]
+			var widths := {}
+			var total := 8.0 * 4.0
+			for i in order:
+				widths[i] = 240.0 if i == 0 else maxf(kit.tw(MENU[i][0], 16) + 34.0, 86.0)
+				total += widths[i]
+			var k := minf(1.0, (W - 60.0) / total)
+			var x := (W - total * k) * 0.5
+			for i in order:
+				var r := Rect2(x, 594.0, widths[i] * k, 80.0) if i == 0 else Rect2(x, 611.0, widths[i] * k, 46.0)
+				out[i] = _row_button(i, r, 36.0 if i == 0 else 16.0 * k, i == 0)
+				x += (widths[i] + 4.0) * k
+			rows = [order]
+		_:
+			out[0] = _row_button(0, Rect2(W * 0.5 - 175.0, 574.0, 350.0, 62.0), 36.0, true)
+			var widths: Array = []
+			var total := 7.0 * 8.0 + 2.0 * 16.0      # gaps, and two wider ones between the groups
+			for i in range(1, MENU.size()):
+				var bw := maxf(kit.tw(MENU[i][0], 15) + 38.0, 90.0)
+				widths.append(bw)
+				total += bw
+			var x := (W - total) * 0.5
+			for i in range(1, MENU.size()):
+				out[i] = _row_button(i, Rect2(x, 647.0, widths[i - 1], 38.0), 15.0, false)
+				x += widths[i - 1] + 8.0 + (16.0 if i == 2 or i == 5 else 0.0)
+			rows = [[0], [1, 2, 3, 4, 5, 6, 7, 8]]
+	_link_row(out, rows, style)
+	return out
+
+
+func _row_button(i: int, r: Rect2, font_size: float, primary: bool) -> Button:
+	var b: Button = kit.button(holder, MENU[i][0], r.position, r.size, _menu.bind(i), font_size, "card",
+		_wash() if primary else Color(0, 0, 0, 0))
+	var paper: Color = th["paper"]
+	var accent: Color = th["accent"]
+	var rest: Color = accent if primary else Color(paper.r, paper.g, paper.b, 0.9)
+	for st in ["normal", "hover"]:
+		b.add_theme_stylebox_override(st, kit.box(rest, 3.0 if primary else 1.6, kit.SKEW, _wash() if primary else Color(0, 0, 0, 0)))
+	b.add_theme_stylebox_override("focus", kit.box(accent.lightened(0.18) if primary else accent, 3.5, kit.SKEW))
+	# the second outline round the focused plate: paper, then a hair of ink
+	var ring := Control.new()
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ring.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ring.visible = false
+	var outer: StyleBoxFlat = kit.box(Color.WHITE, 1.6, kit.SKEW)
+	outer.draw_center = false
+	outer.set_expand_margin_all(kit.px(6.5))
+	var inner: StyleBoxFlat = kit.box(Color.WHITE, 3.0, kit.SKEW)
+	inner.draw_center = false
+	inner.border_color = paper
+	inner.set_expand_margin_all(kit.px(5.0))
+	ring.draw.connect(func():
+		var rect := Rect2(Vector2.ZERO, ring.size)
+		ring.draw_style_box(inner, rect)
+		ring.draw_style_box(outer, rect))
+	b.add_child(ring)
+	if primary:
+		var mark := Control.new()
+		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mark.set_anchors_preset(Control.PRESET_FULL_RECT)
+		mark.draw.connect(func():
+			var h: float = kit.px(font_size * 0.62)
+			var at := Vector2(mark.size.x * 0.5 - kit.px(kit.tw(MENU[i][0], font_size) * 0.5 + font_size * 0.9), mark.size.y * 0.5)
+			mark.draw_colored_polygon(PackedVector2Array([at + Vector2(h * kit.SKEW * 0.5, -h * 0.5),
+				at + Vector2(h * 0.9, 0), at + Vector2(-h * kit.SKEW * 0.5, h * 0.5)]), kit.ink()))
+		b.add_child(mark)
+	var home_y: float = b.position.y
+	b.focus_entered.connect(func():
+		ring.visible = true
+		b.position.y = home_y - kit.px(3))
+	b.focus_exited.connect(func():
+		ring.visible = false
+		b.position.y = home_y)
+	return b
+
+
+## Left / right (and Tab) walk every button in reading order; up / down change row.
+func _link_row(buttons: Array, rows: Array, style: int) -> void:
+	var order: Array = [1, 2, 3, 4, 0, 5, 6, 7, 8] if style == 3 else range(MENU.size())
+	var n := order.size()
+	for k in n:
+		var b: Button = buttons[order[k]]
+		var prev: Button = buttons[order[(k - 1 + n) % n]]
+		var next: Button = buttons[order[(k + 1) % n]]
+		b.focus_neighbor_left = b.get_path_to(prev)
+		b.focus_neighbor_right = b.get_path_to(next)
+		b.focus_previous = b.get_path_to(prev)
+		b.focus_next = b.get_path_to(next)
+	for i in MENU.size():
+		var b: Button = buttons[i]
+		var other: Button
+		if style == 3:
+			other = buttons[1] if i == 0 else buttons[0]      # one row: up / down hop to PLAY and back
+		elif i == 0:
+			other = buttons[1]
+		elif style == 1:
+			other = buttons[0]
+		else:
+			other = buttons[i + 4] if i <= 4 else buttons[i - 4]
+		b.focus_neighbor_top = b.get_path_to(other)
+		b.focus_neighbor_bottom = b.get_path_to(other)
+
+
+# ---------------------------------------------------------------- first Play: offer the tutorial
+
+## Automated runs never see the card (they would stop on it) unless asked with --offer-tutorial.
+func _offers_tutorial() -> bool:
+	if main.dev:
+		if not "--offer-tutorial" in OS.get_cmdline_user_args():
+			return false
+		Tutorial.use_dev_file()
+	return Tutorial.should_offer()
+
+
+func _page_offer() -> Control:
+	_panel = Rect2((W - 600.0) * 0.5, 262.0, 600.0, 210.0)
+	var yes: Button = kit.button(holder, "YES, TEACH ME", _at(28, 142), Vector2(210, 46), _offer.bind("yes"), 19, "card", _wash())
+	var later: Button = kit.button(holder, "NOT NOW", _at(252, 142), Vector2(140, 46), _offer.bind("later"), 17, "card")
+	var never: Button = kit.button(holder, "DON'T ASK AGAIN", _at(406, 142), Vector2(166, 46), _offer.bind("never"), 15, "card")
+	var row := [yes, later, never]
+	kit.grid(row, 3)
+	return yes
+
+
+func _offer(answer: String) -> void:
+	match answer:
+		"yes":
+			Tutorial.answer_offer(true)
+			_menu(2)
+		"never":
+			Tutorial.answer_offer(true)
+			_start({})
+		_:
+			Tutorial.answer_offer(false)
+			_start({})
+
+
+func _draw_offer() -> void:
+	_rect(Rect2(0, 0, W, 720), kit.ink(0.4))
+	_sheet(_panel)
+	kit.text(canvas, _at(28, 54), "FIRST TIME?", 34, kit.ink(), 0, 0.0, kit.slant)
+	kit.text(canvas, _at(28, 88), "The tutorial teaches %s one move at a time." % Roster.HEROES[element]["name"], 17, kit.ink())
+	kit.text(canvas, _at(28, 114), "It is always on the home screen if you want it later.", 14, kit.ink(0.68))
+
+
 func _menu(i: int) -> void:
 	_menu_focus = i
 	match MENU[i][1]:
 		"play":
-			_start({})
+			if _offers_tutorial():
+				_open("offer")
+			else:
+				_start({})
 		"tutorial":
 			# The chosen hero's tutorial, always on Sunwash (scripts/tutorial/launch.gd).
 			Settings.put("element", element)
@@ -671,7 +839,7 @@ func _process(delta: float) -> void:
 	if page in ["hero", "skins"]:      # controller: the right stick turns the hero, like dragging
 		stage.turn = wrapf(stage.turn + Input.get_axis("look_left", "look_right") * 2.5 * delta, -PI, PI)
 	_place_camera(delta)
-	if page == "main" and (th["lineup"] or theme_id == "c"):
+	if page in ["main", "offer"] and (th["lineup"] or theme_id == "c"):
 		canvas.queue_redraw()      # name tags follow the figures
 
 
@@ -698,6 +866,10 @@ func _draw() -> void:
 	if page == "main":
 		_draw_title()
 		_draw_main()
+	elif page == "offer":
+		_draw_title()
+		_draw_main()
+		_draw_offer()
 	else:
 		var title: String = TITLES[page]
 		var tw: float = kit.tw(title, 34, kit.slant)
@@ -714,7 +886,7 @@ func _draw() -> void:
 			"together":
 				if _status != "":
 					kit.text(canvas, _at(22, 340), _status, 14, Hud.BAD.darkened(0.2))
-	_draw_hint()
+	pass   # no key hints on the home screen (owner's choice); _draw_hint() is kept
 
 
 func _on_bg(c := 1.0) -> Color:
@@ -866,9 +1038,9 @@ func _paragraph(pos: Vector2, t: String, size: float, col: Color, width: float, 
 	var f: Font = kit.font
 	var fs: int = kit.fs(size)
 	if ink_it:
-		canvas.draw_multiline_string(f, Vector2(pos.x, pos.y) * kit.s + Vector2(0, f.get_ascent(fs)), t,
-			HORIZONTAL_ALIGNMENT_LEFT, width * kit.s, fs, -1, col)
-	return f.get_multiline_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, width * kit.s, fs).y / kit.s
+		Kit.MouseIcon.draw_wrapped(canvas, f, Vector2(pos.x, pos.y) * kit.s + Vector2(0, f.get_ascent(fs)), t,
+			fs, width * kit.s, col)
+	return Kit.MouseIcon.height(f, t, fs, width * kit.s) / kit.s
 
 
 func _draw_hint() -> void:
@@ -882,6 +1054,9 @@ func _draw_hint() -> void:
 	if theme_id == "c":
 		kit.text(canvas, Vector2(fx + MARGIN + 8.0, 704.0), t, 12, kit.ink(0.6))
 	elif th["menu"] == "block" and page == "main":
-		kit.text(canvas, Vector2(W * 0.5, 706.0), t, 11, _on_bg(0.9), 1, 4.0)
+		# on a paper chip: light text on the pale ground of the title card could not be read
+		var tw: float = kit.tw(t, 12)
+		kit.poly(canvas, kit.para((W - tw) * 0.5 - 16.0, 694.0, tw + 28.0, 20.0), th["paper"], 1.6)
+		kit.text(canvas, Vector2(W * 0.5, 708.5), t, 12, kit.ink(), 1)
 	else:
 		kit.text(canvas, Vector2(fx + MARGIN + 8.0, 704.0), t, 12, _on_bg(0.95), 0, 4.0)

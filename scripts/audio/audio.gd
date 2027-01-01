@@ -6,7 +6,8 @@ extends Node
 ##   player_voice.gd   one per player body (yours and every remote player's): steps, jumps,
 ##                     landings, the wind of speed, ability loops, one-shot ability effects
 ##   world_voice.gd    built pieces (rise, crumble, shatter, melt, freeze), the map's ambience,
-##                     music, the time trial, menus
+##                     the time trial, menus
+## and music.gd plays the music.
 ##
 ##     play("fire_blast", pos)        one-shot at a place in the world (3D)
 ##     play("ui_select")              one-shot that is not placed (your own body, UI)
@@ -16,7 +17,7 @@ extends Node
 ## They are made here if missing; volumes belong to the settings menu and are never touched.
 ##
 ## Paused (the pause menu stops the scene tree): this node keeps running so menus still
-## click, the two helpers stop watching, and every loop but ambience and music fades out.
+## click and the music plays on, the two helpers stop watching, every loop but ambience fades out.
 ##
 ## Voices: one-shots come from two fixed pools (Table.VOICES_3D + Table.VOICES_2D). When a
 ## pool is busy a new sound cuts off the oldest voice of the lowest priority, if that is not
@@ -29,6 +30,7 @@ extends Node
 const Table = preload("res://scripts/audio/sound_table.gd")
 const PlayerVoice = preload("res://scripts/audio/player_voice.gd")
 const WorldVoice = preload("res://scripts/audio/world_voice.gd")
+const Music = preload("res://scripts/audio/music.gd")
 
 static var _streams := {}          # file -> AudioStream or null; kept across map changes
 
@@ -290,6 +292,11 @@ func drop(l: Loop) -> void:
 		l.node.queue_free()
 
 
+## Play the music of a place: "home" or "game" (MUSIC in sound_table.gd).
+func play_music(place: String) -> void:
+	Music.node(get_tree()).play(place, func(file: String): return _stream(file, true))
+
+
 ## Seconds since this node was made.
 func now() -> float:
 	return _clock
@@ -335,6 +342,7 @@ func leave_behind(l: Loop) -> void:
 func _process(delta: float) -> void:
 	_clock += delta
 	_duck = maxf(0.0, _duck - delta / _duck_time)
+	Music.node(get_tree()).duck_db = Table.DUCK_DB * _duck
 	var paused := get_tree().paused
 	var sounding := 0
 	for i in range(_loops.size() - 1, -1, -1):

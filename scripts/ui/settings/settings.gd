@@ -24,14 +24,16 @@ const PATH := "user://settings.cfg"
 const BASE_SENS := 0.0025          # player.gd's mouse_sens at 1.0x
 
 const DEFAULTS := {
-	"sens": 1.0, "invert_y": false, "fov": 78.0, "show_fps": false,
+	"sens": 1.0, "invert_y": false, "fov": 78.0, "cam_dist": 3.8, "show_fps": false,
 	"vol_master": 1.0, "vol_sfx": 1.0, "vol_music": 1.0,
 	"window": "windowed", "res_scale": 1.0, "vsync": true, "fps_cap": 0, "quality": "medium",
-	"home_theme": "a", "element": "earth", "map": "sunwash", "skins": {},
+	"home_theme": "b", "home_theme_chosen": false, "element": "earth", "map": "sunwash", "skins": {},
 	"pad_sens": 1.0, "pad_sens_y": 1.0, "pad_deadzone": 0.15, "pad_vibration": true,
+	"pad_rumble": 1.0, "pad_assist": "light",
 }
 const WINDOW_MODES := ["windowed", "borderless", "fullscreen"]
 const QUALITIES := ["low", "medium", "high"]
+const ASSISTS := ["off", "light", "strong"]
 const FPS_CAPS := [0, 30, 60, 120, 144, 165, 240]
 const BUSES := ["SFX", "Music", "UI"]      # Master always exists
 
@@ -46,8 +48,6 @@ const ACTIONS := [
 	["respawn", "Respawn"], ["restart_run", "Restart run"],
 	["clear_builds", "Clear builds"], ["toggle_energy", "Infinite energy"],
 	["toggle_help", "Show controls"],
-	["el_1", "Switch to Earth"], ["el_2", "Switch to Ice"], ["el_3", "Switch to Air"],
-	["el_4", "Switch to Fire"], ["el_5", "Switch to Water"],
 ]
 ## Shown on the home screen for actions whose owner has not created them yet (they are made
 ## when the game starts). Display only: the real default is read from the InputMap.
@@ -89,12 +89,19 @@ static func boot(dev: bool) -> void:
 		var v = cfg.get_value("settings", k, DEFAULTS[k])
 		if typeof(v) == typeof(DEFAULTS[k]):
 			values[k] = v
+	if not values["home_theme_chosen"]:
+		# the saved file writes every value, so an old file holds the old default look
+		values["home_theme"] = DEFAULTS["home_theme"]
 	values["sens"] = clampf(values["sens"], 0.2, 3.0)
 	values["fov"] = clampf(values["fov"], 60.0, 110.0)
+	values["cam_dist"] = clampf(values["cam_dist"], 3.0, 6.5)
 	values["res_scale"] = clampf(values["res_scale"], 0.5, 1.0)
 	values["pad_sens"] = clampf(values["pad_sens"], 0.2, 3.0)
 	values["pad_sens_y"] = clampf(values["pad_sens_y"], 0.2, 3.0)
 	values["pad_deadzone"] = clampf(values["pad_deadzone"], 0.05, 0.4)
+	values["pad_rumble"] = clampf(values["pad_rumble"], 0.2, 1.5)
+	if not values["pad_assist"] in ASSISTS:
+		values["pad_assist"] = DEFAULTS["pad_assist"]
 	for k in ["vol_master", "vol_sfx", "vol_music"]:
 		values[k] = clampf(values[k], 0.0, 1.0)
 	if not values["window"] in WINDOW_MODES:
@@ -198,7 +205,7 @@ static func apply(key: String) -> void:
 		"pad_deadzone":
 			_apply_deadzone()
 			_to_player(tree)
-		"sens", "fov", "invert_y", "pad_sens", "pad_sens_y":
+		"sens", "fov", "cam_dist", "invert_y", "pad_sens", "pad_sens_y":
 			_to_player(tree)
 
 
@@ -213,6 +220,7 @@ static func apply_player(p) -> void:
 		return
 	p.mouse_sens = BASE_SENS * float(values["sens"])
 	p.cam_fov = float(values["fov"])
+	p.cam_arm = float(values["cam_dist"])
 	p.pad_sens = Vector2(values["pad_sens"], float(values["pad_sens"]) * float(values["pad_sens_y"]))
 	p.pad_invert = bool(values["invert_y"])
 	p.pad_deadzone = float(values["pad_deadzone"])
@@ -300,7 +308,7 @@ static func token_text(t: String) -> String:
 
 
 ## What the HUD's control list prints for a key it names by its default ("LMB", "Q / Shift",
-## "Ctrl / C", "WASD", "1-5" ...): the keys the player has bound now. Text it does not know,
+## "Ctrl / C", "WASD" ...): the keys the player has bound now. Text it does not know,
 ## and everything while no key has been rebound, comes back unchanged.
 const HUD_KEYS := {
 	"LMB": "ability_1", "RMB": "ability_2", "Q / Shift": "ability_3", "Q": "ability_3", "E": "ability_4",
@@ -309,7 +317,6 @@ const HUD_KEYS := {
 }
 const HUD_GROUPS := {
 	"WASD": ["move_forward", "move_left", "move_back", "move_right"],
-	"1-5": ["el_1", "el_2", "el_3", "el_4", "el_5"],
 }
 const HUD_SHORT := {"Mouse left": "LMB", "Mouse right": "RMB", "Mouse mid": "MMB"}
 
@@ -362,10 +369,8 @@ static func _pad_label(text: String) -> String:
 			return "Start"
 		"F1":
 			return "In menu"
-		"1-5":
-			var a := pad_text("el_prev")
-			var b := pad_text("el_next")
-			return "D-pad ← →" if a == "D-pad left" and b == "D-pad right" else "%s, %s" % [a, b]
+	if HUD_KEYS.get(base, "") in ["respawn", "toggle_energy"] and pad_text(HUD_KEYS[base]) == "unbound":
+		return "Pause menu"
 	return pad_text(HUD_KEYS[base]) + tail if HUD_KEYS.has(base) else text
 
 

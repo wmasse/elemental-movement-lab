@@ -46,6 +46,11 @@ func can_regen() -> bool:
 	return true
 
 
+## The kit is carrying the player over ice right now, so ice should not slow them down.
+func skating() -> bool:
+	return false
+
+
 ## Jump pressed in mid-air. Return true if the kit used it.
 func air_jump() -> bool:
 	return false

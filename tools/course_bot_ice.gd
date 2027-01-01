@@ -46,6 +46,7 @@ func drive() -> void:
 	if tick_n < hold_until:
 		# stopped against the wall on the road: stand and refill until the wall has melted
 		state = "refill on the road"
+		release("move_back")
 		busy()
 		release("ability_1")
 		press("move_forward")      # lean on the wall: a steep road slides back otherwise
@@ -59,6 +60,13 @@ func drive() -> void:
 		press("ability_1")
 		press("move_forward")
 		release("slide")
+		# into a bend faster than the road can curve: dab the brake (pressing back while skating)
+		var fast: bool = hspeed() > corner_speed(26.0, 13.0, 30.0) + 2.0 or (yaw_err(c) > 0.7 and hspeed() > 15.0)
+		if fast and p.is_on_floor() and (remaining() > 15.0 or goal().y - at.y < 3.0):
+			release("move_forward")
+			press("move_back")
+		else:
+			release("move_back")
 		# where the road should be 9 m on: under the route, not under the ground, and high
 		# enough already for the climb that is left
 		var a := route_at(minf(s + 9.0, route_len))
@@ -88,6 +96,7 @@ func drive() -> void:
 			poke("ability_2")
 			hold_until = tick_n + 375
 		return
+	release("move_back")
 	if Input.is_action_pressed("ability_1"):
 		# down but no road: either just pressed (the game reads a press one tick later), or the
 		# road ended under a held button, and then it has to be let go and pressed afresh

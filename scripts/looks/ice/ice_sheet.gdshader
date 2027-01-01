@@ -8,10 +8,12 @@ instance uniform vec4 life = vec4(-100.0, 1000000.0, 1000000.0, 0.0);   // born,
 
 varying vec3 wpos;
 varying vec3 ctr_r;   // centre xz, radius
+varying float spoke;  // metres from the centre to the rim this way (shorter where the ground ends)
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	ctr_r = vec3(MODEL_MATRIX[3].x, MODEL_MATRIX[3].z, length(MODEL_MATRIX[0].xyz));
+	ctr_r = vec3(MODEL_MATRIX[3].x, MODEL_MATRIX[3].z, UV2.x);
+	spoke = UV2.y;
 }
 
 void fragment() {
@@ -34,8 +36,17 @@ void fragment() {
 	if (rr > lim) {
 		discard;
 	}
-	float edge = (lim - rr) * ctr_r.z;                          // metres to the moving edge
-	float rim_d = (1.0 - r) * ctr_r.z;                          // metres to the true rim
+	float edge = (lim - rr) * spoke;                            // metres to the moving edge
+	float rim_d = (1.0 - r) * spoke;                            // metres to the true rim
+
+	// Melted by a flame (COLOR.g, drape.gd): a hole with a wandering edge. The ice round it is
+	// wet glass: no snow left, pale, then a bright rim and a dark waterline where it ends.
+	float heat = COLOR.g;
+	float hole = heat > 0.004 ? heat + ((nz.g - 0.5) * 0.35 + (nz2.r - 0.5) * 0.25) * smoothstep(0.0, 0.3, heat) : 0.0;
+	if (hole > 0.55) {
+		discard;
+	}
+	float wet = smoothstep(0.03, 0.25, hole);
 
 	vec2 par = -V.xz / max(V.y, 0.3);
 	float crack;
@@ -71,7 +82,7 @@ void fragment() {
 	// snow: wind-streaked drifts, thicker toward the shore
 	vec2 ws = vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6) * vec2(0.05, 0.16);
 	float sn = texture(noise_tex, ws).g * 0.55 + mix(nz.g, 0.5, lod * 0.85) * 0.2 + nz2.r * 0.25;
-	float s = sn + smoothstep(min(2.2, ctr_r.z * 0.32), 0.15, rim_d) * 0.3 - 0.02 - (1.0 - m) * 0.4;
+	float s = sn + smoothstep(min(2.2, ctr_r.z * 0.32), 0.15, rim_d) * 0.3 - 0.02 - (1.0 - m) * 0.4 - wet * 0.5;
 	float snow_a = band(s, 0.60, 0.01);
 	float snow_core = band(s, 0.65, 0.012);
 	vec3 snow = mix(C_SNOW_SH, C_SNOW, snow_core);
@@ -83,6 +94,11 @@ void fragment() {
 	// ...with a blue-violet shadow line on its very rim, so it never melts into pale sand
 	col = mix(col, mix(C_SNOW_SH, C_VIOLET, 0.35), 1.0 - smoothstep(0.05, 0.085, edge));
 	col = mix(col, mix(C_DEEP, C_INK, 0.55), band(COLOR.r, 0.5, 0.2) * settle);
+
+	float hw = fwidth(hole) + 0.004;
+	col = mix(col, mix(C_CYAN, C_FROST, 0.55), wet * 0.35);
+	col = mix(col, C_SNOW, smoothstep(0.40 - hw, 0.40 + hw, hole) * 0.9);
+	col = mix(col, mix(C_DEEP, C_INK, 0.35), smoothstep(0.495 - hw, 0.495 + hw, hole));
 
 	// freshly frozen flash following the front
 	float fresh = clamp(1.0 - age / 0.7, 0.0, 1.0);

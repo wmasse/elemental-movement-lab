@@ -3,8 +3,9 @@ extends Node3D
 ## "A ferry-pilgrim who stepped off the last drowned lighthouse and has followed the tide
 ##  ever since. Never hurries, never arrives late."
 ##
-## The model is assets/characters/water/water.glb (built by tools/water_character_build.py):
-## one skinned mesh on one skeleton. Nothing is baked. Every frame this script
+## The model is assets/characters/water/water.glb (built by tools/water_character_build.py with
+## tools/hero_lib.py): named parts (torso, back, head, arms, legs, cloth, prop), each with its own
+## ink hull, all skinned to one skeleton. Nothing is baked. Every frame this script
 ##   1. blends a handful of hand-written poses (idle, glide-run, rise, fall, swing, zip,
 ##      geyser spiral, slide, landing roll) into joint angles and foot targets,
 ##   2. solves the body with its own forward kinematics + two-bone leg IK,
@@ -19,8 +20,19 @@ const Figure = preload("res://scripts/characters/figure.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.3, "sat": 1.05, "lift": 0.2}
 const GLB := "res://assets/characters/water/water.glb"
-const LINING_SHADE := 0.5    # shadow depth of the cloth linings (the rest of the figure: FIGURE.shade)
-const LINING_LIFT := 2.2     # brightness of the linings relative to the model's lining colour
+# Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
+# material's name in the model (Figure.dress). The linings are always in their own shadow and the
+# camera looks straight up the coat on every swing: they keep a shallow shadow so they stay blue.
+const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(0.6, 0.85, 1.0)}
+const SHADE := {
+	"mask_pearl": {"shade": 0.5, "glow": 0.1},
+	"lining": {"shade": 0.5},
+	"accent": {"glow": 0.3, "gloss": 0.5, "gloss_size": 0.1},
+	"pearl": {"glow": 0.15, "gloss": 0.8, "gloss_size": 0.1},
+	"pearl_hot": {"glow": 0.95, "shade": 0.0},
+	"trim_foam": {"shade": 0.7},
+	"sash_tide": {"glow": 0.1},
+}
 
 # ---- pose vector layout
 const RX := 0; const RY := 1; const RZ := 2          # root offset (m)
@@ -152,31 +164,9 @@ func _fallback() -> void:
 
 
 func _restyle(root: Node) -> void:
+	Figure.dress(root, SHADE, SHADE_BASE)
 	for n in root.find_children("*", "MeshInstance3D", true, false):
-		var mi: MeshInstance3D = n
-		mi.extra_cull_margin = 4.0
-		if mi.mesh == null:
-			continue
-		for i in mi.mesh.get_surface_count():
-			var src = mi.get_active_material(i)
-			if src is BaseMaterial3D:
-				var c: Color = src.albedo_color
-				var o := {"local": true, "variation": 0.6}
-				var mn: String = src.resource_name
-				if mn.begins_with("mask_pearl"):
-					o["shade"] = 0.5          # the mask is the focal point: keep it bright in shadow
-				elif mn.begins_with("accent") or mn.begins_with("pearl"):
-					o["glow"] = 0.12
-				elif mn.begins_with("lining"):
-					# The inside of the coat is always in its own shadow. With the figure's deep
-					# shadow tone on top of an already dark navy it came out near black, and the
-					# camera looks straight up the coat on every swing and zip: a black hole half
-					# the size of the figure. Keep it the darkest blue of the costume, but a blue.
-					o["shade"] = LINING_SHADE
-					c = Color.from_hsv(c.h, c.s, minf(c.v * LINING_LIFT, 1.0))
-				mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
-	if root.find_children("*", "MeshInstance3D", true, false).is_empty():
-		Style.restyle(root)
+		(n as MeshInstance3D).extra_cull_margin = 4.0     # sashes trail far outside the rest-pose bounds
 
 
 func _read_skeleton() -> void:
@@ -659,6 +649,7 @@ func animate(delta: float, state: Dictionary) -> void:
 	_pose_body(p, roll_pitch, tilt, aim_dir_s)
 	_cloth(dt, on_floor, vel, vel_before)
 	_write_bones()
+	_floor_guard(on_floor)
 	prev_xf = xf
 	hand_world = xf * (G[b_hand[cast_side]] * Vector3(0, 0.085, 0))
 	have_hand = true
@@ -944,6 +935,24 @@ func _cloth_to_bones() -> void:
 				var tw: float = flutter * (0.12 * j + 0.35 * sin(t * 5.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
 				ob = Basis(d, tw) * ob
 			G[b] = Transform3D(ob, p0)
+
+
+## No pose may put a shoe or a hand through the ground the body stands on: lift the whole
+## figure by however far the lowest of them would sink. Points are offsets from the joint in the
+## skeleton's rest frame (front is +Z): shoe prow, ball, heel; fingertips.
+const FOOT_PTS := [Vector3(0, -0.07, 0.21), Vector3(0, -0.08, 0.1), Vector3(0, -0.06, -0.08)]
+const HAND_PTS := [Vector3(0, -0.13, 0.0)]
+func _floor_guard(on_floor: bool) -> void:
+	var lift := 0.0
+	if on_floor:
+		var low := 1e9
+		for s in 2:
+			for pt: Vector3 in FOOT_PTS:
+				low = minf(low, (rig.basis * (G[b_foot[s]] * (rest_inv[b_foot[s]] * (rest[b_foot[s]].origin + pt)))).y)
+			for pt: Vector3 in HAND_PTS:
+				low = minf(low, (rig.basis * (G[b_hand[s]] * (rest_inv[b_hand[s]] * (rest[b_hand[s]].origin + pt)))).y)
+		lift = clampf(-low, 0.0, 0.5)
+	rig.position.y = -0.9 + lift
 
 
 func _write_bones() -> void:

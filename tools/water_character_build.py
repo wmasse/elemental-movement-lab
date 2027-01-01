@@ -1,988 +1,541 @@
 # Builds the WATER hero ("Sael, the Tide-Walker") and exports assets/characters/water/water.glb
 #
-#   blender.exe --background --python tools/water_character_build.py -- [--preview <folder>] [--noexport]
+#   blender.exe --background --python tools/water_character_build.py -- [preview_dir] [--noexport] [--variant=a|b|c] [--out=path]
 #
-# Everything is generated from the numbers in this file: lofted, spline-interpolated
-# surfaces (no primitive stacking), cloth sheets thickened with Solidify (navy lining on
-# the inside), one armature with hand-authored vertex weights. The body bones are posed in
-# code by Godot; every bone named c_<chain>_<i> belongs to a cloth chain (coat skirt, tabard,
-# sleeve tails, obi sashes, hood streamers) that Godot simulates.
+# Second-generation build (the first one is kept as water_v1.glb; its script is in git history).
+# Everything shared with the other heroes lives in tools/hero_lib.py.
 #
-# Blender space: Z up, the character faces -Y, feet on z = 0, their LEFT is +X.
+# The design: a ferry-pilgrim who follows the tide. Shape language: waves, drops and long
+# falling curves; nothing has a corner. A deep hood whose peak curls over like a breaking wave,
+# a calm pearl mask with closed eyes and one coral bead, a mantle with a hem of wave crests,
+# very wide sleeves with long falling tails, a robe open at the front over a tabard, the obi
+# tied in a great bow whose sashes trail behind, hood streamers, a pilgrim's lantern at the hip.
+# Value plan: navy under-layers and linings (rest), cobalt robe (middle), sea-foam hems and
+# sashes, the pearl mask (light), coral only on the beads.
+#
+# Parts: torso, back (mantle + obi bow), head, arms, legs, cloth, prop (lantern).
+# The skeleton is the one scripts/characters/water_character.gd already drives (same names and
+# joint positions, BONES below). That skeleton faces -y with its left on +x; the figure is built
+# here facing +y like the other heroes and turned round at the end (H.turn_around).
+import bpy, bmesh, os, sys
+from math import sin, cos, pi, radians, sqrt, exp, atan2
 
-import bpy, bmesh, math, sys, os
-from mathutils import Vector, Matrix
-
-argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-PREVIEW = argv[argv.index("--preview") + 1] if "--preview" in argv else ""
-NOEXPORT = "--noexport" in argv
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.normpath(os.path.join(HERE, "..", "assets", "characters", "water", "water.glb"))
+sys.path.insert(0, HERE)
+import hero_lib as H
+from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, Rig, sheet, tube, gem, stud, plate
 
-pi = math.pi
-sin, cos = math.sin, math.cos
+OUT = os.path.join(HERE, "..", "assets", "characters", "water", "water.glb")
+argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+NOEXPORT = "--noexport" in argv
+PREVIEW = next((a for a in argv if not a.startswith("--")), "")
+VARIANT = next((a.split("=")[1] for a in argv if a.startswith("--variant=")), "a")
+OUT_OVERRIDE = next((a.split("=", 1)[1] for a in argv if a.startswith("--out=")), "")
 
-# ------------------------------------------------------------------ palette (sRGB)
+
+def hx(r, g, b):
+    return "#%02x%02x%02x" % (int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5))
+
+
+# the names are what the skins recolour (scripts/skins/skins.gd): keep them
 PAL = {
-    "robe_cobalt":  (0.105, 0.300, 0.800),   # the coat: the big colour
-    "hood_deep":    (0.060, 0.125, 0.400),   # hood + mantle: one step deeper
-    "under_navy":   (0.050, 0.085, 0.240),   # trousers, obi, under-sleeves
-    "lining_navy":  (0.040, 0.065, 0.190),   # inside of every cloth sheet
-    "trim_foam":    (0.900, 0.960, 0.945),   # hems, piping, sashes
-    "wrap_foam":    (0.780, 0.860, 0.880),   # leg wraps (a touch greyer so they sit back)
-    "sash_tide":    (0.360, 0.660, 0.930),   # hood streamers, second blue
-    "mask_pearl":   (0.970, 0.945, 0.900),
-    "mask_line":    (0.060, 0.140, 0.450),
-    "accent_coral": (0.985, 0.430, 0.360),
-    "pearl":        (0.985, 0.930, 0.950),
-    "skin":         (0.560, 0.365, 0.265),
-    "face_shadow":  (0.030, 0.045, 0.120),
+    "robe_cobalt": hx(0.105, 0.300, 0.800),
+    "hood_deep": hx(0.060, 0.125, 0.400),
+    "under_navy": hx(0.050, 0.085, 0.240),
+    "lining_navy": hx(0.088, 0.143, 0.418),
+    "trim_foam": hx(0.900, 0.960, 0.945),
+    "wrap_foam": hx(0.780, 0.860, 0.880),
+    "sash_tide": hx(0.360, 0.660, 0.930),
+    "mask_pearl": hx(0.970, 0.945, 0.900),
+    "mask_line": hx(0.060, 0.140, 0.450),
+    "accent_coral": hx(0.985, 0.430, 0.360),
+    "pearl": hx(0.985, 0.930, 0.950),
+    "skin": hx(0.560, 0.365, 0.265),
+    "face_shadow": hx(0.030, 0.045, 0.120),
+    "pearl_hot": hx(1.0, 0.97, 0.9),      # the lantern's light
 }
 
-
-def lin(c):
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-MATS = {}
-for _n, _c in PAL.items():
-    m = bpy.data.materials.new(_n)
-    rgba = (lin(_c[0]), lin(_c[1]), lin(_c[2]), 1.0)
-    m.diffuse_color = rgba
-    try:
-        m.use_nodes = True
-    except Exception:
-        pass
-    b = m.node_tree.nodes.get("Principled BSDF") if m.node_tree else None
-    if b:
-        b.inputs["Base Color"].default_value = rgba
-        b.inputs["Roughness"].default_value = 1.0
-        b.inputs["Metallic"].default_value = 0.0
-    m.use_backface_culling = True
-    MATS[_n] = m
-
-
-# ------------------------------------------------------------------ small maths
-def smooth(a, b, x):
-    if a == b:
-        return 0.0 if x < a else 1.0
-    t = max(0.0, min(1.0, (x - a) / (b - a)))
-    return t * t * (3 - 2 * t)
-
-
-def lerp(a, b, t):
-    return a + (b - a) * t
-
-
-class Prof:
-    """Catmull-Rom interpolation through keys [(s, v0, v1, ...)], non-uniform in s."""
-
-    def __init__(self, keys):
-        self.k = sorted(keys, key=lambda r: r[0])
-        self.n = len(self.k[0]) - 1
-
-    def __call__(self, s):
-        k = self.k
-        if s <= k[0][0]:
-            return list(k[0][1:])
-        if s >= k[-1][0]:
-            return list(k[-1][1:])
-        i = 0
-        while k[i + 1][0] < s:
-            i += 1
-        s0, s1 = k[i][0], k[i + 1][0]
-        t = (s - s0) / (s1 - s0)
-        out = []
-        for j in range(1, self.n + 1):
-            p0, p1 = k[i][j], k[i + 1][j]
-            m0 = (p1 - k[i - 1][j]) / (s1 - k[i - 1][0]) * (s1 - s0) if i > 0 else (p1 - p0)
-            m1 = (k[i + 2][j] - p0) / (k[i + 2][0] - s0) * (s1 - s0) if i + 2 < len(k) else (p1 - p0)
-            t2, t3 = t * t, t * t * t
-            out.append((2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * m1)
-        return out
-
-    @property
-    def s0(self):
-        return self.k[0][0]
-
-    @property
-    def s1(self):
-        return self.k[-1][0]
-
-
-def sgnpow(x, e):
-    return math.copysign(abs(x) ** e, x)
-
-
-def ring_pt(th, rx, ryf, ryb, e=2.0):
-    """Superellipse point; th=0 -> +X, th=pi/2 -> +Y (back), -pi/2 -> -Y (front)."""
-    c, s = cos(th), sin(th)
-    x = rx * sgnpow(c, 2.0 / e)
-    y = (ryb if s > 0 else ryf) * sgnpow(s, 2.0 / e)
-    return x, y
-
-
-# ------------------------------------------------------------------ mesh collection
-class Part:
-    def __init__(self, name, slots, solid=None):
-        self.name, self.slots, self.solid = name, slots, solid
-        self.v, self.f, self.fm, self.w = [], [], [], []
-
-    def vert(self, p, w):
-        self.v.append(Vector(p))
-        self.w.append(w)
-        return len(self.v) - 1
-
-
-PARTS = []
-
-
-def new_part(name, slots, solid=None):
-    """solid = (thickness, lining material name) thickens the sheet inward."""
-    p = Part(name, slots, solid)
-    PARTS.append(p)
-    return p
-
-
-def add_grid(part, fn, nu, nv, wfn, mat, wrap=False, cap0=False, cap1=False, flip=False, mirror=False):
-    """fn(u, v) -> point for u, v in 0..1.  wfn(u, v, p) -> {bone: weight}.
-    mat is a slot name or fn(u, v) -> slot name (called at face centres)."""
-    sx = -1.0 if mirror else 1.0
-    cols = nu if wrap else nu + 1
-    idx = []
-    for j in range(nv + 1):
-        row = []
-        v = j / nv
-        for i in range(cols):
-            u = i / nu
-            p = Vector(fn(u, v))
-            w = wfn(u, v, p)
-            p.x *= sx
-            row.append(part.vert(p, _mw(w, mirror)))
-        idx.append(row)
-    fl = flip != mirror
-
-    def face(a, b, c, d, u, v):
-        q = [a, b, c, d] if d is not None else [a, b, c]
-        if fl:
-            q.reverse()
-        part.f.append(q)
-        part.fm.append(mat(u, v) if callable(mat) else mat)
-
-    for j in range(nv):
-        for i in range(nu):
-            i2 = (i + 1) % cols if wrap else i + 1
-            face(idx[j][i], idx[j + 1][i], idx[j + 1][i2], idx[j][i2], (i + 0.5) / nu, (j + 0.5) / nv)
-    for cap, j in ((cap0, 0), (cap1, nv)):
-        if not cap:
-            continue
-        c = Vector((0, 0, 0))
-        for i in idx[j]:
-            c += part.v[i]
-        c /= len(idx[j])
-        cp = Vector(c)
-        cp.x *= sx
-        ci = part.vert(c, _mw(wfn(0.5, j / nv, cp), mirror))
-        for i in range(nu if wrap else nu):
-            i2 = (i + 1) % cols if wrap else i + 1
-            if j == 0:
-                face(idx[j][i], idx[j][i2], ci, None, (i + 0.5) / nu, 0.0)
-            else:
-                face(idx[j][i2], idx[j][i], ci, None, (i + 0.5) / nu, 1.0)
-
-
-def _mw(w, mirror):
-    if not mirror:
-        return w
-    out = {}
-    for k, v in w.items():
-        if k.endswith("_L"):
-            k = k[:-2] + "_R"
-        elif "L_" in k and k.startswith("c_"):
-            k = k.replace("L_", "R_", 1)
-        out[k] = v
-    return out
-
-
-def tube_fn(prof, xf=None, n_from_th=None):
-    """prof keys: (s, cx, cy, cz, rx, ry_front, ry_back, exponent). u goes round, v along."""
-
-    def fn(u, v):
-        s = lerp(prof.s0, prof.s1, v)
-        cx, cy, cz, rx, ryf, ryb, e = prof(s)
-        x, y = ring_pt(2 * pi * u, max(rx, 1e-4), max(ryf, 1e-4), max(ryb, 1e-4), max(e, 1.2))
-        p = Vector((cx + x, cy + y, cz))
-        return xf(p) if xf else p
-
-    return fn
-
-
-def chain_w(prefix, n, s, root, soft=0.3):
-    """Weights along a chain of n bones for position s in 0..n (bone i covers i..i+1)."""
-    if s <= 0:
-        return {root: 1.0}
-    b = min(int(s), n - 1)
-    f = s - b
-    cur = "%s_%d" % (prefix, b)
-    if f < soft:
-        o = 0.5 * (1 - f / soft)
-        prev = root if b == 0 else "%s_%d" % (prefix, b - 1)
-        return {cur: 1 - o, prev: o}
-    if f > 1 - soft and b < n - 1:
-        o = 0.5 * (f - (1 - soft)) / soft
-        return {cur: 1 - o, "%s_%d" % (prefix, b + 1): o}
-    return {cur: 1.0}
+# (name, parent, joint position) as the game's skeleton has them: front is -y, his left is +x
+BONES = [
+    ('pelvis', None, (0.0, -0.0, 0.95)),
+    ('c_obiL_0', 'pelvis', (0.022, 0.15, 1.085)),
+    ('c_obiL_1', 'c_obiL_0', (0.0341, 0.1943, 0.9422)),
+    ('c_obiL_2', 'c_obiL_1', (0.0463, 0.2385, 0.7994)),
+    ('c_obiL_3', 'c_obiL_2', (0.0584, 0.2828, 0.6566)),
+    ('c_obiL_4', 'c_obiL_3', (0.0706, 0.3271, 0.5138)),
+    ('c_obiL_5', 'c_obiL_4', (0.0827, 0.3713, 0.371)),
+    ('c_obiL_end', 'c_obiL_5', (0.0948, 0.4156, 0.2282)),
+    ('c_obiR_0', 'pelvis', (-0.022, 0.15, 1.085)),
+    ('c_obiR_1', 'c_obiR_0', (-0.0325, 0.1884, 0.9612)),
+    ('c_obiR_2', 'c_obiR_1', (-0.043, 0.2267, 0.8375)),
+    ('c_obiR_3', 'c_obiR_2', (-0.0536, 0.2651, 0.7137)),
+    ('c_obiR_4', 'c_obiR_3', (-0.0641, 0.3035, 0.5899)),
+    ('c_obiR_5', 'c_obiR_4', (-0.0746, 0.3418, 0.4662)),
+    ('c_obiR_end', 'c_obiR_5', (-0.0851, 0.3802, 0.3424)),
+    ('c_skirt0_0', 'pelvis', (-0.1356, -0.0935, 0.9673)),
+    ('c_skirt0_1', 'c_skirt0_0', (-0.1613, -0.1061, 0.7717)),
+    ('c_skirt0_2', 'c_skirt0_1', (-0.1956, -0.1278, 0.576)),
+    ('c_skirt0_end', 'c_skirt0_2', (-0.2287, -0.1488, 0.3804)),
+    ('c_skirt1_0', 'pelvis', (-0.1844, -0.0084, 0.9434)),
+    ('c_skirt1_1', 'c_skirt1_0', (-0.2179, -0.01, 0.6944)),
+    ('c_skirt1_2', 'c_skirt1_1', (-0.2616, -0.0125, 0.4454)),
+    ('c_skirt1_end', 'c_skirt1_2', (-0.3022, -0.0149, 0.1965)),
+    ('c_skirt2_0', 'pelvis', (-0.1556, 0.0875, 0.9359)),
+    ('c_skirt2_1', 'c_skirt2_0', (-0.1851, 0.123, 0.6701)),
+    ('c_skirt2_2', 'c_skirt2_1', (-0.2235, 0.1738, 0.4043)),
+    ('c_skirt2_end', 'c_skirt2_2', (-0.2595, 0.2287, 0.1385)),
+    ('c_skirt3_0', 'pelvis', (-0.0602, 0.1484, 0.9333)),
+    ('c_skirt3_1', 'c_skirt3_0', (-0.0705, 0.2067, 0.6617)),
+    ('c_skirt3_2', 'c_skirt3_1', (-0.0837, 0.2885, 0.3902)),
+    ('c_skirt3_end', 'c_skirt3_2', (-0.0954, 0.3733, 0.1186)),
+    ('c_skirt4_0', 'pelvis', (0.0605, 0.1492, 0.9333)),
+    ('c_skirt4_1', 'c_skirt4_0', (0.0723, 0.2117, 0.6617)),
+    ('c_skirt4_2', 'c_skirt4_1', (0.0879, 0.3025, 0.3902)),
+    ('c_skirt4_end', 'c_skirt4_2', (0.1029, 0.4026, 0.1186)),
+    ('c_skirt5_0', 'pelvis', (0.1547, 0.087, 0.9359)),
+    ('c_skirt5_1', 'c_skirt5_0', (0.1809, 0.1203, 0.6701)),
+    ('c_skirt5_2', 'c_skirt5_1', (0.2148, 0.1671, 0.4043)),
+    ('c_skirt5_end', 'c_skirt5_2', (0.2455, 0.2166, 0.1385)),
+    ('c_skirt6_0', 'pelvis', (0.1852, -0.0085, 0.9434)),
+    ('c_skirt6_1', 'c_skirt6_0', (0.2222, -0.0102, 0.6944)),
+    ('c_skirt6_2', 'c_skirt6_1', (0.2719, -0.0132, 0.4454)),
+    ('c_skirt6_end', 'c_skirt6_2', (0.3214, -0.0162, 0.1965)),
+    ('c_skirt7_0', 'pelvis', (0.1346, -0.0927, 0.9673)),
+    ('c_skirt7_1', 'c_skirt7_0', (0.1558, -0.1023, 0.7717)),
+    ('c_skirt7_2', 'c_skirt7_1', (0.1824, -0.1189, 0.576)),
+    ('c_skirt7_end', 'c_skirt7_2', (0.2049, -0.1329, 0.3804)),
+    ('c_tabard_0', 'pelvis', (0.0, -0.118, 1.05)),
+    ('c_tabard_1', 'c_tabard_0', (0.0, -0.1362, 0.8676)),
+    ('c_tabard_2', 'c_tabard_1', (0.0, -0.1545, 0.6852)),
+    ('c_tabard_end', 'c_tabard_2', (0.0, -0.1727, 0.5027)),
+    ('thigh_L', 'pelvis', (0.088, -0.0, 0.93)),
+    ('shin_L', 'thigh_L', (0.092, -0.005, 0.5)),
+    ('foot_L', 'shin_L', (0.095, 0.01, 0.095)),
+    ('thigh_R', 'pelvis', (-0.088, -0.0, 0.93)),
+    ('shin_R', 'thigh_R', (-0.092, -0.005, 0.5)),
+    ('foot_R', 'shin_R', (-0.095, 0.01, 0.095)),
+    ('torso', 'pelvis', (0.0, -0.0, 1.08)),
+    ('head', 'torso', (0.0, 0.005, 1.545)),
+    ('c_hoodL_0', 'head', (0.012, 0.215, 1.56)),
+    ('c_hoodL_1', 'c_hoodL_0', (0.0181, 0.2273, 1.4374)),
+    ('c_hoodL_2', 'c_hoodL_1', (0.0243, 0.2395, 1.3149)),
+    ('c_hoodL_3', 'c_hoodL_2', (0.0304, 0.2518, 1.1923)),
+    ('c_hoodL_4', 'c_hoodL_3', (0.0365, 0.264, 1.0697)),
+    ('c_hoodL_5', 'c_hoodL_4', (0.0426, 0.2763, 0.9472)),
+    ('c_hoodL_end', 'c_hoodL_5', (0.0488, 0.2885, 0.8246)),
+    ('c_hoodR_0', 'head', (-0.012, 0.215, 1.56)),
+    ('c_hoodR_1', 'c_hoodR_0', (-0.0171, 0.2253, 1.4573)),
+    ('c_hoodR_2', 'c_hoodR_1', (-0.0223, 0.2355, 1.3546)),
+    ('c_hoodR_3', 'c_hoodR_2', (-0.0274, 0.2458, 1.2519)),
+    ('c_hoodR_4', 'c_hoodR_3', (-0.0325, 0.2561, 1.1492)),
+    ('c_hoodR_5', 'c_hoodR_4', (-0.0377, 0.2663, 1.0465)),
+    ('c_hoodR_end', 'c_hoodR_5', (-0.0428, 0.2766, 0.9438)),
+    ('upperarm_L', 'torso', (0.185, -0.0, 1.445)),
+    ('forearm_L', 'upperarm_L', (0.2773, -0.0, 1.1913)),
+    ('c_tailL_0', 'forearm_L', (0.4135, 0.1314, 0.8229)),
+    ('c_tailL_1', 'c_tailL_0', (0.4135, 0.1314, 0.7129)),
+    ('c_tailL_2', 'c_tailL_1', (0.4135, 0.1314, 0.6029)),
+    ('c_tailL_3', 'c_tailL_2', (0.4135, 0.1314, 0.4929)),
+    ('c_tailL_end', 'c_tailL_3', (0.4135, 0.1314, 0.3829)),
+    ('hand_L', 'forearm_L', (0.3629, -0.0, 0.9564)),
+    ('upperarm_R', 'torso', (-0.185, -0.0, 1.445)),
+    ('forearm_R', 'upperarm_R', (-0.2773, -0.0, 1.1913)),
+    ('c_tailR_0', 'forearm_R', (-0.4135, 0.1314, 0.8229)),
+    ('c_tailR_1', 'c_tailR_0', (-0.4135, 0.1314, 0.7129)),
+    ('c_tailR_2', 'c_tailR_1', (-0.4135, 0.1314, 0.6029)),
+    ('c_tailR_3', 'c_tailR_2', (-0.4135, 0.1314, 0.4929)),
+    ('c_tailR_end', 'c_tailR_3', (-0.4135, 0.1314, 0.3829)),
+    ('hand_R', 'forearm_R', (-0.3629, -0.0, 0.9564)),
+]
+# (bone's own up axis, bone's own z axis) at rest, in the game skeleton's frame: the character
+# script reads these, so they are kept exactly as the first model had them
+ORI = {
+    'c_obiL_0': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_1': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_2': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_3': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_4': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_5': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiL_end': ((0.0809, 0.2951, -0.952), (0.0595, 0.952, 0.3002)),
+    'c_obiR_0': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_1': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_2': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_3': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_4': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_5': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_obiR_end': ((-0.0809, 0.2951, -0.952), (-0.0595, 0.952, 0.3002)),
+    'c_skirt0_0': ((-0.1301, -0.0636, -0.9895), (-0.1375, 0.9895, -0.0455)),
+    'c_skirt0_1': ((-0.1713, -0.1087, -0.9792), (-0.1882, 0.9792, -0.0757)),
+    'c_skirt0_2': ((-0.166, -0.1055, -0.9805), (-0.1819, 0.9805, -0.0746)),
+    'c_skirt0_end': ((-0.166, -0.1055, -0.9805), (-0.1819, 0.9805, -0.0746)),
+    'c_skirt1_0': ((-0.1333, -0.006, -0.9911), (-0.1329, 0.9911, 0.0119)),
+    'c_skirt1_1': ((-0.1727, -0.0102, -0.9849), (-0.1719, 0.9849, 0.0199)),
+    'c_skirt1_2': ((-0.1608, -0.0095, -0.9869), (-0.1602, 0.9869, 0.0166)),
+    'c_skirt1_end': ((-0.1608, -0.0095, -0.9869), (-0.1602, 0.9869, 0.0166)),
+    'c_skirt2_0': ((-0.1092, 0.1313, -0.9853), (-0.0951, 0.9853, 0.1419)),
+    'c_skirt2_1': ((-0.1406, 0.186, -0.9724), (-0.1153, 0.9724, 0.2026)),
+    'c_skirt2_2': ((-0.1313, 0.2005, -0.9709), (-0.1062, 0.9709, 0.2148)),
+    'c_skirt2_end': ((-0.1313, 0.2005, -0.9709), (-0.1062, 0.9709, 0.2148)),
+    'c_skirt3_0': ((-0.0373, 0.2099, -0.977), (-0.0302, 0.977, 0.2111)),
+    'c_skirt3_1': ((-0.0465, 0.2879, -0.9565), (-0.0345, 0.9565, 0.2896)),
+    'c_skirt3_2': ((-0.0409, 0.298, -0.9537), (-0.03, 0.9537, 0.2993)),
+    'c_skirt3_end': ((-0.0409, 0.298, -0.9537), (-0.03, 0.9537, 0.2993)),
+    'c_skirt4_0': ((0.0422, 0.2242, -0.9736), (0.0336, 0.9736, 0.2256)),
+    'c_skirt4_1': ((0.0544, 0.3167, -0.947), (0.0392, 0.947, 0.3189)),
+    'c_skirt4_2': ((0.052, 0.3454, -0.937), (0.0362, 0.937, 0.3474)),
+    'c_skirt4_end': ((0.052, 0.3454, -0.937), (0.0362, 0.937, 0.3474)),
+    'c_skirt5_0': ((0.0973, 0.1235, -0.9876), (0.0855, 0.9876, 0.1319)),
+    'c_skirt5_1': ((0.1245, 0.1723, -0.9771), (0.1038, 0.9771, 0.1856)),
+    'c_skirt5_2': ((0.1128, 0.1816, -0.9769), (0.0933, 0.9769, 0.1924)),
+    'c_skirt5_end': ((0.1128, 0.1816, -0.9769), (0.0933, 0.9769, 0.1924)),
+    'c_skirt6_0': ((0.1468, -0.0069, -0.9891), (0.1462, 0.9891, 0.0148)),
+    'c_skirt6_1': ((0.1961, -0.0117, -0.9805), (0.1946, 0.9805, 0.0272)),
+    'c_skirt6_2': ((0.1949, -0.0117, -0.9808), (0.1934, 0.9808, 0.0268)),
+    'c_skirt6_end': ((0.1949, -0.0117, -0.9808), (0.1934, 0.9808, 0.0268)),
+    'c_skirt7_0': ((0.1076, -0.0484, -0.993), (0.1123, 0.993, -0.0362)),
+    'c_skirt7_1': ((0.1343, -0.0839, -0.9874), (0.1448, 0.9874, -0.0642)),
+    'c_skirt7_2': ((0.1141, -0.0711, -0.9909), (0.1217, 0.9909, -0.0571)),
+    'c_skirt7_end': ((0.1141, -0.0711, -0.9909), (0.1217, 0.9909, -0.0571)),
+    'c_tabard_0': ((0.0, -0.0995, -0.995), (0.0, 0.995, -0.0995)),
+    'c_tabard_1': ((0.0, -0.0995, -0.995), (0.0, 0.995, -0.0995)),
+    'c_tabard_2': ((0.0, -0.0995, -0.995), (0.0, 0.995, -0.0995)),
+    'c_tabard_end': ((0.0, -0.0995, -0.995), (0.0, 0.995, -0.0995)),
+    'thigh_L': ((0.0093, -0.0116, -0.9999), (0.0094, 0.9999, -0.0115)),
+    'shin_L': ((0.0074, 0.037, -0.9993), (0.0071, 0.9993, 0.0371)),
+    'foot_L': ((0.0, -0.8805, -0.4741), (-0.0, 0.4741, -0.8805)),
+    'thigh_R': ((-0.0093, -0.0116, -0.9999), (-0.0094, 0.9999, -0.0115)),
+    'shin_R': ((-0.0074, 0.037, -0.9993), (-0.0071, 0.9993, 0.0371)),
+    'foot_R': ((-0.0, -0.8805, -0.4741), (0.0, 0.4741, -0.8805)),
+    'c_hoodL_0': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_1': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_2': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_3': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_4': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_5': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodL_end': ((0.0497, 0.0994, -0.9938), (0.0449, 0.9938, 0.1016)),
+    'c_hoodR_0': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_1': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_2': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_3': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_4': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_5': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'c_hoodR_end': ((-0.0497, 0.0994, -0.9938), (-0.0449, 0.9938, 0.1016)),
+    'upperarm_L': ((0.342, -0.0, -0.9397), (0.3214, 0.9397, 0.117)),
+    'forearm_L': ((0.342, -0.0, -0.9397), (0.3214, 0.9397, 0.117)),
+    'c_tailL_0': ((0.0, 0.0, -1.0), (-0.0, 1.0, -0.0)),
+    'c_tailL_1': ((0.0, -0.0, -1.0), (-0.0, 1.0, -0.0)),
+    'c_tailL_2': ((0.0, -0.0, -1.0), (-0.0, 1.0, -0.0)),
+    'c_tailL_3': ((0.0, -0.0, -1.0), (-0.0, 1.0, -0.0)),
+    'c_tailL_end': ((0.0, -0.0, -1.0), (-0.0, 1.0, -0.0)),
+    'hand_L': ((0.342, -0.0, -0.9397), (0.3214, 0.9397, 0.117)),
+    'upperarm_R': ((-0.342, -0.0, -0.9397), (-0.3214, 0.9397, 0.117)),
+    'forearm_R': ((-0.342, -0.0, -0.9397), (-0.3214, 0.9397, 0.117)),
+    'c_tailR_0': ((-0.0, 0.0, -1.0), (0.0, 1.0, -0.0)),
+    'c_tailR_1': ((-0.0, -0.0, -1.0), (0.0, 1.0, -0.0)),
+    'c_tailR_2': ((-0.0, -0.0, -1.0), (0.0, 1.0, -0.0)),
+    'c_tailR_3': ((-0.0, -0.0, -1.0), (0.0, 1.0, -0.0)),
+    'c_tailR_end': ((-0.0, -0.0, -1.0), (0.0, 1.0, -0.0)),
+    'hand_R': ((-0.342, -0.0, -0.9397), (-0.3214, 0.9397, 0.117)),
+}
+# ... and in the frame this file builds in (front +y, his right +x)
+AT = {b[0]: V(-b[2][0], -b[2][1], b[2][2]) for b in BONES}
+J_HEAD = AT["head"]
+HEAD_SCALE = 1.16
+HAND_SCALE = 1.25
 
 
-def wmix(a, b, t):
-    out = {}
-    for k, v in a.items():
-        out[k] = out.get(k, 0) + v * (1 - t)
-    for k, v in b.items():
-        out[k] = out.get(k, 0) + v * t
-    return out
+def w_torso():
+    return H.w_z([("pelvis", 0), ("torso", 1.08)], soft=[0, 0.07])
 
 
-# ------------------------------------------------------------------ skeleton
-BONES = []   # (name, head, tail, parent)
-A_POSE = math.radians(20)
-SHO = Vector((0.185, 0.0, 1.445))            # left shoulder joint
-ARM_DIR = Vector((sin(A_POSE), 0, -cos(A_POSE)))
-L_UP, L_FORE, L_HAND = 0.27, 0.25, 0.10
-ELB = SHO + ARM_DIR * L_UP
-WRI = ELB + ARM_DIR * L_FORE
-HIP = Vector((0.088, 0.0, 0.93))
-KNEE = Vector((0.092, -0.005, 0.50))
-ANK = Vector((0.095, 0.01, 0.095))
+def chain_w(prefix, n, soft=0.06):
+    """Weights along an existing chain c_<prefix>_0..n-1 (+ _end), by distance along it."""
+    names = ["c_%s_%d" % (prefix, i) for i in range(n)]
+    p0, p1 = AT[names[0]], AT["c_%s_end" % prefix]
+    d = (p1 - p0).normalized()
+    L = (p1 - p0).length
+    cuts = [i / float(n) for i in range(1, n)]
+    return H.w_chain(names, cuts, lambda co: H.clamp01((co - p0).dot(d) / L), soft=soft), p0, d, L
 
 
-def mx(v):
-    return Vector((-v.x, v.y, v.z))
-
-
-def bone(name, head, tail, parent):
-    BONES.append((name, Vector(head), Vector(tail), parent))
-
-
-bone("pelvis", (0, 0, 0.95), (0, 0, 1.08), None)
-bone("torso", (0, 0, 1.08), (0, 0, 1.50), "pelvis")
-bone("head", (0, 0.005, 1.545), (0, 0.005, 1.75), "torso")
-for sfx, m in (("_L", lambda v: Vector(v)), ("_R", mx)):
-    bone("upperarm" + sfx, m(SHO), m(ELB), "torso")
-    bone("forearm" + sfx, m(ELB), m(WRI), "upperarm" + sfx)
-    bone("hand" + sfx, m(WRI), m(WRI + ARM_DIR * L_HAND), "forearm" + sfx)
-    bone("thigh" + sfx, m(HIP), m(KNEE), "pelvis")
-    bone("shin" + sfx, m(KNEE), m(ANK), "thigh" + sfx)
-    bone("foot" + sfx, m(ANK), m(ANK + Vector((0, -0.13, -0.07))), "shin" + sfx)
-
-
-def chain(name, pts, parent):
-    """Cloth chain: bones c_<name>_0.. plus a weightless c_<name>_end marking the tip."""
-    for i in range(len(pts) - 1):
-        bone("c_%s_%d" % (name, i), pts[i], pts[i + 1], parent if i == 0 else "c_%s_%d" % (name, i - 1))
-    d = (pts[-1] - pts[-2]).normalized()
-    bone("c_%s_end" % name, pts[-1], pts[-1] + d * 0.04, "c_%s_%d" % (name, len(pts) - 2))
-
-
-# ------------------------------------------------------------------ BODY
-def w_const(b):
-    return lambda u, v, p: {b: 1.0}
-
-
-def w_torso(u, v, p):
-    return wmix({"pelvis": 1.0}, {"torso": 1.0}, smooth(1.07, 1.21, p.z))
-
-
-# torso: (z, cx, cy, cz, rx, ry_front, ry_back, e)
-TORSO = Prof([
-    (0.86, 0, 0.005, 0.86, 0.080, 0.070, 0.080, 2.0),
-    (0.92, 0, 0.005, 0.92, 0.140, 0.100, 0.115, 2.2),
-    (0.99, 0, 0.005, 0.99, 0.150, 0.105, 0.118, 2.2),
-    (1.09, 0, 0.000, 1.09, 0.122, 0.092, 0.098, 2.1),
-    (1.21, 0, 0.000, 1.21, 0.142, 0.108, 0.102, 2.2),
-    (1.33, 0, 0.000, 1.33, 0.166, 0.122, 0.108, 2.3),
-    (1.42, 0, 0.004, 1.42, 0.172, 0.112, 0.104, 2.3),
-    (1.485, 0, 0.008, 1.485, 0.135, 0.088, 0.090, 2.1),
-    (1.53, 0, 0.012, 1.53, 0.058, 0.050, 0.054, 2.0),
-    (1.60, 0, 0.012, 1.60, 0.048, 0.046, 0.050, 2.0),
-])
-
-
-def torso_surf(z, th, off=0.0):
-    cx, cy, cz, rx, ryf, ryb, e = TORSO(z)
-    x, y = ring_pt(th, rx + off, ryf + off, ryb + off, e)
-    return Vector((cx + x, cy + y, cz))
-
-
-body = new_part("body", ["robe_cobalt", "under_navy"])
-add_grid(body, tube_fn(TORSO), 20, 22, w_torso,
-         lambda u, v: "under_navy" if (v < 0.19 or v > 0.9) else "robe_cobalt", wrap=True, cap0=True, cap1=True)
-
-# kimono overlap: one foam line from the left chest down to the right of the obi
-trim = new_part("chest_trim", ["trim_foam"])
-
-
-def strip_fn(path, width, lift):
-    """Flat strip lying on a surface. path(v) -> (point, outward normal)."""
+def ribbon(name, prefix, n, w0, w1, mat, lining, rim, tip_mat, face, th=0.012, nv=24, tail=0.06, band=None):
+    """A long sash on an existing chain: width w0 -> w1, ending in a drop-shaped point."""
+    wfn, p0, d, L = chain_w(prefix, n)
+    side = face.cross(d).normalized()
 
     def fn(u, v):
-        p, n = path(v)
-        p2, _ = path(min(1.0, v + 0.01))
-        p1, _ = path(max(0.0, v - 0.01))
-        t = (p2 - p1).normalized()
-        side = n.cross(t).normalized()
-        return p + side * (u - 0.5) * width(v) + n * lift
-
-    return fn
+        w = lerp(w0, w1, v) * (1.0 if v < 0.86 else sqrt(max(1 - ((v - 0.86) / 0.14) ** 2, 0.0)) * 1.0 + 0.0)
+        return p0 + d * ((L + tail) * v) + side * ((2 * u - 1) * w) + face * (0.012 * sin(v * 9.0))
+    p = Part(name, wfn, line=0.55, ao=0.35)
+    sheet(p, fn, 4, nv, mat, lining, rim, th, p0 - face,
+          mat_fn=lambda u, v: tip_mat if v > 0.88 else (band if (band and 0.8 < v < 0.84) else None))
+    return p, fn
 
 
-def chest_path(v):
-    z = lerp(1.40, 1.165, v)
-    th = -pi / 2 + lerp(math.radians(40), math.radians(-34), v ** 0.9)
-    p = torso_surf(z, th, 0.0)
-    n = (torso_surf(z, th, 0.02) - p).normalized()
-    return p, n
+def build():
+    H.reset()
+    H.make_materials(PAL, "")
+    for name, parent, pos in BONES:
+        Rig.bone(name, AT[name], parent)
 
+    # ======================================================== TORSO
+    H.group("torso")
+    body = Clay(voxel=0.011, smooth_iters=6, tris=2800)
+    body.loft([vk(0.82, 0.03, 0.03), vk(0.86, 0.118, 0.09, 0.104), vk(0.92, 0.142, 0.1, 0.12),
+               vk(1.0, 0.126, 0.09, 0.1), vk(1.08, 0.104, 0.08, 0.078), vk(1.17, 0.114, 0.09, 0.082),
+               vk(1.29, 0.14, 0.11, 0.094, y=0.004), vk(1.38, 0.158, 0.116, 0.1, y=0.005),
+               vk(1.445, 0.154, 0.1, 0.096), vk(1.49, 0.104, 0.082, 0.086), vk(1.53, 0.05, 0.048, 0.052),
+               vk(1.60, 0.044, 0.044, 0.046), vk(1.63, 0.03, 0.03)], "under_navy", sides=20, steps=4)
+    for sx in (1, -1):
+        body.ball(V(sx * 0.165, 0.0, 1.44), 0.06, "under_navy", squash=(1.0, 0.95, 0.9))
+    torso_p = Part("torso", w_torso(), line=0.55)
+    body.into(torso_p)
+    TS = Surf(body)
 
-add_grid(trim, strip_fn(chest_path, lambda v: 0.020, 0.004), 2, 14, w_torso, "trim_foam")
+    # wrap robe, left over right, foam piping on the edges
+    z0, z1 = 1.04, 1.475
 
-# obi: wide navy sash band, coral cord, pearl clasp, bow knot at the back
-obi = new_part("obi", ["under_navy", "accent_coral", "pearl", "trim_foam"])
+    def gap(z):
+        return radians(2 + 30 * H.clamp01((z - 1.15) / 0.32) ** 1.3)
 
-
-def band_fn(z0, z1, off, bulge):
-    def fn(u, v):
+    def robe_fn(u, v):
         z = lerp(z0, z1, v)
-        o = off + bulge * sin(pi * v) ** 0.6 - (0.012 if v in (0.0, 1.0) else 0.0)
-        return torso_surf(z, 2 * pi * u, o)
-
-    return fn
-
-
-add_grid(obi, band_fn(1.035, 1.175, 0.008, 0.012), 24, 6, w_torso, "under_navy", wrap=True)
-add_grid(obi, band_fn(1.092, 1.118, 0.019, 0.007), 24, 2, w_torso, "accent_coral", wrap=True)
-
-
-def ball_fn(c, r, sq=(1, 1, 1)):
-    def fn(u, v):
-        ph = pi * v
-        th = 2 * pi * u
-        return Vector((c[0] + r * sq[0] * sin(ph) * cos(th), c[1] + r * sq[1] * sin(ph) * sin(th), c[2] + r * sq[2] * cos(ph)))
-
-    return fn
-
-
-_cl = torso_surf(1.105, -pi / 2 + math.radians(-22), 0.03)
-add_grid(obi, ball_fn(_cl, 0.021), 10, 6, w_torso, "pearl", wrap=True)
-# bow: knot + two soft loops
-KNOT = Vector((0.0, 0.128, 1.105))
-add_grid(obi, ball_fn(KNOT, 0.034, (1.0, 0.75, 1.15)), 10, 6, w_const("pelvis"), "trim_foam", wrap=True)
-for sgn in (1, -1):
-    def loop_fn(u, v, sgn=sgn):
-        # a flattened teardrop loop leaning out and up
-        t = v
-        r = 0.062 * sin(pi * t) ** 0.7 + 0.004
-        c = KNOT + Vector((sgn * (0.02 + 0.14 * t), 0.012 + 0.03 * sin(pi * t), 0.045 * sin(pi * t) + 0.02 * t))
-        th = 2 * pi * u
-        return c + Vector((0, 0.026 * cos(th), r * sin(th)))
-
-    add_grid(obi, loop_fn, 10, 8, w_const("pelvis"), "trim_foam", wrap=True, cap0=True, cap1=True, flip=(sgn > 0))
-
-# ------------------------------------------------------------------ head, mask, hood
-HEAD_C = Vector((0.0, 0.0, 1.672))
-head = new_part("head", ["face_shadow", "mask_pearl", "mask_line", "accent_coral"])
-add_grid(head, ball_fn(HEAD_C, 1.0, (0.094, 0.108, 0.118)), 16, 10, w_const("head"), "face_shadow", wrap=True)
-
-MASK_AX, MASK_AZ, MASK_RY = 0.118, 0.20, 0.134
-
-
-def mask_surf(x, z, off=0.0):
-    q = 1.0 - (x / MASK_AX) ** 2 - ((z - HEAD_C.z) / MASK_AZ) ** 2
-    y = -MASK_RY * math.sqrt(max(0.04, q))
-    return Vector((x, y - off, z))
-
-
-def mask_bound(t):
-    # teardrop, point at the chin
-    x = 0.110 * sin(t) * abs(sin(t / 2)) ** 1.25
-    z = -0.108 * cos(t) + (0.0 if cos(t) < 0 else -0.012 * cos(t) ** 3)
-    return x, z
-
-
-def mask_fn(u, v):
-    r = lerp(0.06, 1.0, v)
-    x, z = mask_bound(2 * pi * u)
-    p = mask_surf(x * r, HEAD_C.z + z * r)
-    if v == 1.0:
-        p.y += 0.006          # roll the rim back a little
-    return p
-
-
-mask = new_part("mask", ["mask_pearl", "mask_pearl"], solid=(0.012, "mask_pearl"))
-add_grid(mask, mask_fn, 28, 7, w_const("head"), "mask_pearl", wrap=True, cap0=True, flip=False)
-
-
-def line_path(v):
-    x = lerp(-0.066, 0.066, v)
-    z = HEAD_C.z + 0.026 + 0.0125 * sin(pi * x / 0.066) - 0.006 * (x / 0.066) ** 2
-    p = mask_surf(x, z)
-    n = (mask_surf(x, z, 0.01) - p)
-    dx = mask_surf(x + 0.002, z) - mask_surf(x - 0.002, z)
-    dz = mask_surf(x, z + 0.002) - mask_surf(x, z - 0.002)
-    n = dx.cross(dz).normalized()
-    if n.y > 0:
-        n = -n
-    return p, n
-
-
-add_grid(head, strip_fn(line_path, lambda v: 0.003 + 0.011 * sin(pi * v) ** 0.55, 0.0035), 2, 26, w_const("head"), "mask_line", flip=False)
-# the tide mark: one coral drop under the low end of the line
-_tm = mask_surf(0.043, HEAD_C.z - 0.028, 0.002)
-add_grid(head, ball_fn(_tm, 1.0, (0.0085, 0.004, 0.014)), 8, 5, w_const("head"), "accent_coral", wrap=True)
-
-# hood: a loft running from the face opening back to a soft drooping point
-# keys: (s, y, zc, rx, r_top, r_bottom, rake)   rake pushes the top of the ring forward
-HOOD = Prof([
-    (0.00, -0.126, 1.664, 0.104, 0.136, 0.142, 0.046),
-    (0.10, -0.118, 1.666, 0.118, 0.148, 0.150, 0.036),
-    (0.30, -0.060, 1.668, 0.134, 0.158, 0.158, 0.018),
-    (0.55, 0.030, 1.666, 0.136, 0.156, 0.160, 0.000),
-    (0.75, 0.105, 1.650, 0.116, 0.134, 0.150, 0.000),
-    (0.90, 0.170, 1.612, 0.070, 0.080, 0.100, 0.000),
-    (1.00, 0.228, 1.555, 0.012, 0.014, 0.016, 0.000),
-])
-
-
-def hood_fn(u, v):
-    y, zc, rx, rt, rb, rake = HOOD(v)
-    ph = 2 * pi * u
-    s = sin(ph)
-    # a gentle peak at the crown so the hood is not a ball
-    peak = 1.0 + 0.10 * max(0.0, s) ** 6 * (1 - v)
-    z = zc + (rt * peak if s > 0 else rb) * sgnpow(s, 0.9)
-    x = rx * sgnpow(cos(ph), 0.95)
-    return Vector((x, y - rake * s, z))
-
-
-hood = new_part("hood", ["hood_deep", "trim_foam", "lining_navy", "lining_navy"], solid=(0.014, "lining_navy"))
-add_grid(hood, hood_fn, 22, 14, w_const("head"), lambda u, v: "trim_foam" if v < 0.075 else "hood_deep", wrap=True, cap1=True, flip=False)
-
-# mantle: a soft capelet from the neck over the shoulders, dipping to a point front and back
-MAN_Z0 = 1.575
-
-
-def mantle_edge(th):
-    s = sin(th)                       # +1 back, -1 front
-    side = abs(cos(th))
-    z = 1.405 - 0.20 * max(0.0, s) ** 2.6 - 0.10 * max(0.0, -s) ** 5.0 + 0.012 * side
-    x, y = ring_pt(th, 0.246, 0.150, 0.180, 2.3)
-    return x, y, z
-
-
-def mantle_fn(u, v):
-    th = 2 * pi * u
-    ex, ey, ez = mantle_edge(th)
-    nx, ny = ring_pt(th, 0.064, 0.060, 0.066, 2.0)
-    f = sin(v * pi / 2) ** 0.85                     # spreads fast, then drapes down
-    g = v ** 1.7
-    # three big soft folds front and back, growing toward the hem
-    fold = 1.0 + 0.045 * v * v * cos(6 * th) * abs(sin(th))
-    return Vector((lerp(nx, ex, f) * fold, 0.012 + lerp(ny, ey, f) * fold, lerp(MAN_Z0, ez, g)))
-
-
-def w_mantle(u, v, p):
-    w = {"torso": 1.0}
-    side = smooth(0.13, 0.22, abs(p.x)) * smooth(0.25, 0.9, v) * 0.55
-    if side > 0.01:
-        w = wmix(w, {"upperarm_L" if p.x > 0 else "upperarm_R": 1.0}, side)
-    return w
-
-
-mantle = new_part("mantle", ["hood_deep", "trim_foam", "lining_navy", "lining_navy"], solid=(0.014, "lining_navy"))
-add_grid(mantle, mantle_fn, 32, 10, w_mantle, lambda u, v: "trim_foam" if v > 0.9 else "hood_deep", wrap=True, flip=False)
-# clasp at the throat
-_cp = Vector((0.0, -0.075, 1.515))
-add_grid(obi, ball_fn(_cp, 0.017, (1, 0.7, 1)), 10, 6, w_const("torso"), "pearl", wrap=True)
-
-# ------------------------------------------------------------------ arms, hands, sleeves
-RY_ARM = Matrix.Rotation(-A_POSE, 4, 'Y')
-
-
-def arm_xf(p):
-    """Arm-local (shoulder at the origin, arm along -Z) -> world, LEFT arm."""
-    return SHO + (RY_ARM @ Vector(p))
-
-
-def w_arm(u, v, p):
-    d = (Vector(p) - SHO).dot(ARM_DIR)
-    return wmix({"upperarm_L": 1.0}, {"forearm_L": 1.0}, smooth(L_UP - 0.045, L_UP + 0.045, d))
-
-
-def w_hand(u, v, p):
-    return {"hand_L": 1.0}
-
-
-UPPER = Prof([
-    (0.00, 0, 0, 0.045, 0.020, 0.020, 0.020, 2),
-    (0.08, 0, 0, 0.010, 0.056, 0.056, 0.056, 2),
-    (0.40, 0, 0, -0.100, 0.052, 0.053, 0.053, 2),
-    (1.00, 0, 0, -0.275, 0.043, 0.044, 0.046, 2),
-])
-FORE = Prof([
-    (0.00, 0, 0, -0.245, 0.040, 0.042, 0.044, 2),
-    (0.25, 0, 0, -0.320, 0.041, 0.044, 0.043, 2),
-    (0.80, 0, 0, -0.470, 0.027, 0.033, 0.031, 2),
-    (1.00, 0, 0, -0.530, 0.022, 0.030, 0.029, 2),
-])
-# palm: thin in X (faces the thigh), wide in Y; thumb side is the front (-Y)
-PALM = Prof([
-    (0.00, 0, 0.000, -0.515, 0.021, 0.029, 0.028, 2.4),
-    (0.35, 0, -0.002, -0.550, 0.019, 0.040, 0.036, 2.6),
-    (0.80, 0, -0.002, -0.595, 0.016, 0.041, 0.038, 2.8),
-    (1.00, 0, -0.002, -0.612, 0.010, 0.036, 0.034, 2.6),
-])
-
-
-def finger_fn(base, direction, length, r, curl):
-    d = Vector(direction).normalized()
-    side = Vector((1, 0, 0))
-    fw = d.cross(side).normalized()
-
-    def fn(u, v):
-        t = v
-        c = Vector(base) + d * length * t + side * (-curl * length * t * t)
-        rr = r * (1.0 - 0.35 * t) * (1.0 if t < 0.93 else 0.55)
-        th = 2 * pi * u
-        return c + side * (rr * 0.85 * cos(th)) + fw * (rr * sin(th))
-
-    return fn
-
-
-def build_arm(mirror):
-    arm = new_part("arm", ["under_navy", "skin", "accent_coral"])
-    ax = lambda f: (lambda u, v: arm_xf(f(u, v)))
-    add_grid(arm, ax(tube_fn(UPPER)), 12, 10, w_arm, "under_navy", wrap=True, cap0=True, cap1=True, mirror=mirror)
-    add_grid(arm, ax(tube_fn(FORE)), 12, 10, w_arm, "skin", wrap=True, cap0=True, cap1=True, mirror=mirror)
-    add_grid(arm, ax(tube_fn(PALM)), 14, 8, w_hand, "skin", wrap=True, cap0=True, cap1=True, mirror=mirror)
-    # fingers (index .. little) and thumb
-    for k, (y, ln, r) in enumerate(((-0.029, 0.070, 0.0105), (-0.010, 0.078, 0.0110), (0.010, 0.072, 0.0105), (0.028, 0.056, 0.0095))):
-        add_grid(arm, ax(finger_fn((0.0, y, -0.604), (-0.10, y * 2.2, -1.0), ln, r, 0.28)), 7, 5, w_hand, "skin",
-                 wrap=True, cap1=True, mirror=mirror)
-    add_grid(arm, ax(finger_fn((0.0, -0.034, -0.548), (-0.25, -0.75, -0.8), 0.062, 0.0125, 0.15)), 7, 5, w_hand, "skin",
-             wrap=True, cap1=True, mirror=mirror)
-
-    # coral cord at the wrist
-    def brace(u, v):
-        th, ph = 2 * pi * u, 2 * pi * v
-        R, r = 0.034, 0.0075
-        return arm_xf(Vector(((R * 0.82 + r * cos(ph)) * cos(th), (R * 1.0 + r * cos(ph)) * sin(th), -0.505 + r * sin(ph))))
-
-    add_grid(arm, brace, 14, 6, lambda u, v, p: {"forearm_L": 1.0}, "accent_coral", wrap=True, mirror=mirror)
-
-    # bell sleeve: closed over the shoulder, flaring to a wide mouth that hides the hand;
-    # the back lip is longer and carries the tail.
-    # keys: (s, cx, cy, cz, rx, ryf, ryb, e)
-    SL = Prof([
-        (0.00, 0.000, 0.000, 0.062, 0.015, 0.015, 0.015, 2),
-        (0.07, 0.004, 0.000, 0.040, 0.062, 0.060, 0.060, 2),
-        (0.20, 0.004, 0.000, -0.040, 0.076, 0.078, 0.080, 2),
-        (0.48, 0.000, 0.004, -0.250, 0.086, 0.096, 0.104, 2),
-        (0.78, 0.000, 0.012, -0.470, 0.104, 0.124, 0.150, 2.1),
-        (1.00, 0.000, 0.022, -0.620, 0.122, 0.146, 0.196, 2.1),
-    ])
-
-    def sleeve(u, v):
-        p = tube_fn(SL)(u, v)
-        th = 2 * pi * u
-        # tilt the mouth: back lip hangs lower, front lip is cut higher
-        p.z -= 0.075 * v ** 3 * sin(th)
-        # soft folds running down the sleeve
-        k = 1.0 + 0.05 * v * v * cos(5 * th + 0.6)
-        p.x *= k
-        p.y *= k
-        return arm_xf(p)
-
-    def w_sleeve(u, v, p):
-        return w_arm(u, v, p)
-
-    sl = new_part("sleeve", ["robe_cobalt", "trim_foam", "lining_navy", "lining_navy"], solid=(0.012, "lining_navy"))
-    add_grid(sl, sleeve, 18, 12, w_sleeve, lambda u, v: "trim_foam" if v > 0.93 else "robe_cobalt", wrap=True, cap0=True,
-             mirror=mirror)
-
-    # tail: the back half of the mouth simply keeps going, narrowing to a rounded petal
-    NT, LT = 4, 0.44
-    TH0, TH1 = math.radians(8), math.radians(172)
-    rim = lambda t: sleeve(lerp(TH0, TH1, t) / (2 * pi), 1.0)
-    root = (rim(0.0) + rim(1.0) + 2 * rim(0.5)) / 4
-
-    def tail(u, v):
-        r = rim(u)
-        k = (1.0 - v ** 1.7) ** 0.62 if v < 1 else 0.0
-        k = max(k, 0.04)
-        c = root + Vector((0, 0.012 * sin(pi * v), -LT * v))
-        q = r - root
-        return c + Vector((q.x * k, q.y * k * (1 - 0.5 * v), q.z * (1 - v) ** 2))
-
-    def w_tail(u, v, p):
-        return wmix({"forearm_L": 1.0}, chain_w("c_tailL", NT, v * NT, "forearm_L"), smooth(0.0, 0.10, v))
-
-    tl = new_part("sleeve_tail", ["robe_cobalt", "trim_foam", "robe_cobalt", "trim_foam"], solid=(0.010, "robe_cobalt"))
-    add_grid(tl, tail, 8, 14, w_tail, lambda u, v: "trim_foam" if v > 0.9 else "robe_cobalt", mirror=mirror, flip=False)
-    pts = [root + Vector((0, 0, -LT * i / NT)) for i in range(NT + 1)]
-    if mirror:
-        chain("tailR", [mx(p) for p in pts], "forearm_R")
-    else:
-        chain("tailL", pts, "forearm_L")
-
-
-build_arm(False)
-build_arm(True)
-
-# ------------------------------------------------------------------ legs and feet
-def leg_axis_xf(a, b):
-    """Local (0,0,-s) along a->b, local X stays X-ish."""
-    d = (b - a).normalized()
-    xa = Vector((1, 0, 0))
-    ya = d.cross(xa).normalized() * -1.0
-    xa = ya.cross(d).normalized() * -1.0
-    L = (b - a).length
-
-    def xf(p):
-        return a + xa * p.x + ya * p.y + d * (-p.z)
-
-    return xf, L
-
-
-def build_leg(mirror):
-    leg = new_part("leg", ["under_navy", "wrap_foam", "trim_foam"])
-    xf_t, LT = leg_axis_xf(HIP, KNEE)
-    xf_s, LS = leg_axis_xf(KNEE, ANK)
-    # loose trousers, gathered into the wraps under the knee
-    TH = Prof([
-        (0.00, 0, 0, 0.050, 0.030, 0.030, 0.030, 2),
-        (0.10, 0, 0, 0.000, 0.082, 0.084, 0.090, 2),
-        (0.50, 0, 0, -0.220, 0.080, 0.084, 0.086, 2),
-        (0.85, 0, 0, -0.400, 0.074, 0.080, 0.078, 2),
-        (0.94, 0, 0, -0.470, 0.066, 0.070, 0.068, 2),
-        (1.00, 0, 0, -0.515, 0.048, 0.050, 0.050, 2),
-    ])
-
-    def w_th(u, v, p):
-        d = (Vector(p) - HIP).dot((KNEE - HIP).normalized())
-        return wmix({"thigh_L": 1.0}, {"shin_L": 1.0}, smooth(LT - 0.05, LT + 0.05, d))
-
-    add_grid(leg, lambda u, v: xf_t(tube_fn(TH)(u, v)), 12, 10, w_th, "under_navy", wrap=True, cap0=True, cap1=True, mirror=mirror)
-    # wrapped shin: calf bulge behind, three raised wrap ridges
-    def shin(u, v):
-        z = lerp(-0.035, -LS - 0.01, v)
-        t = v
-        r = lerp(0.054, 0.036, t ** 0.8) + 0.004 * max(0.0, sin(t * pi * 5.0)) ** 2
-        calf = 0.016 * sin(pi * min(1.0, t * 1.6)) ** 1.5
-        x, y = ring_pt(2 * pi * u, r, r, r + calf, 2)
-        return xf_s(Vector((x, y, z)))
-
-    def w_sh(u, v, p):
-        return {"shin_L": 1.0}
-
-    add_grid(leg, shin, 12, 14, w_sh, lambda u, v: "trim_foam" if v < 0.07 else "wrap_foam", wrap=True, cap0=True, cap1=True, mirror=mirror)
-
-    # soft wrapped foot: lofted heel -> toe, flat sole
-    # keys: (s, y, rx, top, sole_drop, cx)
-    FT = Prof([
-        (0.00, 0.058, 0.010, 0.030, 0.012, 0.000),
-        (0.10, 0.045, 0.034, 0.090, 0.085, 0.000),
-        (0.30, 0.005, 0.041, 0.118, 0.095, 0.000),
-        (0.50, -0.050, 0.046, 0.074, 0.095, 0.002),
-        (0.78, -0.120, 0.047, 0.040, 0.095, 0.004),
-        (0.94, -0.165, 0.036, 0.028, 0.090, 0.004),
-        (1.00, -0.182, 0.010, 0.014, 0.080, 0.004),
-    ])
-
-    def foot(u, v):
-        y, rx, top, drop, cx = FT(v)
-        ph = 2 * pi * u
-        s = sin(ph)
-        x = rx * sgnpow(cos(ph), 0.8)
-        if s > 0:
-            z = top * s ** 0.9 - 0.0
-            z = ANK.z - 0.095 + 0.018 + z * 1.0
-        else:
-            z = ANK.z - 0.095 + 0.018 + 0.018 * sgnpow(s, 0.45)
-        return Vector((ANK.x + cx + x, ANK.y + y, max(0.0, z)))
-
-    def w_ft(u, v, p):
-        return wmix({"foot_L": 1.0}, {"shin_L": 1.0}, smooth(0.07, 0.13, p.z) * 0.8)
-
-    add_grid(leg, foot, 12, 10, w_ft, lambda u, v: "under_navy" if v > 0.62 else "wrap_foam", wrap=True, cap0=True, cap1=True,
-             mirror=mirror, flip=True)
-
-
-build_leg(False)
-build_leg(True)
-
-# ------------------------------------------------------------------ coat skirt
-SK_A = math.radians(152)        # the coat wraps from -152 .. +152 degrees measured from the back
-SK_ZT = 1.055
-N_SK, NB_SK = 8, 3
-SK_VR = 0.13                    # v where the chains start (hip line); above this it is pelvis
-
-
-def skirt_hem_z(a):
-    t = abs(a) / SK_A
-    return 0.115 + 0.10 * t ** 1.6 + 0.36 * t ** 5
-
-
-def skirt_fn_av(a, v):
-    zh = skirt_hem_z(a)
-    z = lerp(SK_ZT, zh, v)
-    f = v ** 0.8
-    back = cos(a) > 0
-    rx = lerp(0.136, 0.300, f)
-    ry = lerp(0.104 if not back else 0.108, 0.215 if not back else 0.400, f if not back else v ** 1.15)
-    # hips: stay clear of the pelvis
-    hip = 0.020 * sin(pi * min(1.0, v / 0.35)) ** 2
-    # five big soft folds, deepening toward the hem
-    fold = 1.0 + 0.17 * v ** 1.25 * (abs(sin(2.5 * a + 0.35)) ** 0.75 - 0.62) + 0.015 * v ** 2 * cos(11.0 * a + 1.0)
-    return Vector(((rx + hip) * sin(a) * fold, 0.004 + (ry + hip) * cos(a) * fold, z))
-
-
-def skirt_fn(u, v):
-    return skirt_fn_av(lerp(-SK_A, SK_A, u), v)
-
-
-SK_ANG = [lerp(-SK_A, SK_A, (j + 0.5) / N_SK) for j in range(N_SK)]
-
-
-def w_skirt(u, v, p):
-    a = lerp(-SK_A, SK_A, u)
-    x = (a - SK_ANG[0]) / (SK_ANG[1] - SK_ANG[0])
-    j = max(0, min(N_SK - 2, int(math.floor(x))))
-    t = max(0.0, min(1.0, x - j))
-    s = (v - SK_VR) / (1.0 - SK_VR) * NB_SK
-    wa = chain_w("c_skirt%d" % j, NB_SK, s, "pelvis", 0.35)
-    wb = chain_w("c_skirt%d" % (j + 1), NB_SK, s, "pelvis", 0.35)
-    return wmix(wa, wb, t)
-
-
-def skirt_mat(u, v):
-    if v > 0.962:
-        return "trim_foam"
-    if 0.885 < v < 0.923:
-        return "trim_foam"
-    return "robe_cobalt"
-
-
-skirt = new_part("skirt", ["robe_cobalt", "trim_foam", "lining_navy", "lining_navy"], solid=(0.012, "lining_navy"))
-add_grid(skirt, skirt_fn, 52, 18, w_skirt, skirt_mat, flip=True)
-for j in range(N_SK):
-    chain("skirt%d" % j, [skirt_fn_av(SK_ANG[j], lerp(SK_VR, 1.0, i / NB_SK)) for i in range(NB_SK + 1)], "pelvis")
-
-
-# ------------------------------------------------------------------ ribbons: tabard, obi sashes, hood streamers
-def ribbon(name, cname, root, direction, length, nb, width, parent, slots, matfn, across=Vector((1, 0, 0)), cup=0.012,
-           thick=0.009, wave=0.0, nseg=None, tip=0.10, lining="lining_navy", back=False):
-    d = Vector(direction).normalized()
-    side = (across - d * across.dot(d)).normalized()
-    nrm = side.cross(d).normalized()
-    if nrm.y < 0:
-        nrm = -nrm
-
-    def fn(u, v):
-        s = 2 * u - 1
-        w = width(v) * (1.0 if v < 1 - tip else max(0.12, ((1 - v) / tip) ** 0.7))
-        c = Vector(root) + d * (length * v) + nrm * (wave * sin(2.2 * pi * v) * v)
-        return c + side * (s * w / 2) + nrm * (cup * (1 - s * s))
-
-    def wfn(u, v, p):
-        return chain_w("c_" + cname, nb, v * nb, parent, 0.3)
-
-    part = new_part(name, slots + [lining] * len(slots), solid=(thick, lining))
-    add_grid(part, fn, 4, nseg or nb * 4, wfn, matfn, flip=back)
-    chain(cname, [Vector(root) + d * (length * i / nb) for i in range(nb + 1)], parent)
-
-
-# front tabard: foam panel from under the obi, coral bead near its pointed end
-ribbon("tabard", "tabard", (0.0, -0.118, 1.05), (0, -0.10, -1), 0.55, 3, lambda v: lerp(0.125, 0.105, v), "pelvis",
-       ["trim_foam", "robe_cobalt"], lambda u, v: "robe_cobalt" if 0.70 < v < 0.80 else "trim_foam", cup=-0.012, tip=0.16, lining="wrap_foam")
-_tb = Vector((0.0, -0.118, 1.05)) + Vector((0, -0.10, -1)).normalized() * 0.55 * 0.87 + Vector((0, -0.012, 0))
-bead = new_part("tabard_bead", ["accent_coral"])
-add_grid(bead, ball_fn(_tb, 0.016, (1, 0.6, 1.2)), 8, 5, lambda u, v, p: {"c_tabard_2": 1.0}, "accent_coral", wrap=True)
-
-# obi sashes: two long foam tails from the bow, coral ends
-for sgn, nm in ((1, "obiL"), (-1, "obiR")):
-    ribbon("sash_" + nm, nm, (sgn * 0.022, 0.150, 1.085), (sgn * 0.085, 0.31, -1), 0.90 if sgn > 0 else 0.78, 6,
-           lambda v: lerp(0.085, 0.125, v), "pelvis", ["trim_foam", "accent_coral"],
-           lambda u, v: "accent_coral" if v > 0.90 else "trim_foam", across=Vector((1, 0, 0)), cup=0.010, wave=0.012, tip=0.03, lining="wrap_foam", back=True)
-
-# hood streamers: two thin tide-blue ribbons from the tip of the hood, pearl-tipped
-for sgn, nm in ((1, "hoodL"), (-1, "hoodR")):
-    ribbon("streamer_" + nm, nm, (sgn * 0.012, 0.215, 1.560), (sgn * 0.05, 0.10, -1), 0.74 if sgn > 0 else 0.62, 6,
-           lambda v: lerp(0.045, 0.072, v), "head", ["sash_tide", "pearl"],
-           lambda u, v: "pearl" if v > 0.93 else "sash_tide", cup=0.006, thick=0.007, wave=0.008, tip=0.03, lining="sash_tide", back=True)
-
-# ------------------------------------------------------------------ build Blender objects
-for o in list(bpy.data.objects):
-    bpy.data.objects.remove(o, do_unlink=True)
-scene = bpy.context.scene
-col = scene.collection
-
-# armature
-arm_data = bpy.data.armatures.new("WaterRig")
-arm_obj = bpy.data.objects.new("WaterRig", arm_data)
-col.objects.link(arm_obj)
-bpy.context.view_layer.objects.active = arm_obj
-arm_obj.select_set(True)
-bpy.ops.object.mode_set(mode='EDIT')
-eb = {}
-for name, h, t, parent in BONES:
-    b = arm_data.edit_bones.new(name)
-    b.head, b.tail = h, t
-    b.roll = 0.0
-    if parent:
-        b.parent = eb[parent]
-        b.use_connect = False
-    eb[name] = b
-bpy.ops.object.mode_set(mode='OBJECT')
-BONE_NAMES = set(n for n, _, _, _ in BONES)
-
-objs = []
-tri_total = 0
-for part in PARTS:
-    me = bpy.data.meshes.new(part.name)
-    me.from_pydata([tuple(v) for v in part.v], [], part.f)
-    for sname in part.slots:
-        me.materials.append(MATS[sname])
-    for poly, mname in zip(me.polygons, part.fm):
-        poly.material_index = part.slots.index(mname)
-        poly.use_smooth = True
-    me.update()
-    ob = bpy.data.objects.new(part.name, me)
-    col.objects.link(ob)
-    groups = {}
-    for vi, w in enumerate(part.w):
-        items = sorted(w.items(), key=lambda kv: -kv[1])[:4]
-        tot = sum(x for _, x in items)
-        assert tot > 0, part.name
-        for bn, x in items:
-            assert bn in BONE_NAMES, "%s: unknown bone %s" % (part.name, bn)
-            if x / tot < 0.002:
-                continue
-            g = groups.get(bn)
-            if g is None:
-                g = groups[bn] = ob.vertex_groups.new(name=bn)
-            g.add([vi], x / tot, 'REPLACE')
-    if part.solid:
-        md = ob.modifiers.new("solid", 'SOLIDIFY')
-        md.thickness = part.solid[0]
-        md.offset = -1.0
-        md.material_offset = len(part.slots) // 2
-        md.material_offset_rim = 0
-        md.use_even_offset = False
-        bpy.context.view_layer.objects.active = ob
-        for o2 in bpy.context.selected_objects:
-            o2.select_set(False)
-        ob.select_set(True)
-        bpy.ops.object.modifier_apply(modifier=md.name)
-    objs.append(ob)
-
-for o2 in bpy.context.selected_objects:
-    o2.select_set(False)
-for ob in objs:
-    ob.select_set(True)
-bpy.context.view_layer.objects.active = objs[0]
-bpy.ops.object.join()
-mesh_obj = bpy.context.view_layer.objects.active
-mesh_obj.name = "WaterBody"
-mesh_obj.data.name = "WaterBody"
-me = mesh_obj.data
-# weld the seams of wrapped grids, then crease anything sharper than 60 degrees
-bm = bmesh.new()
-bm.from_mesh(me)
-bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.00005)
-bm.to_mesh(me)
-bm.free()
-me.set_sharp_from_angle(angle=math.radians(62))
-me.update()
-# drop unused material slots
-used = set(p.material_index for p in me.polygons)
-tri_total = sum(len(p.vertices) - 2 for p in me.polygons)
-md = mesh_obj.modifiers.new("Armature", 'ARMATURE')
-md.object = arm_obj
-mesh_obj.parent = arm_obj
-# every vertex must be weighted
-unw = sum(1 for v in me.vertices if len(v.groups) == 0)
-print("WATER BUILD: %d verts, %d tris, %d bones, %d unweighted, %d materials" % (len(me.vertices), tri_total, len(BONES), unw, len(me.materials)))
-assert unw == 0
-
-if not NOEXPORT:
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=False, export_apply=False,
-                              export_skins=True, export_def_bones=False, export_animations=False, export_yup=True,
-                              export_materials='EXPORT', export_influence_nb=4, export_all_influences=False)
-    print("WATER EXPORT:", OUT)
-
-# ------------------------------------------------------------------ previews
-if PREVIEW:
-    os.makedirs(PREVIEW, exist_ok=True)
-    try:
-        import gpu
-        gpu.init()
-    except Exception as e:
-        print("gpu.init:", e)
-    scene.render.engine = 'BLENDER_WORKBENCH'
-    sh = scene.display.shading
-    sh.light = 'STUDIO'
-    sh.color_type = 'MATERIAL'
-    sh.show_object_outline = True
-    sh.object_outline_color = (0.03, 0.03, 0.08)
-    sh.show_cavity = True
-    sh.cavity_type = 'BOTH'
-    sh.show_shadows = False
-    scene.display.render_aa = '8'
-    scene.view_settings.view_transform = 'Standard'
-    scene.render.resolution_x, scene.render.resolution_y = 760, 1000
-    scene.render.film_transparent = False
-    world = bpy.data.worlds.new("w")
-    scene.world = world
-    world.color = (0.62, 0.70, 0.74)
-    cam_d = bpy.data.cameras.new("cam")
-    cam_d.type = 'ORTHO'
-    cam_d.ortho_scale = 2.15
-    cam = bpy.data.objects.new("cam", cam_d)
-    col.objects.link(cam)
-    scene.camera = cam
-    views = {"front": 0, "three_quarter": 35, "side": 90, "back": 180, "back_quarter": 145}
-    extra = [a for a in argv if a.startswith("--views=")]
-    for vn, ang in views.items():
-        a = math.radians(ang)
-        tgt = Vector((0, 0, 0.94))
-        pos = tgt + Vector((sin(a) * 6, -cos(a) * 6, 0.35))
-        cam.location = pos
-        cam.rotation_euler = (tgt - pos).to_track_quat('-Z', 'Y').to_euler()
-        scene.render.filepath = os.path.join(PREVIEW, vn + ".png")
-        bpy.ops.render.render(write_still=True)
-    # close-up of the head
-    cam_d.ortho_scale = 0.75
-    for vn, ang in (("head_front", 15), ("head_side", 80)):
-        a = math.radians(ang)
-        tgt = Vector((0, 0, 1.58))
-        pos = tgt + Vector((sin(a) * 6, -cos(a) * 6, 0.2))
-        cam.location = pos
-        cam.rotation_euler = (tgt - pos).to_track_quat('-Z', 'Y').to_euler()
-        scene.render.filepath = os.path.join(PREVIEW, vn + ".png")
-        bpy.ops.render.render(write_still=True)
-    # contact sheet of the five turnaround views
-    import numpy as np
-    tiles = []
-    for vn in views:
-        im = bpy.data.images.load(os.path.join(PREVIEW, vn + ".png"))
-        w, h = im.size
-        a = np.array(im.pixels[:], dtype=np.float32).reshape(h, w, 4)[::2, ::2]
-        tiles.append(a)
-    sheet = np.concatenate(tiles, axis=1)
-    out = bpy.data.images.new("sheet", sheet.shape[1], sheet.shape[0])
-    out.pixels = sheet.ravel().tolist()
-    out.filepath_raw = os.path.join(PREVIEW, "sheet.png")
-    out.file_format = 'PNG'
-    out.save()
-    print("WATER PREVIEW:", PREVIEW)
+        g = gap(z)
+        a = pi / 2 + g + (2 * pi - 2 * g) * u
+        return TS.hit(a, z, 0.015 + 0.004 * sin(pi * v))
+    robe = Part("robe", w_torso(), line=0.6)
+    sheet(robe, robe_fn, 34, 12, "robe_cobalt", "lining_navy", "trim_foam", 0.014, V(0, 0, 1.3), relax=1)
+    for side in (0.0, 1.0):
+        pts = [robe_fn(side, v / 10.0) + V(0, 0.004, 0) for v in range(11)]
+        tube(robe, pts, [0.0105] * 11, "trim_foam", sides=6, steps=2)
+    # the obi: a broad band, a tide-blue cord over it, one coral bead at the front
+    obi = Part("obi", w_torso(), line=0.5)
+    H.surf_band(obi, TS, 1.075, 0.13, "under_navy", th=0.02, off=0.008, sides=28, bevel=0.3)
+    cord = Part("obi_cord", w_torso(), line=0.25)
+    pts = [TS.hit(a * 2 * pi / 28, 1.075 + 0.014 * sin(a * 2 * pi / 28 * 3), 0.034) for a in range(29)]
+    tube(cord, pts, [0.01] * 29, "sash_tide", sides=6, steps=1)
+    bead = Part("obi_bead", w_torso(), line=0.3, ao=0.3)
+    bead.merge(H.ball_bm(TS.hit(pi / 2, 1.075, 0.044), 0.026, "accent_coral"))
+
+    # ======================================================== BACK: mantle of wave crests, the obi's bow
+    H.group("back")
+    NW = 7
+
+    def mantle_fn(u, v):
+        a = pi / 2 + radians(20) + (2 * pi - radians(40)) * u
+        back = 0.5 - 0.5 * sin(a)
+        rx = lerp(0.082, 0.285, v ** 0.8)
+        ry = lerp(0.078, lerp(0.165, 0.225, back), v ** 0.8)
+        crest = (0.5 + 0.5 * cos(u * NW * 2 * pi)) ** 0.6          # rounded lobes
+        z = 1.535 - (0.2 + 0.09 * back) * v ** 1.25 - 0.05 * v * crest
+        return V(rx * cos(a), -0.008 + ry * sin(a), z)
+    man = Part("mantle", "torso", line=0.6, ao=0.6)
+    sheet(man, mantle_fn, NW * 5, 7, "hood_deep", "lining_navy", "trim_foam", 0.016, V(0, 0, 1.3),
+          mat_fn=lambda u, v: "trim_foam" if v > 0.86 else ("sash_tide" if 0.7 < v < 0.78 else None))
+    cl = Part("mantle_clasp", "torso", line=0.3, ao=0.3)
+    cl.merge(H.ball_bm(V(0, 0.122, 1.468), 0.024, "pearl"))
+    # the bow: two fat loops and a knot
+    bow = Clay(voxel=0.01, smooth_iters=4, tris=1400)
+    BK = V(0, -0.135, 1.09)
+    bow.ball(BK, 0.05, "trim_foam", squash=(1.0, 0.8, 1.1))
+    for sx in (1, -1):
+        bow.loft([(BK, 0.03, 0.03), (BK + V(sx * 0.08, -0.03, 0.04), 0.03, 0.065), (BK + V(sx * 0.17, -0.05, 0.05), 0.03, 0.075),
+                  (BK + V(sx * 0.215, -0.045, 0.02), 0.02, 0.03)], "trim_foam", sides=10, steps=3, ref=V(0, 1, 0))
+    bow_p = Part("bow", w_torso(), line=0.6, ao=0.6)
+    bow.into(bow_p)
+
+    # ======================================================== HEAD: hood and the pearl mask
+    H.group("head")
+    head_p = Part("head", "head", line=0.6, scale=(J_HEAD, HEAD_SCALE))
+    HC = V(0, 0.012, 1.668)
+    ha, hb, hc = 0.096, 0.11, 0.124
+    hood = Clay(voxel=0.01, smooth_iters=5, tris=1900)
+    hood.ball(V(0, -0.016, 1.675), 1.0, "hood_deep", squash=(0.128, 0.142, 0.152))
+    hood.loft([vk(1.50, 0.075, 0.07), vk(1.55, 0.105, 0.1, y=-0.012), vk(1.62, 0.122, 0.125, y=-0.014)], "hood_deep", sides=14, steps=2)
+    # the peak: rises off the crown and curls forward like a wave about to break
+    pk = 1.0 if VARIANT != "b" else 0.5
+    hood.loft([(V(0, -0.07, 1.78), 0.075, 0.06), (V(0, -0.1, 1.80 + 0.06 * pk), 0.06, 0.05), (V(0, -0.06, 1.82 + 0.13 * pk), 0.044, 0.038),
+               (V(0, 0.02 * pk, 1.84 + 0.15 * pk), 0.028, 0.026), (V(0, 0.07 * pk, 1.84 + 0.11 * pk), 0.012, 0.012),
+               (V(0, 0.082 * pk, 1.84 + 0.075 * pk), 0.003, 0.003)], "hood_deep", sides=10, steps=4, ref=V(1, 0, 0))
+    hood.into(head_p, lambda c: "face_shadow" if (c.y > 0.09 and abs(c.x) < 0.095 and 1.53 < c.z < 1.77) else None)
+
+    def face_y(x, z, off):
+        arg = 1 - (x / (ha + off)) ** 2 - (z / (hc + off)) ** 2
+        y = (hb + off) * sqrt(max(arg, 0.10))
+        y += 0.018 * exp(-(x / 0.02) ** 2) * exp(-((z + 0.02) / 0.04) ** 2)      # a soft nose
+        y += 0.006 * exp(-((z - 0.04) / 0.02) ** 2)                               # brow
+        return y
+
+    def on_face(off):
+        return lambda x, z, h: V(HC.x + x, HC.y + face_y(x, z, off) + h, HC.z + z)
+
+    mask_p = Part("mask", "head", line=0.5, scale=(J_HEAD, HEAD_SCALE))
+    zs = [-0.128, -0.105, -0.06, -0.01, 0.04, 0.08, 0.102]
+    ws = [0.01, 0.048, 0.078, 0.09, 0.09, 0.074, 0.04]
+
+    def mask_fn(u, v):
+        z = H.catmull(zs, v * 6.0)
+        w = H.catmull(ws, v * 6.0)
+        x = (2 * u - 1) * w
+        return V(HC.x + x, HC.y + face_y(x, z, 0.012), HC.z + z)
+    sheet(mask_p, mask_fn, 14, 14, "mask_pearl", "face_shadow", "mask_pearl", 0.014, HC)
+    marks = Part("mask_marks", "head", line=0.0, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
+    for sx in (1, -1):
+        # closed eyes: two calm downward crescents, a lash flick at the outer end
+        eye = [(0.018, 0.02), (0.034, 0.008), (0.054, 0.006), (0.072, 0.018), (0.082, 0.034), (0.07, 0.024), (0.054, 0.016), (0.034, 0.017)]
+        plate(marks, [(sx * x, z) for x, z in (eye if sx > 0 else eye[::-1])], on_face(0.0125), 0.003, "mask_line", cuts=0)
+        # a wave painted on each cheek
+        wv = [(0.03, -0.05), (0.05, -0.04), (0.066, -0.048), (0.078, -0.036), (0.07, -0.056), (0.05, -0.052)]
+        plate(marks, [(sx * x, z) for x, z in (wv if sx > 0 else wv[::-1])], on_face(0.0125), 0.003, "sash_tide", cuts=0)
+    plate(marks, [(-0.012, -0.072), (0.0, -0.078), (0.012, -0.072), (0.0, -0.068)], on_face(0.0125), 0.003, "mask_line", cuts=0)
+    bd = Part("mask_bead", "head", line=0.3, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
+    bd.merge(H.ball_bm(on_face(0.02)(0.0, 0.066, 0.0), 0.016, "accent_coral"))
+    for k, z in enumerate((-0.14, -0.168, -0.19)):      # three pearls falling from the chin
+        bd.merge(H.ball_bm(on_face(0.006)(0.0, -0.118, 0.0) + V(0, 0, z + 0.118), 0.012 - 0.002 * k, "pearl"))
+    # hood rim: a foam edge framing the mask
+    pts = [mask_fn(0.0, v) + V(-0.012, -0.024, 0) for v in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    pts += [mask_fn(u, 1.0) + V(0, -0.02, 0.02) for u in (0.25, 0.5, 0.75)]
+    pts += [mask_fn(1.0, v) + V(0.012, -0.024, 0) for v in (0.9, 0.7, 0.5, 0.3, 0.1)]
+    tube(head_p, pts, [0.014] + [0.02] * (len(pts) - 2) + [0.014], "trim_foam", sides=8, steps=3)
+
+    # ======================================================== ARMS (bind pose: held a little out)
+    H.group("arms")
+    for sx, tag in ((1, "R"), (-1, "L")):
+        SH, EL, WR = AT["upperarm_" + tag], AT["forearm_" + tag], AT["hand_" + tag]
+        slope = (WR.x - SH.x) / (SH.z - WR.z)
+
+        def ax(z, SH=SH, slope=slope):
+            return SH.x + (SH.z - z) * slope
+        w_arm = H.w_z([("forearm_" + tag, 0), ("upperarm_" + tag, EL.z)], soft=0.05)
+        arm = Clay(voxel=0.009, smooth_iters=5, tris=1400)
+        arm.loft([vk(1.51, 0.02, 0.02, x=ax(1.5)), vk(1.485, 0.054, 0.056, x=ax(1.485)), vk(1.44, 0.064, 0.068, x=ax(1.44)),
+                  vk(1.35, 0.056, 0.06, x=ax(1.35)), vk(1.26, 0.048, 0.052, x=ax(1.26)), vk(EL.z, 0.043, 0.046, x=EL.x),
+                  vk(1.12, 0.043, 0.046, x=ax(1.12)), vk(1.04, 0.036, 0.038, x=ax(1.04)), vk(0.975, 0.03, 0.032, x=ax(0.975)),
+                  vk(0.95, 0.02, 0.02, x=ax(0.95))], "robe_cobalt", sides=14, steps=3)
+        arm_p = Part("arm_" + tag, w_arm, line=0.55)
+        arm.into(arm_p, lambda c: ("wrap_foam" if c.z < 1.06 else "under_navy") if c.z < 1.17 else None)
+
+        # the great sleeve: opens wide at the wrist, its lower edge falling away into the tail
+        def sleeve_fn(u, v, ax=ax, sx=sx):
+            a = 2 * pi * u
+            low = 0.5 - 0.5 * sin(a)             # 1 on the back/outer underside
+            z = lerp(1.30, 1.0 - 0.12 * low, v)
+            r = lerp(0.056, 0.105 + 0.05 * low, v ** 1.2)
+            return V(ax(z) + r * cos(a), r * 1.15 * sin(a) - 0.035 * v * low, z)
+
+        def sleeve_w(co, tag=tag, EL=EL):
+            up = smooth(EL.z - 0.02, EL.z + 0.06, co.z)
+            return {"upperarm_" + tag: up, "forearm_" + tag: 1 - up}
+        sl = Part("sleeve_" + tag, sleeve_w, line=0.6, ao=0.6)
+        sheet(sl, sleeve_fn, 18, 7, "robe_cobalt", "lining_navy", "trim_foam", 0.014, V(ax(1.12), 0, 1.12), closed_u=True,
+              mat_fn=lambda u, v: "trim_foam" if v > 0.86 else None)
+        # sleeve tail: a long falling drop of cloth from the sleeve's back corner
+        H.group("cloth")
+        ribbon("sleeve_tail_" + tag, "tail" + tag, 4, 0.075, 0.05, "robe_cobalt", "lining_navy", "trim_foam", "trim_foam",
+               V(sx * 0.4, -1, 0).normalized(), nv=14, tail=0.05, band="sash_tide")
+        H.group("arms")
+        top = AT["c_tail%s_0" % tag]
+        jn = Part("sleeve_join_" + tag, "forearm_" + tag, line=0.55, ao=0.6)
+        Loft([(top + V(-sx * 0.07, 0.07, 0.12), 0.03, 0.02), (top + V(-sx * 0.02, 0.02, 0.05), 0.06, 0.02), (top + V(0, 0, -0.02), 0.07, 0.016)],
+             ref=V(sx * 0.4, -1, 0).normalized()).build(jn, "robe_cobalt", sides=8, steps=2)
+
+        hcl = Clay(voxel=0.0045, smooth_iters=3, tris=2000)
+        hj = H.hand(hcl, WR, sx, "wrap_foam", "skin", scale=HAND_SCALE, curl=0.25, thick=0.95)
+        hand_p = Part("hand_" + tag, "hand_" + tag, line=0.4)
+        hcl.into(hand_p)
+        bd2 = Part("wrist_bead_" + tag, "forearm_" + tag, line=0.3, ao=0.3)
+        pts = [V(ax(0.985) + 0.04 * cos(a), 0.042 * sin(a), 0.985) for a in [i * 2 * pi / 10 for i in range(11)]]
+        tube(bd2, pts, [0.009] * 11, "pearl", sides=6, steps=1)
+
+    # ======================================================== LEGS
+    H.group("legs")
+    for sx, tag in ((1, "R"), (-1, "L")):
+        HP, KN_, AN = AT["thigh_" + tag], AT["shin_" + tag], AT["foot_" + tag]
+        X = KN_.x
+        w_leg = H.w_z([("shin_" + tag, 0), ("thigh_" + tag, KN_.z)], soft=0.06)
+        leg = Clay(voxel=0.01, smooth_iters=5, tris=2000)
+        leg.loft([vk(0.99, 0.03, 0.03, x=X), vk(0.95, 0.076, 0.084, x=X), vk(0.88, 0.1, 0.106, 0.11, x=X + sx * 0.004),
+                  vk(0.74, 0.094, 0.102, 0.1, x=X + sx * 0.004), vk(0.6, 0.08, 0.088, x=X), vk(0.5, 0.07, 0.076, 0.072, x=X),
+                  vk(0.43, 0.072, 0.074, 0.08, x=X), vk(0.39, 0.064, 0.066, 0.072, x=X), vk(0.37, 0.03, 0.03, x=X)],
+                 "under_navy", sides=16, steps=4)
+        leg.loft([vk(0.41, 0.03, 0.03, x=X), vk(0.38, 0.05, 0.05, 0.06, x=X), vk(0.29, 0.048, 0.046, 0.06, x=X),
+                  vk(0.18, 0.037, 0.039, 0.041, x=X), vk(0.12, 0.035, 0.037, x=X), vk(0.08, 0.02, 0.02, x=X)],
+                 "wrap_foam", sides=14, steps=4)
+        leg_p = Part("leg_" + tag, w_leg, line=0.6)
+        leg.into(leg_p)
+        SHL = Loft([vk(0.38, 0.05, 0.05, 0.06, x=X), vk(0.29, 0.048, 0.046, 0.06, x=X), vk(0.18, 0.037, 0.039, 0.041, x=X)])
+        for z in (0.33, 0.26, 0.2):
+            H.loft_band(leg_p, SHL, z - 0.007, z + 0.007, "sash_tide", th=0.005, sides=12, off=0.0)
+        # soft boat-shaped shoes with a foam sole and an upturned prow
+        ft = Clay(voxel=0.0075, smooth_iters=4, tris=1200)
+        ft.loft([(V(X, -0.085, 0.06), 0.012, 0.012), (V(X, -0.068, 0.066), 0.038, 0.048), (V(X, -0.005, 0.086), 0.046, 0.072, 0.066),
+                 (V(X, 0.065, 0.062), 0.052, 0.046, 0.044), (V(X, 0.135, 0.046), 0.054, 0.034, 0.03), (V(X, 0.195, 0.044), 0.04, 0.028, 0.024),
+                 (V(X, 0.24, 0.06), 0.018, 0.018), (V(X, 0.252, 0.09), 0.003, 0.003)],
+                "under_navy", sides=14, steps=3, ref=V(0, 0, 1))
+        ft_p = Part("foot_" + tag, "foot_" + tag, line=0.6)
+        ft.into(ft_p, lambda c: "trim_foam" if c.z < 0.028 else ("wrap_foam" if c.z > 0.1 else None))
+
+    # ======================================================== CLOTH
+    H.group("cloth")
+    # the robe's skirt: one cloth from hip to hip round the back, open at the front, a hem of
+    # foam cut into wave lobes; hangs on the eight skirt chains
+    order = [7, 6, 5, 4, 3, 2, 1, 0]
+    tips = [0.40, 0.36, 0.33, 0.31, 0.31, 0.33, 0.36, 0.40]
+    H.drape("skirt", ["c_skirt%d" % k for k in order], "pelvis", radians(125), radians(415), 0.975, tips,
+            lambda a, v: (V(0, 0, 0), 0.19, 0.155), ("robe_cobalt", "lining_navy", "trim_foam", "trim_foam", "sash_tide"),
+            th=0.018, notch=0.09, point=0.8, flare=0.5, back_shift=0.02, bands=(0.8, 0.87), suffix=["_0", "_1", "_2"],
+            per=5, nv=14, ripple=0.05, line=0.6, ao=0.5, make_bones=False)
+
+    # the tabard down the front: tide blue, a white wave and one coral bead
+    wfn, p0, d, L = chain_w("tabard", 3)
+
+    def tab_fn(u, v):
+        x = (2 * u - 1) * (0.082 - 0.012 * v)
+        k = 1.0 if v < 0.85 else sqrt(max(1 - ((v - 0.85) / 0.15) ** 2, 0.0))
+        return p0 + V(0, 0.012, 0.02) + d * ((L + 0.06) * v) + V(x * k, -0.3 * x * x, 0)
+    tb = Part("tabard", wfn, line=0.55, ao=0.5)
+    sheet(tb, tab_fn, 6, 14, "sash_tide", "lining_navy", "trim_foam", 0.014, V(0, 0, 0.8),
+          mat_fn=lambda u, v: "trim_foam" if (abs(2 * u - 1) > 0.72 or v > 0.9) else None)
+    tbm = Part("tabard_marks", wfn, line=0.3, ao=0.3)
+    c = tab_fn(0.5, 0.55)
+    tbm.merge(H.ball_bm(c + V(0, 0.012, 0), 0.022, "accent_coral", squash=(1, 0.6, 1)))
+    for k in (-1, 1):
+        tbm.merge(H.ball_bm(c + V(0, 0.01, k * 0.06), 0.013, "pearl", squash=(1, 0.6, 1)))
+
+    # the obi's sashes: two long ribbons from the bow
+    for tag in ("L", "R"):
+        ribbon("obi_sash_" + tag, "obi" + tag, 6, 0.05, 0.062, "trim_foam", "sash_tide", "trim_foam", "sash_tide", V(0, -1, -0.3).normalized(),
+               nv=26, band="accent_coral")
+        # hood streamers, from under the back of the hood
+        ribbon("hood_streamer_" + tag, "hood" + tag, 6, 0.03, 0.04, "sash_tide", "trim_foam", "sash_tide", "trim_foam", V(0, -1, 0), nv=22, th=0.01)
+
+    # ======================================================== PROP: the pilgrim's lantern at his left hip
+    H.group("prop")
+    lp = Part("lantern", "pelvis", line=0.55, hard=0.002)
+    LC = V(-0.215, 0.06, 0.86)
+    tube(lp, [V(-0.13, 0.07, 1.05), V(-0.19, 0.075, 1.0), LC + V(0, 0, 0.085)], [0.007, 0.007, 0.007], "sash_tide", sides=6, steps=3)
+    Loft([(LC + V(0, 0, 0.09), 0.012, 0.012), (LC + V(0, 0, 0.075), 0.05, 0.05), (LC + V(0, 0, 0.055), 0.058, 0.058),
+          (LC + V(0, 0, 0.05), 0.03, 0.03)], ref=V(0, 1, 0)).build(lp, "hood_deep", sides=8, steps=1)
+    Loft([(LC + V(0, 0, -0.05), 0.03, 0.03), (LC + V(0, 0, -0.058), 0.05, 0.05), (LC + V(0, 0, -0.075), 0.04, 0.04),
+          (LC + V(0, 0, -0.082), 0.01, 0.01)], ref=V(0, 1, 0)).build(lp, "hood_deep", sides=8, steps=1)
+    for i in range(4):
+        a = i * pi / 2 + pi / 4
+        tube(lp, [LC + V(0.046 * cos(a), 0.046 * sin(a), 0.055), LC + V(0.054 * cos(a), 0.054 * sin(a), 0.0), LC + V(0.046 * cos(a), 0.046 * sin(a), -0.055)],
+             [0.006] * 3, "trim_foam", sides=5, steps=2)
+    lg = Part("lantern_light", "pelvis", line=0.0, ao=0.0)
+    lg.merge(H.ball_bm(LC, 0.043, "pearl_hot", squash=(1, 1, 1.15)))
+    lb = Part("lantern_bead", "pelvis", line=0.3, ao=0.3)
+    lb.merge(H.ball_bm(LC + V(0, 0, -0.1), 0.014, "accent_coral"))
+
+    H.turn_around()
+    Rig.ori = ORI
+
+
+if __name__ == "__main__":
+    build()
+    out = None if NOEXPORT else (OUT_OVERRIDE or OUT)
+    H.finish("Water", out)
+    if PREVIEW:
+        os.makedirs(PREVIEW, exist_ok=True)
+        H.render_previews(PREVIEW, "water_" + VARIANT, views={"front": (0, -6.4, 1.1), "fl": (4.4, -4.6, 1.5), "side": (6.4, 0, 1.1),
+                                                              "back": (-1.6, 6.2, 1.4), "br": (-4.6, 4.4, 1.5)})

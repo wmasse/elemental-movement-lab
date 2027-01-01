@@ -15,12 +15,17 @@ extends Node3D
 ## Each respawns after its own time, showing a dashed ghost ring that fills while it regrows.
 ## reset_all() puts everything back (time-trial restart).
 ##
-## For multiplayer later: signal collected(index, kind); state per pickup is just `left`
-## (seconds until it is back, 0 = available); set_taken(index, seconds) applies a remote take.
+## Online the pickups are shared: a take is sent to everyone (scripts/ultimates/ult_system.gd,
+## set_taken / taken_by_other), a newcomer is told which are gone, and only the HOST restarting
+## its run puts them all back for everybody. State per pickup is just `left` (seconds until it
+## is back, 0 = available).
 
 signal collected(index: int, kind: String)
 
 const Look = preload("res://scripts/looks/pickups/pickup_look.gd")
+const NetHook = preload("res://scripts/net/hook.gd")
+const FADE_FROM := 2.8            # m from the camera: a pickup starts to fade
+const FADE_GONE := 1.4            # and is invisible this close
 
 # ---- tuning ----
 var respawn := {"energy": 12.0, "surge": 16.0, "overcharge": 25.0, "ult": 45.0}   # s
@@ -48,6 +53,8 @@ var _prev := Vector3.ZERO
 var _have_prev := false
 var _wait := 3
 var _t := 0.0
+var _mode                         # the time trial, once found: its restarts reset a shared world
+var _was_guest := false
 
 
 func _ready() -> void:
@@ -64,6 +71,7 @@ func _physics_process(delta: float) -> void:
 			_place()
 			placed = true
 		return
+	_share()
 	var pos: Vector3 = player.global_position
 	var r: float = collect_radius + player.velocity.length() * collect_per_speed
 	var a := _prev if _have_prev and _prev.distance_to(pos) < 12.0 else pos
@@ -81,6 +89,31 @@ func _physics_process(delta: float) -> void:
 			_take(i)
 	_prev = pos
 	_have_prev = true
+
+
+func _share() -> void:
+	var net = NetHook.inst
+	var guest: bool = net != null and is_instance_valid(net) and net.online and not net.hosting
+	if guest and not _was_guest:
+		reset_all()          # what was taken while playing alone; the host's list follows
+	_was_guest = guest
+	if _mode == null:
+		_mode = get_parent().get("mode")
+		if _mode != null and _mode.has_signal("restarted"):
+			_mode.restarted.connect(_on_run_restarted)
+
+
+## Solo restarts are handled by ult_system.gd. Online a guest's restart changes nothing.
+func _on_run_restarted() -> void:
+	var net = NetHook.inst
+	if net == null or not is_instance_valid(net) or not net.online or not net.hosting:
+		return
+	reset_all()
+	var list := []
+	for i in items.size():
+		list.append(i)
+		list.append(0.0)
+	player.fx_event("ult_picks", list)
 
 
 func _take(i: int) -> void:
@@ -152,7 +185,12 @@ func _process(delta: float) -> void:
 		halo.set_instance_shader_parameter("progress", 1.0 - it.left / maxf(respawn.get(it.kind, 15.0), 0.01) if taken else 0.0)
 		halo.set_instance_shader_parameter("pulse", ph)
 		halo.set_instance_shader_parameter("size", (3.3 if it.kind != "ult" else 3.9) * far)
-		node.visible = d < 420.0
+		# fade out close to the camera, so one never fills the view
+		var see := smoothstep(FADE_GONE, FADE_FROM, d)
+		halo.transparency = 1.0 - see
+		for m in body.find_children("*", "GeometryInstance3D", true, false):
+			m.transparency = 1.0 - see
+		node.visible = d < 420.0 and see > 0.01
 
 
 # ---------------------------------------------------------------- placement

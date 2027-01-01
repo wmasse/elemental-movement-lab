@@ -4,10 +4,12 @@ extends Node3D
 ## down; every fight since has been the comeback show. Chest out, chin up, always playing
 ## to the back row.
 ##
-## The model (assets/characters/fire/fire.glb, built by tools/fire_character_build.py) is ONE
-## skinned mesh on one skeleton: elbows, knees and waist bend as continuous skin, the cape
-## tongues, coat tails, sash ends and plume are sheets on short bone chains, and each hand
-## can close into a fist. Nothing is baked. Every frame this script
+## The model (assets/characters/fire/fire.glb, built by tools/fire_character_build.py with
+## tools/hero_lib.py) is ONE skinned mesh on one skeleton, plus its ink hull: elbows, knees and
+## waist bend as continuous skin, the half-cape and the coat tails are each one cloth cut into
+## flame points with a short bone chain per point, and each hand has a thumb and fingers that
+## close into a fist. Materials are set up by Figure.dress (baked occlusion, gloss, glow).
+## Nothing is baked as animation. Every frame this script
 ##   1. blends tables of joint angles by state weights (idle, run, air, jet, hover,
 ##      afterburner, slide, and the Phoenix ultimate's rise / hang / dive),
 ##   2. adds springs for landing and blast recoil,
@@ -28,9 +30,24 @@ const Figure = preload("res://scripts/characters/figure.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.25, "sat": 1.05, "lift": 0.22, "rim": 0.4, "rim_color": Color(1.0, 0.62, 0.3)}
 const GLB := "res://assets/characters/fire/fire.glb"
+# How each material of the model is shaded, found by a piece of its name (Figure.dress).
+# The hot colours carry some of their own light so the hero stays readable in shadow.
+const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(1.0, 0.5, 0.22)}
+const SHADE := {
+	"yellow_hot": {"glow": 0.9, "ao": 0.0},
+	"yellow": {"glow": 0.2, "gloss": 0.5, "gloss_size": 0.1, "gloss_color": Color(1.0, 0.95, 0.75)},
+	"magenta": {"glow": 0.28},
+	"ember": {"glow": 0.06},
+	"ivory": {"gloss": 0.3, "gloss_size": 0.07, "glow": 0.3},
+	"soot": {"gloss": 0.28, "gloss_size": 0.06, "gloss_color": Color(1.0, 0.62, 0.4)},
+}
 const LN2 := 0.69314718
 const FEET_Y := -0.9
-const HAND_SCALE := 1.15          # baked into the model (tools/fire_character_build.py)
+const HAND_SCALE := 1.42          # baked into the model (tools/fire_character_build.py)
+const GROUND_LEAN := 0.66        # radians: the furthest the body line tips while the feet are down
+# Joints that may not sink into the floor while she stands on it: key -> radius of the body there.
+const GROUND_R := {"hd": 0.15, "pel": 0.14, "uaR": 0.07, "uaL": 0.07, "faR": 0.06, "faL": 0.06,
+	"haR": 0.1, "haL": 0.1, "thR": 0.09, "thL": 0.09, "shR": 0.08, "shL": 0.08}
 const ULT_REMOTE_NODE := "UltFireRemote"   # scripts/ultimates/fire.gd: another player's Phoenix
 
 const JOINTS := {
@@ -66,6 +83,7 @@ var joints := {}                        # pose key -> bone index
 var b_spine := -1
 var b_chest := -1
 var b_fing := [[-1, -1], [-1, -1]]      # [right, left] x [knuckle, middle]
+var b_thumb := [[-1, -1], [-1, -1]]     # [right, left] x [root, tip]
 
 var weights := {}
 var t := 0.0
@@ -145,22 +163,7 @@ func _fallback() -> void:
 
 
 func _restyle(scene: Node) -> void:
-	for n in scene.find_children("*", "MeshInstance3D", true, false):
-		var m: MeshInstance3D = n
-		m.extra_cull_margin = 4.0      # skinned: the bind-pose bounds do not follow the pose
-		if m.mesh == null:
-			continue
-		for i in m.mesh.get_surface_count():
-			var src = m.get_active_material(i)
-			if src is BaseMaterial3D:
-				var c: Color = src.albedo_color
-				var opts := {"local": true, "variation": 0.6}
-				# The hot colours carry a little of their own light so the hero stays readable in shadow.
-				if c.r > 0.8 and c.g > 0.6 and c.b < 0.5:
-					opts["glow"] = 0.25
-				elif c.r > 0.75 and c.b > 0.4 and c.g < 0.3:
-					opts["glow"] = 0.3
-				m.set_surface_override_material(i, Style.wash_ex(c, opts))
+	Figure.dress(scene, SHADE, SHADE_BASE)
 
 
 func _read_skeleton() -> void:
@@ -200,6 +203,7 @@ func _read_skeleton() -> void:
 	for s in 2:
 		var tag: String = ["R", "L"][s]
 		b_fing[s] = [bi.get("fingers_a_" + tag, -1), bi.get("fingers_b_" + tag, -1)]
+		b_thumb[s] = [bi.get("thumb_a_" + tag, -1), bi.get("thumb_b_" + tag, -1)]
 
 
 func _build_chains() -> void:
@@ -628,6 +632,11 @@ func animate(delta: float, state: Dictionary) -> void:
 			q[b_fing[s][0]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s] * 0.9))
 		if b_fing[s][1] >= 0:
 			q[b_fing[s][1]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s]))
+		# the thumb folds across the fingers as the fist closes
+		if b_thumb[s][0] >= 0:
+			q[b_thumb[s][0]] = Quaternion(Vector3.UP, deg_to_rad(-sgn * curl[s] * 0.5))
+		if b_thumb[s][1] >= 0:
+			q[b_thumb[s][1]] = Quaternion(Vector3.UP, deg_to_rad(-sgn * curl[s] * 0.45))
 	_solve()
 
 	# ---- whole-body line: which way is "up" for the body
@@ -661,6 +670,15 @@ func animate(delta: float, state: Dictionary) -> void:
 	if up.length() < 0.05:
 		up = Vector3.UP
 	up = up.normalized()
+	# Feet on the floor: she can lean into the jet, but not lie down in (or under) the ground.
+	# Without this a jet or afterburner lit while standing tipped the figure prone through the floor.
+	if on_floor:
+		var flat := Vector3(up.x, 0.0, up.z)
+		var lim := Vector3.UP
+		if flat.length() > 0.001:
+			lim = (Vector3.UP * cos(GROUND_LEAN) + flat.normalized() * sin(GROUND_LEAN))
+		if up.dot(Vector3.UP) < cos(GROUND_LEAN):
+			up = lim
 	var goal: Quaternion
 	if up.dot(Vector3.UP) < -0.985:
 		goal = Quaternion(Vector3.RIGHT, -PI * 0.97)
@@ -689,10 +707,26 @@ func animate(delta: float, state: Dictionary) -> void:
 		var rel: Transform3D = to_char * V[joints[key]]
 		for pt in [Vector3(0, -0.09, -0.21), Vector3(0, -0.09, 0.07), Vector3(0, -0.09, -0.05)]:
 			low = minf(low, (rel * pt).y)
+	# ... and nothing else below it either: the lowest of the other joints (each with the
+	# radius of the body around it) lifts the figure at once, where the feet settle softly.
+	var low_all := low
+	for key in GROUND_R:
+		var bone: int = joints.get(key, -1)
+		if bone >= 0:
+			low_all = minf(low_all, (to_char * V[bone].origin).y - float(GROUND_R[key]))
+	for sd in 2:                    # fingertips (the hands are big)
+		if b_fing[sd][1] >= 0:
+			low_all = minf(low_all, (to_char * V[b_fing[sd][1]].origin).y - 0.14)
+	for key in ["ftR", "ftL"]:      # toe tip and heel of the boot, for a pointed foot
+		var rel2: Transform3D = to_char * V[joints[key]]
+		for pt in [Vector3(0, -0.09, -0.3), Vector3(0.05, -0.09, -0.27), Vector3(-0.05, -0.09, -0.27), Vector3(0, -0.09, 0.11)]:
+			low_all = minf(low_all, (rel2 * pt).y)
 	ground_w = lerpf(ground_w, 1.0 if on_floor else 0.0, _damp(dt, 0.06))
 	ground_fix = lerpf(ground_fix, FEET_Y - low, _damp(dt, 0.025))
 	var hop: float = pose.get("_c", Vector3.ZERO).y * 0.05 * k
 	rig.position.y = ground_fix * ground_w + hop * ground_w
+	if on_floor:
+		rig.position.y = maxf(rig.position.y, FEET_Y - low_all)
 
 	_cloth(dt, vel, pose)
 	_solve()

@@ -147,7 +147,6 @@ const SOUNDS := {
 	"amb_sunwash": {f = "amb_sunwash.ogg", vol = -6.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
 	"amb_duskwater": {f = "amb_duskwater.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
 	"amb_cloudrest": {f = "amb_cloudrest.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
-	"music_theme": {f = "music_theme.ogg", vol = -13.0, loop = true, bed = true, bus = "Music", rise = 4.0},
 }
 
 ## Map id (scripts/world/maps.gd) -> ambience loop, and the footstep used on that map's own ground.
@@ -162,8 +161,17 @@ const MAP_WATER := {
 	"duskwater": {y = 0.0},
 	"sunwash": {y = -0.42, at = Vector2(-55.0, 95.0), r = 19.5},
 }
-## One music loop for every map; "" for none.
-const MUSIC := "music_theme"
+## The music (played by music.gd): which theme of MUSIC below, or "" for none.
+const MUSIC_PICK := "B"
+## Each theme has a loop for the home screen and one to play under the game's sounds. The files are
+## written by tools/music_synth.py; vol as above (the in-game ones sit well below the effects).
+## Two more themes, A and C, are kept there as scores only. To use one: render it into
+## assets/audio/ (see the top of that script) and give it a line here like B's.
+const MUSIC := {
+	"B": {home = {f = "music_b_home.ogg", vol = -8.0}, game = {f = "music_b_game.ogg", vol = -13.0}},   # "Downhill": driving synths and drums
+}
+const MUSIC_RISE := 2.5          # s to fade in, and to fade out, when the song changes
+const MUSIC_OUT := 2.5
 
 ## What a kit is doing (the "mode" of its vis()), as "<element>:<mode>" -> one-shot when it starts, loop
 ## while it lasts, one-shot when it ends. Any of the three may be left out.
