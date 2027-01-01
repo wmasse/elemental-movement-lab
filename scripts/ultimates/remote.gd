@@ -142,6 +142,7 @@ var ult                            # a second copy of the ult object, in mirror 
 var ending := false
 var _last := Vector3.ZERO
 var _last_usec := 0
+var _seen := false                 # the body has been put where that player is (see puppet.gd)
 const JUMP_SPEED := 70.0           # m/s: faster than any ult moves a body (teleport test)
 
 
@@ -188,6 +189,11 @@ func _process(delta: float) -> void:
 		stop(false)
 		return
 	var pos: Vector3 = body.global_position
+	if not _seen:
+		# Just joined: the copy stands at the start of the map until its first position comes.
+		# The step from there to where that player really is, is not a teleport.
+		_seen = body.visible
+		_last = pos
 	var moved := pos.distance_to(_last)
 	_last = pos
 	var vel: Vector3 = body.velocity

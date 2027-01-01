@@ -30,6 +30,7 @@ var _dir := Vector3.UP
 var _last := Vector3.ZERO
 var _over := false
 var _clock := 0
+var _seen := false                # the body has been put where that player is (see puppet.gd)
 
 
 func begin(body, feet: Vector3, on_floor: bool) -> void:
@@ -96,6 +97,9 @@ func _process(delta: float) -> void:
 		return
 	var pos: Vector3 = p.global_position
 	var vel: Vector3 = p.velocity
+	if not _seen:
+		_seen = p.visible             # (just joined: the step to where that player is, is not a teleport)
+		_last = pos
 	var moved := pos.distance_to(_last)
 	# A leap straight along the flight is the connection catching up after a stall, not a respawn.
 	var caught_up := not _over and moved < 60.0 and vel.length() > 20.0 \

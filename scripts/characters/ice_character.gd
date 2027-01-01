@@ -20,9 +20,12 @@ extends Node3D
 
 const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
-const FIGURE := {"shade": 1.2, "lift": 0.37, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
+# (pass 3: the suit colours themselves are mid values now, so "lift" only has to keep the leather
+# from going black)
+const FIGURE := {"shade": 1.2, "lift": 0.17, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
+const Act = preload("res://scripts/characters/act.gd")
 # Her face is a visor: the two lit slits are the eyes (scripts/characters/face.gd). Cool and
 # exact: they narrow to lines at speed and flare in the Whiteout.
 const FACE := {"eye_tilt": 5.0, "eye_look": Vector2(0.007, 0.002), "eye_wide": 0.45, "eye_min": 0.14,
@@ -32,15 +35,25 @@ const GLB := "res://assets/characters/ice/ice.glb"
 # Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
 # material's name in the model (Figure.dress): the ice parts take a cold rim, the mint glows.
 const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(0.55, 0.88, 1.0)}
+# Five substances, each shaded its own way: cut ice (deep middle, pale rim, hard glint, lit edges),
+# polished plate (two hard tones, bright edge), coat cloth (soft, painted folds), the tight race
+# suit, leather (broad soft sheen), and the lacquered mask.
 const SHADE := {
 	"mint_hot": {"glow": 0.95, "ao": 0.0},
 	"mint": {"glow": 0.4, "ao": 0.4},
 	"visor": {"shade": 0.0},
-	"_ice": {"rim": 0.35, "glow": 0.15, "gloss": 0.5, "gloss_size": 0.1},
-	"cyan": {"rim": 0.35, "gloss": 0.4, "gloss_size": 0.08},
-	"violet_lt": {"rim": 0.35},
-	"snow": {"bands": 2, "glow": 0.1},
-	"navy_lite": {"gloss": 0.3, "gloss_size": 0.06, "gloss_color": Color(0.7, 0.85, 1.0)},
+	"_ice": {"ice": 0.9, "gloss": 0.8, "gloss_size": 0.05, "edge_light": 0.6, "rim": 0.35, "glow": 0.12, "bands": 2, "soft": 0.015},
+	"cyan_ice": {"ice": 0.9, "gloss": 0.8, "gloss_size": 0.05, "edge_light": 0.6, "rim": 0.35, "glow": 0.08, "bands": 2, "soft": 0.015},
+	"violet_lt": {"ice": 0.8, "gloss": 0.7, "gloss_size": 0.05, "edge_light": 0.55, "rim": 0.35, "bands": 2, "soft": 0.015},
+	"ice_mask": {"sheen": 0.2, "gloss": 0.35, "gloss_size": 0.1, "soft": 0.05, "edge_light": 0.3},
+	"cyan": {"rim": 0.3, "gloss": 0.3, "gloss_size": 0.08},
+	"violet": {"soft": 0.08},
+	"snow": {"bands": 2, "soft": 0.1, "glow": 0.1},
+	"navy": {"soft": 0.085, "paint_depth": 1.0},
+	"navy_deep": {"soft": 0.05, "sheen": 0.1},
+	"navy_deep_leather": {"sheen": 0.18, "gloss": 0.15, "gloss_size": 0.2, "variation": 0.9},
+	"navy_lite": {"bands": 2, "soft": 0.012, "metal": 0.9, "gloss": 0.6, "gloss_size": 0.08, "edge_light": 0.5,
+		"gloss_color": Color(0.8, 0.92, 1.0)},
 }
 
 # rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
@@ -120,6 +133,17 @@ var head_yaw := 0.0
 var tail_a := {}         # per tail: [angle, velocity] per link, then [sway, sway velocity]
 var thigh_dir := {"R": Vector3.DOWN, "L": Vector3.DOWN}
 var face: Face
+# Acting beats (scripts/characters/act.gd). `act` carries the three one-shots (wall, dash, sheet),
+# `act2` the two held actions (laying the path, the Whiteout). Both are driven from the anim
+# state only, so a remote copy acts the same.
+var act := Act.new()
+var act2 := Act.new()
+var sel_wall := 0.0      # which one-shot pose the beat belongs to (smoothed selectors)
+var sel_dash := 0.0
+var sel_sheet := 0.0
+var sel_trail := 0.0
+var tail_kick := 0.0     # the coat tails are thrown out by a strike, then fall back late
+var rig_rot := Basis.IDENTITY
 
 
 static func _load_glb(path: String) -> Node3D:
@@ -156,6 +180,8 @@ func setup(p) -> void:
 		st.fill(0.0)
 		tail_a[k] = st
 	face = Face.new(skel, FACE)
+	act.times = {"dash": {"antic": 0.06, "power": 1.1}, "sheet": {"antic": 0.08}}
+	act2.times = {"ult": {"antic": 0.3, "power": 1.2}}
 	ok = true
 	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true, "surface": "ground", "mode": "",
 		"since_cast": 99.0, "target": Vector3.ZERO, "aim": Vector3.FORWARD, "wish_dir": Vector3.ZERO,
@@ -280,9 +306,16 @@ func _pose_idle() -> Dictionary:
 	p["frr"] = Vector3(0, -0.05, 0)
 	p["flr"] = Vector3(0, 0.95, 0)
 	p["kl"] = Vector3(-0.8, 0, -0.6)
-	p["ar"] = Vector3(0.265, -0.115 + br * 0.004, -0.07)
+	p["ar"] = Vector3(0.3, -0.105 + br * 0.004, -0.09)       # the frosted hand held clear of the coat, like a foil at rest
 	p["er"] = Vector3(0.8, -0.2, 1)
 	p["arr"] = Vector3(0.15, 0, -0.1)
+	# a duellist's lean onto the front foot, and the weight moving from one leg to the other
+	# every few seconds: hips slide and drop toward the carrying leg, shoulders tilt against it
+	var sh := act.shift
+	p["pp"] += Vector3(0.034 * sh, -0.014 * absf(sh), -0.025)
+	p["pr"] += Vector3(-0.05, 0.05 * sh, -0.07 * sh)
+	p["cr"] += Vector3(-0.07, -0.06 * sh, 0.12 * sh)
+	p["hr"] += Vector3(0.09, 0.05 * sh, -0.05 * sh)
 	return p
 
 
@@ -390,11 +423,14 @@ func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	p["fl"] = fl + Vector3(0, ANKLE, 0)
 	p["frr"] = Vector3(kr[4] * st, -kr[3] * st, 0)
 	p["flr"] = Vector3(kl[4] * st, kl[3] * st, 0)
-	var sway := sin(a + 0.25) * 0.085 * st
-	p["pp"] = Vector3(sway, lerpf(-0.07, -0.205, depth) + cos(a * 2.0) * 0.015 * st, lerpf(0.0, 0.07, depth))
+	# the weight goes fully over the gliding blade, edge to edge: hips across, the whole body
+	# tipped over that skate (rig roll), head kept level. Coasting keeps a slow, small version.
+	var sway := sin(a + 0.25) * 0.125 * st + sin(t * 1.5) * 0.04 * (1.0 - st)
+	p["rg"] = Vector3(0, 0, -sway * 0.75)
+	p["pp"] = Vector3(sway, lerpf(-0.07, -0.205, depth) + cos(a * 2.0) * 0.022 * st, lerpf(0.0, 0.07, depth))
 	p["pr"] = Vector3(lerpf(-0.12, -0.56, depth), sin(a) * 0.13 * st, -sin(a + 0.25) * 0.09 * st)
 	p["cr"] = Vector3(lerpf(-0.08, -0.42, depth), -sin(a) * 0.2 * st, sin(a + 0.25) * 0.05 * st)
-	p["hr"] = Vector3(lerpf(0.15, 0.78, depth), sin(a) * 0.05 * st - turn * 0.3, 0)
+	p["hr"] = Vector3(lerpf(0.15, 0.78, depth), sin(a) * 0.05 * st - turn * 0.3, sway * 0.7)
 	p["kr"] = Vector3(0.04, 0, -1)
 	p["kl"] = Vector3(-0.04, 0, -1)
 	# both hands folded on the back when cruising (long-track style)
@@ -403,8 +439,11 @@ func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	var back_r := Vector3(0.045, 0.045, 0.13)
 	# laying the path: the frosted hand reaches out ahead and low, following the aim
 	var pit := clampf(aim.y, -0.6, 0.6)
-	var fwd := _reach(p, 1.0, Vector3(0.07, -0.16 + pit * 0.3, -0.5).normalized() * 0.49)
 	var tr := trail * (1.0 - tuck)
+	# (the hand is held out to the right of the body line and the chest opens toward it, so the
+	# glowing hand shows from the camera behind her instead of hiding in front of the torso)
+	p["cr"] += Vector3(0.1, 0.3, -0.1) * tr
+	var fwd := _reach(p, 1.0, Vector3(0.3, -0.13 + pit * 0.3, -0.42).normalized() * 0.5)
 	p["ar"] = back_r.lerp(fwd, tr)
 	p["er"] = Vector3(1, -0.3, 0.6).lerp(Vector3(0.9, -0.6, 0.2), tr)
 	p["arr"] = Vector3(0.3, 0, 0).lerp(Vector3(0.35, 0, 1.3), tr)
@@ -590,11 +629,29 @@ func animate(delta: float, state: Dictionary) -> void:
 			dash_t = 0.0
 		last_target = target
 	last_since = since
-	# snap in over a few frames (never in one: that reads as a pop), ease out slowly
-	guard = _approach(guard, 1.0 if guard_t < 0.40 else 0.0, 20.0 if guard_t < 0.40 else 5.0, dt)
-	dash = _approach(dash, 1.0 if dash_t < 0.30 else 0.0, 22.0 if dash_t < 0.30 else 5.5, dt)
-	cast = _approach(cast, 1.0 if cast_t < 0.26 else 0.0, 24.0 if cast_t < 0.26 else 7.0, dt)
 	var whiteout: bool = state.get("ult_whiteout", false)
+	# The beat: a short wind-up (the counter pose, added further down), then the pose shoots past
+	# its mark, settles and holds, and the follow-through rings out after it.
+	# (the one-shots are fed as short held keys: the most recent of the three while its pose lasts)
+	var one := ""
+	var one_t := 9.0
+	if guard_t < 0.42:
+		one = "wall"
+		one_t = guard_t
+	if dash_t < 0.30 and dash_t < one_t:
+		one = "dash"
+		one_t = dash_t
+	if cast_t < 0.30 and cast_t < one_t:
+		one = "sheet"
+	act.update(dt, one, on_floor and speed < 0.4 and not trailing and not whiteout)
+	act2.update(dt, "ult" if whiteout else ("trail" if trailing else ""), false)
+	var beat: float = clampf(act.strike, -0.1, 1.2)
+	sel_wall = _approach(sel_wall, 1.0 if act.key == "wall" else 0.0, 30.0, dt)
+	sel_dash = _approach(sel_dash, 1.0 if act.key == "dash" else 0.0, 30.0, dt)
+	sel_sheet = _approach(sel_sheet, 1.0 if act.key == "sheet" else 0.0, 30.0, dt)
+	guard = sel_wall * beat
+	dash = sel_dash * beat
+	cast = sel_sheet * beat
 	tuck_speed = _approach(tuck_speed, float(state.get("ult_whiteout_speed", 0.0)) if whiteout else 0.0, 6.0, dt)
 	tuck = _approach(tuck, (0.55 + 0.45 * tuck_speed) if whiteout and on_floor else 0.0, 4.5, dt)
 
@@ -622,7 +679,8 @@ func animate(delta: float, state: Dictionary) -> void:
 		w[k] /= maxf(sum, 0.001)
 
 	push = _approach(push, 1.0 if (trailing or whiteout or wish != Vector3.ZERO) else 0.0, 3.5, dt)
-	trail = _approach(trail, 1.0 if trailing else 0.0, 8.0, dt)
+	sel_trail = _approach(sel_trail, 1.0 if trailing else 0.0, 12.0, dt)
+	trail = sel_trail * (clampf(act2.strike, 0.0, 1.18) if act2.key == "trail" else 1.0)
 	blade = _approach(blade, 1.0 if skating else 0.0, 6.0, dt)
 
 	# ---- phases
@@ -637,14 +695,22 @@ func animate(delta: float, state: Dictionary) -> void:
 	_mix(acc, _pose_skate(speed, aim), w["skate"])
 	_mix(acc, _pose_slide(), w["slide"])
 	var p: Dictionary = acc
-	p = _blend(p, _pose_dash(), smoothstep(0.0, 1.0, dash))
-	p = _blend(p, _pose_guard(), smoothstep(0.0, 1.0, guard))
-	if cast > 0.001:
-		var c := smoothstep(0.0, 1.0, cast)
-		p["ar"] = p["ar"].lerp(_reach(p, 1.0, cast_dir * 0.5), c)
+	p = _blend(p, _pose_dash(), _over(dash))
+	p = _blend(p, _pose_guard(), _over(guard))
+	if absf(cast) > 0.001:
+		# the sheet: not a flick of the wrist any more. She drops into a wide stance and throws the
+		# frost out and down at the spot, chest turning behind the arm.
+		var c := _over(cast)
+		p["cr"] += Vector3(-0.24, clampf(-cast_dir.x, -0.5, 0.5) + 0.42, -0.08) * c
+		p["pr"] += Vector3(-0.12, 0.22, 0) * c
+		p["pp"] += Vector3(0.03, -0.16, -0.05) * c
+		p["fr"] += Vector3(0.11, 0, -0.2) * c
+		p["fl"] += Vector3(-0.1, 0, 0.17) * c
+		p["hr"] += Vector3(0.16, -0.2, 0) * c
+		p["ar"] = p["ar"].lerp(_reach(p, 1.0, (cast_dir + Vector3(0.5, 0.05, 0)).normalized() * 0.5), c)
 		p["er"] = p["er"].lerp(Vector3(0.6, -1, 0.4), c)
-		p["cr"] = p["cr"] + Vector3(-0.1, clampf(-cast_dir.x, -0.5, 0.5) + 0.25, 0) * c
 		p["arr"] = p["arr"].lerp(Vector3(-0.7, 0, 0), c)
+	_beats(p)
 
 	# ---- whole-body dynamics: bank into turns, lean with acceleration, landing squash
 	var om := 0.0
@@ -687,7 +753,12 @@ func animate(delta: float, state: Dictionary) -> void:
 	if ax.length() > 0.001:
 		tilt = Basis(ax.normalized(), asin(clampf(ax.length(), 0.0, 1.0)) * 0.85)
 	var rgv: Vector3 = p["rg"]
-	rig.basis = tilt * Basis(Vector3.UP, rgv.y) * Basis(Vector3.BACK, bank + rgv.z) * Basis(Vector3.RIGHT, lean)
+	rig_rot = tilt * Basis(Vector3.UP, rgv.y) * Basis(Vector3.BACK, bank + rgv.z) * Basis(Vector3.RIGHT, lean)
+	# squash and stretch of the beats: shorter in the wind-up, longer through the strike (volume kept)
+	var stv: float = clampf(act.stretch * act2.stretch, 0.9, 1.1)
+	var wide := 1.0 / sqrt(stv)
+	rig.basis = rig_rot * Basis.from_scale(Vector3(wide, stv, wide))
+	tail_kick = 0.5 * clampf(act.strike, 0.0, 1.25) * float(act.key != "") + 0.4 * clampf(act2.strike - 0.4, 0.0, 0.8) * act2.follow
 
 	# ---- skeleton
 	var pb := Basis.from_euler(p["pr"])
@@ -747,8 +818,9 @@ func animate(delta: float, state: Dictionary) -> void:
 		var thrown: float = clampf(cast + guard, 0.0, 1.0)
 		var run: float = w["run"] * (1.0 - sk)
 		var rest: float = maxf(0.0, 1.0 - sk - run)
-		face.hands({"splay": thrown * 2.0, "blade": sk * (1.0 - thrown), "fist": (run * 0.8 + dash) * (1.0 - thrown), "relax": rest + 0.001},
-				{"blade": sk + guard, "fist": run * 0.8 + dash, "relax": rest + 0.001})
+		var dz: float = maxf(dash, 0.0)
+		face.hands({"splay": thrown * 2.0 + act.antic + act2.antic, "blade": sk * (1.0 - thrown), "fist": (run * 0.8 + dz) * (1.0 - thrown), "relax": rest + 0.001},
+				{"blade": sk + maxf(guard, 0.0), "fist": run * 0.8 + dz, "relax": rest + 0.001})
 		face.update(dt, state, {"effort": clampf(cast + guard + dash, 0.0, 1.0), "ult": clampf(tuck * 1.6, 0.0, 1.0)})
 	# floor guard: no blade tip, heel or hand below the ground while she stands on it (the rig
 	# leans and banks round the capsule's foot, which can push the low side under)
@@ -758,10 +830,64 @@ func animate(delta: float, state: Dictionary) -> void:
 		for side: String in ["R", "L"]:
 			var bl: Transform3D = N[ix[side]["blade"]]
 			for pt: Vector3 in FLOOR_PTS:
-				low = minf(low, (rig.basis * (bl * pt)).y)
-			low = minf(low, (rig.basis * (N[ix[side]["hand"]] * Vector3(0, -0.2, 0))).y - 0.04)
+				low = minf(low, (rig_rot * (bl * pt)).y)
+			low = minf(low, (rig_rot * (N[ix[side]["hand"]] * Vector3(0, -0.2, 0))).y - 0.04)
 		lift = -low
 	rig.position.y = -0.9 + lift
+
+
+## Past-the-mark weight for a pose blend: eased in below 1, and whatever the beat overshoots on top.
+static func _over(x: float) -> float:
+	return smoothstep(0.0, 1.0, x) + maxf(x - 1.0, 0.0)
+
+
+## Wind-up and follow-through of every ability, added on top of the blended pose.
+## Wind-up = the COUNTER pose: she coils away from where the move is about to go (chest turned
+## against it, weight back or up, the casting hand drawn behind her). Follow-through = what keeps
+## going after the move lets go (the arm swings on, the chest over-rotates, she rises).
+func _beats(p: Dictionary) -> void:
+	var an := act.antic
+	var fo := act.follow
+	if an > 0.001 or absf(fo) > 0.001:
+		match act.key:
+			"wall":
+				var s := guard_side
+				p["rg"] += Vector3(0, -0.4 * s, 0) * an
+				p["cr"] += Vector3(0.14, -0.55 * s, 0.1 * s) * an + Vector3(-0.1, 0.32 * s, 0) * fo
+				p["pp"] += Vector3(0.05 * s, 0.05, 0.09) * an + Vector3(0, 0.05, 0) * fo
+				p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.16, -0.06, 0.34)), an) + Vector3(0.14, -0.14, 0.12) * fo
+				p["hr"] += Vector3(-0.1, 0.3 * s, 0) * an
+			"dash":
+				p["pp"] += Vector3(0, -0.11, 0.13) * an + Vector3(0, 0.07, 0.03) * fo
+				p["pr"] += Vector3(0.3, 0, 0) * an
+				p["cr"] += Vector3(0.12, 0.45, 0) * an + Vector3(0.24, -0.15, 0) * fo
+				p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.14, -0.12, 0.33)), an) + Vector3(0.12, -0.12, 0.28) * fo
+				p["hr"] += Vector3(-0.2, 0, 0) * an + Vector3(-0.15, 0, 0) * fo
+			"sheet":
+				p["pp"] += Vector3(-0.03, 0.06, 0.07) * an + Vector3(0, -0.04, 0) * fo
+				p["cr"] += Vector3(0.16, -0.6, 0.1) * an + Vector3(-0.1, 0.36, 0) * fo
+				p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.26, 0.3, 0.22)), an) + Vector3(-0.26, -0.2, 0.0) * fo
+				p["er"] = (p["er"] as Vector3).lerp(Vector3(1, 0.2, 0.6), an)
+				p["hr"] += Vector3(-0.12, 0.25, 0) * an
+	var an2 := act2.antic
+	var fo2 := act2.follow
+	var ov2 := maxf(act2.strike - 1.0, 0.0)
+	if an2 > 0.001 or absf(fo2) > 0.001 or ov2 > 0.001:
+		if act2.key == "trail":
+			p["pp"] += Vector3(0, 0.05, 0.05) * an2 + Vector3(0, -0.13, -0.03) * ov2
+			p["cr"] += Vector3(0.16, -0.45, 0) * an2 + Vector3(-0.2, 0.12, 0) * ov2 + Vector3(0.12, -0.22, 0) * fo2
+			p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.2, -0.02, 0.34)), an2) + Vector3(0.16, -0.1, 0.3) * fo2
+			p["hr"] += Vector3(-0.15, 0.2, 0) * an2
+		elif act2.key == "ult":
+			# the Whiteout: she stands tall and throws both arms wide, then drops into the tuck
+			p["pp"] += Vector3(0, 0.1, 0.05) * an2 + Vector3(0, -0.1, 0) * ov2 + Vector3(0, 0.06, 0) * fo2
+			p["pr"] += Vector3(0.12, 0, 0) * an2
+			p["cr"] += Vector3(0.3, 0, 0) * an2 + Vector3(-0.15, 0, 0) * ov2 + Vector3(0.22, 0, 0) * fo2
+			p["hr"] += Vector3(-0.35, 0, 0) * an2 + Vector3(-0.2, 0, 0) * fo2
+			p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.4, 0.22, 0.06)), an2) + Vector3(0.18, 0.0, 0.1) * fo2
+			p["al"] = (p["al"] as Vector3).lerp(_reach(p, -1.0, Vector3(-0.4, 0.22, 0.06)), an2)
+			p["er"] = (p["er"] as Vector3).lerp(Vector3(1, -0.4, 0.6), an2)
+			p["el"] = (p["el"] as Vector3).lerp(Vector3(-1, -0.4, 0.6), an2)
 
 
 ## Forward kinematics over the whole skeleton, then hand the poses to the Skeleton3D.
@@ -791,7 +917,7 @@ var prev_fall := 0.0
 ## after that chases the same pull a little later and a little more loosely than the one
 ## above, so a change of speed travels down the cloth as a wave and the hem arrives last.
 func _tails(dt: float, pb: Basis, lv: Vector3) -> void:
-	var world_to_pelvis := (rig.basis * pb).inverse()
+	var world_to_pelvis := (rig_rot * pb).inverse()
 	var wind := -lv * 0.085
 	wind.y *= 0.6
 	var pull := world_to_pelvis * (Vector3.DOWN + wind)
@@ -802,6 +928,8 @@ func _tails(dt: float, pb: Basis, lv: Vector3) -> void:
 		var st: Array = tail_a[k]
 		var links: Array = tail_ix[k]
 		var want := atan2(pull.dot(nv), -pull.y)
+		if not k.begins_with("F"):
+			want += tail_kick
 		var side: String = "R" if k.ends_with("R") else "L"
 		var td: Vector3 = thigh_dir[side]
 		var need := atan2(td.dot(nv), -td.y)

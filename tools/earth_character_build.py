@@ -47,13 +47,17 @@ PAL = {
     "rope": "#d3b57e",
     "dark": "#614f4f",
     "teal_hot": "#9af2e6",      # the same teal, lit from inside (eyes, inlays)
+    # pass 3: two substances that used to borrow a colour. The names still hold the old ones
+    # ("rope", "dark"), so a recolour skin that lists those dyes them too.
+    "rope_leather": "#a9745c",  # straps, the maul's grip, the baldric
+    "dark_metal": "#9a96aa",    # buckles, rivets, the maul's bands
 }
 
 J_PELVIS = V(0, 0, 0.93)
 J_SPINE = V(0, 0, 1.0)
 J_CHEST = V(0, 0, 1.20)
 J_HEAD = V(0, 0, 1.47)
-HEAD_SCALE = 1.1
+HEAD_SCALE = 1.03          # pass 3: a smaller head under wider shoulders (only the face bones moved)
 HAND_SCALE = 1.5
 HIP_Z, KNEE_Z, ANKLE_Z, LEG_X = 0.86, 0.47, 0.08, 0.105
 SHO_X, SHO_Z, ELB_Z, WRI_Z = 0.285, 1.365, 1.085, 0.80
@@ -64,8 +68,13 @@ def w_trunk():
     return H.w_z([("pelvis", 0), ("spine", 1.0), ("chest", 1.2)], soft=[0, 0.05, 0.07])
 
 
-def prism(part, c, axis, r0, r1, h, mat, n=6, rot=0.0, ref=None, squash=1.0):
-    """Hexagonal (n-sided) block: base centre c, growing h along axis, radius r0 -> r1."""
+_JIT = __import__("random").Random(11)
+
+
+def prism(part, c, axis, r0, r1, h, mat, n=6, rot=0.0, ref=None, squash=1.0, jit=0.0):
+    """Hexagonal (n-sided) block: base centre c, growing h along axis, radius r0 -> r1.
+    jit: each corner sits that fraction nearer or farther (hand-hewn stone, not a machined nut)."""
+    jr = [1.0 + jit * _JIT.uniform(-1.0, 1.0) for _ in range(n)]
     axis = axis.normalized()
     ref = ref or V(0, 1, 0)
     if abs(axis.dot(ref)) > 0.95:
@@ -73,8 +82,8 @@ def prism(part, c, axis, r0, r1, h, mat, n=6, rot=0.0, ref=None, squash=1.0):
     e1 = ref.cross(axis).normalized()
     e2 = axis.cross(e1).normalized()
     bm = bmesh.new()
-    A = [bm.verts.new(c + (e1 * cos(rot + i * 2 * pi / n) + e2 * sin(rot + i * 2 * pi / n) * squash) * r0) for i in range(n)]
-    B = [bm.verts.new(c + axis * h + (e1 * cos(rot + i * 2 * pi / n) + e2 * sin(rot + i * 2 * pi / n) * squash) * r1) for i in range(n)]
+    A = [bm.verts.new(c + (e1 * cos(rot + i * 2 * pi / n) + e2 * sin(rot + i * 2 * pi / n) * squash) * r0 * jr[i]) for i in range(n)]
+    B = [bm.verts.new(c + axis * h + (e1 * cos(rot + i * 2 * pi / n) + e2 * sin(rot + i * 2 * pi / n) * squash) * r1 * jr[i]) for i in range(n)]
     m = H.mi(mat)
     for i in range(n):
         k = (i + 1) % n
@@ -155,6 +164,25 @@ def build():
     plate(buckle, ks, lambda x, z, h: BK + V(x, h, z), 0.022, "stone_light", cuts=0)
     inlay = Part("inlay", w_trunk(), line=0.0, ao=0.0)
     plate(inlay, hexagon(0.02), lambda x, z, h: BK + V(x, 0.022 + h, z + 0.004), 0.004, "teal_hot", cuts=0)
+
+    # leather baldric, right shoulder to left hip: it crosses the maul's handle on the back (an X
+    # the player camera sees), with iron rivets and a buckle on the chest
+    bald = Part("baldric", w_trunk(), line=0.4)
+    fit = Part("fittings", w_trunk(), line=0.35, sharp=40.0, edge=0.8)
+    for fr in (1, -1):
+        def strap_fn(u, v, fr=fr):
+            a = fr * lerp(0.80, 2.80, v)
+            z = lerp(1.425, 1.075, v) + (u - 0.5) * 0.078
+            return TS.hit(a, z, 0.034 if fr > 0 else 0.02)
+        sheet(bald, strap_fn, 2, 14, "rope_leather", "rope_leather", "rope_leather", 0.012, V(0, 0, 1.25))
+        for v in ((0.30, 0.44, 0.58, 0.72) if fr < 0 else (0.62, 0.74)):
+            c = strap_fn(0.5, v)
+            nrm = (c - V(0, 0, c.z)).normalized()
+            prism(fit, c + nrm * 0.006, nrm, 0.012, 0.008, 0.008, "dark_metal", ref=V(0, 0, 1))
+    BC = TS.hit(1.55, 1.28, 0.046)
+    bn = (BC - V(0, 0, BC.z)).normalized()
+    prism(fit, BC - bn * 0.004, bn, 0.05, 0.044, 0.014, "dark_metal", n=4, rot=pi / 4 + 0.75, ref=V(0, 0, 1), squash=0.8)
+    prism(fit, BC + bn * 0.008, bn, 0.026, 0.022, 0.006, "rope_leather", n=4, rot=pi / 4 + 0.75, ref=V(0, 0, 1), squash=0.8)
 
     # heavy rolled cowl round the neck: two coils, the upper one gives with the head
     cowl = Clay(voxel=0.012, smooth_iters=5, tris=1900)
@@ -276,38 +304,63 @@ def build():
 
         # pauldron: stacked hexagonal slabs. His right is the big one; the left a single plate
         # bound with rope, so the silhouette leans.
-        pd = Part("pauldron_" + tag, "pauldron_" + tag, line=0.65, hard=0.005)
-        big = 1.0 if sx > 0 else 0.8
+        pd = Part("pauldron_" + tag, "pauldron_" + tag, line=0.7, hard=0.007)
+        big = 1.17 if sx > 0 else 0.72          # pass 3: the big one bigger, the small one smaller
         tilt = sx * radians(40)
-        base = V(sx * 0.325, 0, 1.392)
+        base = V(sx * (0.352 if sx > 0 else 0.318), 0, 1.392)
         axis = V(sin(tilt), 0, cos(tilt))
-        prism(pd, base - axis * 0.02, axis, 0.235 * big, 0.235 * big, 0.034, "stone_dark", rot=pi / 6)
-        prism(pd, base + axis * 0.014, axis, 0.212 * big, 0.135 * big, 0.092 * big, "stone_light", rot=pi / 6)
+        prism(pd, base - axis * 0.02, axis, 0.235 * big, 0.235 * big, 0.038, "stone_dark", rot=pi / 6, jit=0.05)
+        prism(pd, base + axis * 0.018, axis, 0.212 * big, 0.135 * big, 0.092 * big, "stone_light", rot=pi / 6, jit=0.05)
         if sx > 0:
-            prism(pd, base + axis * 0.106, axis, 0.105, 0.095, 0.02, "stone_dark", rot=pi / 6)
-            prism(pd, base + axis * 0.126, axis, 0.07, 0.05, 0.03, "stone_light", rot=pi / 6)
+            prism(pd, base + axis * 0.125, axis, 0.122, 0.112, 0.024, "stone_dark", rot=pi / 6, jit=0.04)
+            prism(pd, base + axis * 0.149, axis, 0.082, 0.058, 0.034, "stone_light", rot=pi / 6, jit=0.04)
             gl = Part("pauldron_glow", "pauldron_" + tag, line=0.0, ao=0.0)
-            prism(gl, base + axis * 0.154, axis, 0.034, 0.03, 0.008, "teal_hot", rot=pi / 6)
+            prism(gl, base + axis * 0.181, axis, 0.04, 0.035, 0.008, "teal_hot", rot=pi / 6)
+            # the neck guard: a hewn block standing on the inner edge, beside the head. From behind
+            # it is the right end of his shoulder line (the maul's head is the left end).
+            e_in = V(-cos(tilt), 0, sin(tilt))
+            up = (axis * 0.72 + e_in * 0.7).normalized()
+            P0 = base + axis * 0.06 + e_in * 0.125
+            prism(pd, P0, up, 0.118, 0.088, 0.105, "stone_light", rot=pi / 6, jit=0.06, squash=0.85)
+            prism(pd, P0 + up * 0.095, up, 0.104, 0.098, 0.03, "stone_dark", rot=pi / 6, jit=0.05, squash=0.85)
         else:
-            prism(pd, base + axis * 0.088, axis, 0.085, 0.07, 0.022, "stone_dark", rot=pi / 6)
-        # lower lame over the upper arm
+            prism(pd, base + axis * 0.084, axis, 0.085, 0.07, 0.022, "stone_dark", rot=pi / 6, jit=0.04)
+        # lower lame over the upper arm, riveted
         tilt2 = sx * radians(76)
-        base2 = V(sx * 0.41, 0, 1.285)
+        base2 = V(sx * (0.425 if sx > 0 else 0.40), 0, 1.285)
         axis2 = V(sin(tilt2), 0, cos(tilt2))
-        prism(pd, base2 - axis2 * 0.016, axis2, 0.165 * big, 0.165 * big, 0.018, "stone_dark", rot=pi / 6)
-        prism(pd, base2, axis2, 0.156 * big, 0.11 * big, 0.044, "stone_light", rot=pi / 6)
+        prism(pd, base2 - axis2 * 0.016, axis2, 0.165 * big, 0.165 * big, 0.018, "stone_dark", rot=pi / 6, jit=0.04)
+        prism(pd, base2, axis2, 0.156 * big, 0.11 * big, 0.044, "stone_light", rot=pi / 6, jit=0.04)
+        pf = Part("pauldron_fit_" + tag, "pauldron_" + tag, line=0.3, sharp=40.0, edge=0.8)
+        for k in range(6):
+            if k % 2 == (0 if sx > 0 else 1):
+                continue
+            ang = pi / 6 + k * pi / 3 + pi / 6
+            e1 = V(0, 1, 0).cross(axis).normalized()
+            e2 = axis.cross(e1).normalized()
+            c = base + axis * 0.018 + (e1 * cos(ang) + e2 * sin(ang)) * 0.19 * big
+            prism(pf, c, axis, 0.016, 0.011, 0.012, "dark_metal")
 
         # hexagonal stone bracer, rim bands, a lit teal inlay on the outside
         fa = Part("bracer_" + tag, "forearm_" + tag, line=0.6, hard=0.004)
-        BR = Loft([vk(1.04, 0.09, 0.09, x=X), vk(1.034, 0.13, 0.13, x=X), vk(0.93, 0.122, 0.122, x=X),
-                   vk(0.85, 0.106, 0.106, x=X), vk(0.842, 0.07, 0.07, x=X)])
+        # pass 3: a gauntlet, not a cuff: wider toward the elbow, a flared top rim, a leather strap
+        # with an iron buckle, and a stone knuckle block on the fist
+        BR = Loft([vk(1.05, 0.09, 0.09, x=X), vk(1.044, 0.152, 0.152, x=X), vk(0.93, 0.138, 0.138, x=X),
+                   vk(0.845, 0.116, 0.116, x=X), vk(0.837, 0.07, 0.07, x=X)])
         BR.build(fa, "stone_light", sides=6, steps=1)
-        prism(fa, V(X, 0, 0.995), V(0, 0, 1), 0.142, 0.142, 0.03, "stone_dark", ref=V(0, -1, 0))
-        prism(fa, V(X, 0, 0.848), V(0, 0, 1), 0.117, 0.117, 0.022, "stone_dark", ref=V(0, -1, 0))
+        prism(fa, V(X, 0, 1.0), V(0, 0, 1), 0.168, 0.162, 0.036, "stone_dark", ref=V(0, -1, 0), jit=0.04)
+        prism(fa, V(X, 0, 0.842), V(0, 0, 1), 0.128, 0.128, 0.024, "stone_dark", ref=V(0, -1, 0))
         out = V(sx, 0, 0)
-        prism(fa, V(X + sx * 0.103, 0, 0.93), out, 0.056, 0.05, 0.012, "stone_dark", rot=pi / 6, ref=V(0, 0, 1))
+        prism(fa, V(X + sx * 0.116, 0, 0.935), out, 0.064, 0.056, 0.014, "stone_dark", rot=pi / 6, ref=V(0, 0, 1))
         fg = Part("bracer_glow_" + tag, "forearm_" + tag, line=0.0, ao=0.0)
-        prism(fg, V(X + sx * 0.114, 0, 0.93), out, 0.036, 0.03, 0.008, "teal_hot", rot=pi / 6, ref=V(0, 0, 1))
+        prism(fg, V(X + sx * 0.129, 0, 0.935), out, 0.042, 0.035, 0.008, "teal_hot", rot=pi / 6, ref=V(0, 0, 1))
+        fs = Part("bracer_strap_" + tag, "forearm_" + tag, line=0.3)
+        H.loft_band(fs, BR, 0.872, 0.898, "rope_leather", th=0.008, sides=6, off=0.002)
+        fb = Part("bracer_fit_" + tag, "forearm_" + tag, line=0.3, sharp=40.0, edge=0.8)
+        prism(fb, V(X, -0.118, 0.885), V(0, -1, 0), 0.026, 0.022, 0.012, "dark_metal", n=4, rot=pi / 4, ref=V(0, 0, 1))
+        kn = Part("knuckle_" + tag, "hand_" + tag, line=0.55, hard=0.004)
+        prism(kn, V(X + sx * 0.058, 0.012, 0.702), out, 0.07, 0.058, 0.03, "stone_light", rot=pi / 6, ref=V(0, 0, 1), jit=0.05)
+        prism(kn, V(X + sx * 0.05, 0.012, 0.702), out, 0.078, 0.078, 0.012, "stone_dark", rot=pi / 6, ref=V(0, 0, 1))
 
         # the fist: huge, wrapped to the knuckles
         hj, hand_p = H.hand2(tag, V(X, 0, WRI_Z), sx, "wrap", "skin", scale=HAND_SCALE, curl=0.16, thick=1.22,
@@ -321,7 +374,7 @@ def build():
         Rig.bone("shin_" + tag, V(X, 0, KNEE_Z), "thigh_" + tag)
         Rig.bone("foot_" + tag, V(X, 0, ANKLE_Z), "shin_" + tag)
         w_leg = H.w_z([("shin_" + tag, 0), ("thigh_" + tag, KNEE_Z)], soft=0.055)
-        leg = Clay(voxel=0.011, smooth_iters=5, tris=2200)
+        leg = Clay(voxel=0.011, smooth_iters=5, tris=1500)      # pass 3: mostly under the robe
         leg.loft([vk(0.94, 0.03, 0.03, x=X), vk(0.89, 0.102, 0.108, x=X), vk(0.77, 0.13, 0.138, x=X + sx * 0.008),
                   vk(0.63, 0.128, 0.134, x=X + sx * 0.006), vk(0.53, 0.114, 0.12, x=X), vk(0.47, 0.102, 0.108, x=X),
                   vk(0.41, 0.112, 0.118, 0.124, x=X), vk(0.365, 0.108, 0.112, 0.118, x=X), vk(0.338, 0.05, 0.05, x=X)],
@@ -342,7 +395,7 @@ def build():
               lambda x, z, h, X=X: V(X + x, 0.088 + h - 0.45 * x * x / 0.07, 0.24 + z), 0.026, "stone_light", cuts=1)
 
         # stone-shod foot: wrapped, on a thick sole, a slab over the toes
-        ft = Clay(voxel=0.009, smooth_iters=4, tris=1200)
+        ft = Clay(voxel=0.009, smooth_iters=4, tris=900)
         ft.loft([(V(X, -0.105, 0.055), 0.03, 0.03), (V(X, -0.075, 0.064), 0.06, 0.052), (V(X, 0.0, 0.084), 0.068, 0.072, 0.07),
                  (V(X, 0.085, 0.07), 0.078, 0.052, 0.05), (V(X, 0.17, 0.06), 0.088, 0.042, 0.04),
                  (V(X, 0.235, 0.054), 0.082, 0.034, 0.034), (V(X, 0.268, 0.05), 0.05, 0.024)],
@@ -356,7 +409,7 @@ def build():
         straps = Part("straps_" + tag, "foot_" + tag, line=0.25)
         for y, hgt in ((0.105, 0.128), (0.02, 0.16)):
             pts = [V(X - 0.096, y, 0.03), V(X - 0.08, y, hgt * 0.72), V(X, y, hgt), V(X + 0.08, y, hgt * 0.72), V(X + 0.096, y, 0.03)]
-            tube(straps, pts, [0.013] * 5, "rope", sides=6, steps=3)
+            tube(straps, pts, [0.015] * 5, "rope_leather", sides=6, steps=3, flat=0.6)
 
     # ======================================================== CLOTH
     H.group("cloth")
@@ -365,8 +418,17 @@ def build():
     tips = [0.535, 0.505, 0.475, 0.455, 0.455, 0.475, 0.505, 0.535]
     H.drape("skirt", ["c_sk%d" % k for k in range(8)], "pelvis", radians(97), radians(443), 0.992, tips,
             lambda a, v: (V(0, 0, 0), 0.226, 0.178), ("robe", "under", "robe_trim", "robe_trim", "robe_trim"),
-            th=0.022, notch=0.07, point=2.0, flare=0.6, back_shift=0.0, bands=(0.84, 0.84), suffix=SUF,
+            th=0.028, notch=0.07, point=2.0, flare=0.6, back_shift=0.0, bands=(0.76, 0.76), suffix=SUF,
             per=5, nv=12, ripple=0.045, line=0.6, ao=0.5)
+
+    # pass 3: stone weights sewn into the hem, one under each chain: the robe hangs like it is loaded
+    hb = {n: h for n, h, _ in Rig.bones}
+    for k in range(8):
+        p1, p2 = hb["c_sk%d_1" % k], hb["c_sk%d_2" % k]
+        tip = p2 + (p2 - p1) * 0.92
+        rad = V(tip.x, tip.y, 0).normalized()
+        wt = Part("hem_weight_%d" % k, "c_sk%d_2" % k, line=0.45, sharp=40.0, edge=0.8)
+        prism(wt, tip + rad * 0.03 + V(0, 0, 0.062), V(0, 0, -1), 0.025, 0.034, 0.05, "stone_dark", rot=pi / 6)
 
     # front tabard: dusty rose, ochre border, weighted with a carved keystone
     def tab(prefix, sign, w0, w1, z1, y0, y1, mat, border, nu=6):
@@ -422,29 +484,43 @@ def build():
     # ======================================================== the mason's maul, slung across the back
     H.group("prop")
     Rig.bone("maul", V(0, -0.22, 1.20), "chest")
-    ml = Part("maul", "maul", line=0.65, hard=0.005)
-    a, b = V(0.27, -0.255, 0.90), V(-0.255, -0.30, 1.60)
+    # pass 3: the focal prop. A bigger head with a clear hammer outline from behind (a long hewn
+    # block, flared striking faces, iron bands), a lit core facing the camera, a thicker wooden
+    # haft with an iron socket and pommel and a leather grip.
+    ml = Part("maul", "maul", line=0.7, hard=0.007)
+    a, b = V(0.305, -0.262, 0.85), V(-0.355, -0.318, 1.56)
     d = (b - a).normalized()
-    tube(ml, [a, (a + b) * 0.5, b], [0.026, 0.024, 0.024], "rope", sides=8, steps=2)
-    prism(ml, a - d * 0.03, d, 0.04, 0.034, 0.06, "stone_dark", rot=pi / 6)
+    haft = Part("maul_haft", "maul", line=0.5)
+    tube(haft, [a, (a + b) * 0.5, b], [0.031, 0.029, 0.03], "rope", sides=8, steps=2)
     side = V(0, 1, 0).cross(d).normalized()          # the head lies across the handle, in the plane of the back
-    hl = 0.40 if VARIANT != "c" else 0.5
-    hr = 0.118 if VARIANT != "c" else 0.135
-    prism(ml, b - side * hl / 2, side, hr, hr, hl, "stone_light", rot=pi / 6)
-    for off in (-hl / 2 - 0.012, hl / 2 - 0.028):
-        prism(ml, b + side * off, side, hr + 0.014, hr + 0.014, 0.04, "stone_dark", rot=pi / 6)
-    prism(ml, b - side * 0.05, side, hr + 0.008, hr + 0.008, 0.1, "stone_dark", rot=pi / 6)
+    back = side.cross(d).normalized()
+    if back.y > 0:
+        back = -back
+    hl = 0.48 if VARIANT != "c" else 0.58
+    hr = 0.14 if VARIANT != "c" else 0.16
+    prism(ml, b - side * hl / 2, side, hr, hr, hl, "stone_light", rot=pi / 6, ref=back, jit=0.035)
+    for s_ in (-1, 1):       # flared striking faces
+        prism(ml, b + side * s_ * (hl / 2 - 0.02), side * s_, hr + 0.012, hr + 0.034, 0.075, "stone_dark", rot=pi / 6, ref=back,
+              jit=0.04)
+    mf = Part("maul_fit", "maul", line=0.4, sharp=40.0, edge=0.9)
+    for s_ in (-1, 1):       # iron bands
+        prism(mf, b + side * (s_ * 0.135 - 0.018), side, hr + 0.012, hr + 0.012, 0.036, "dark_metal", rot=pi / 6, ref=back)
+    prism(mf, b - d * (hr + 0.07), d, 0.05, 0.043, 0.075, "dark_metal", n=8)           # socket under the head
+    prism(mf, a - d * 0.045, d, 0.046, 0.05, 0.05, "dark_metal", n=8)                  # pommel cap
+    prism(ml, a - d * 0.085, d, 0.036, 0.05, 0.045, "stone_dark", rot=pi / 6)
     mg = Part("maul_glow", "maul", line=0.0, ao=0.0)
     for s_ in (-1, 1):
-        prism(mg, b + side * (s_ * (hl / 2 + 0.026)), side * s_, 0.06, 0.05, 0.008, "teal_hot", rot=pi / 6)
-    # lashing on the handle
-    lash = Part("maul_lash", "maul", line=0.25)
-    for t in (0.3, 0.36, 0.42, 0.72, 0.78):
-        c = a + (b - a) * t
-        e1 = V(0, 1, 0)
-        e2 = d.cross(e1).normalized()
-        pts = [c + (e1 * cos(k * pi / 4) + e2 * sin(k * pi / 4)) * 0.03 for k in range(9)]
-        tube(lash, pts, [0.01] * 9, "wrap", sides=5, steps=1)
+        prism(mg, b + side * (s_ * (hl / 2 + 0.054)), side * s_, 0.075, 0.062, 0.008, "teal_hot", rot=pi / 6, ref=back)
+    # the core: a lit hex in a dark collar on the face that looks back at the camera
+    flat = hr * cos(pi / 6)
+    prism(ml, b + back * (flat - 0.004), back, 0.086, 0.078, 0.016, "stone_dark", rot=pi / 6, ref=side)
+    prism(mg, b + back * (flat + 0.012), back, 0.056, 0.048, 0.008, "teal_hot", rot=pi / 6, ref=side)
+    # leather grip on the haft
+    lash = Part("maul_lash", "maul", line=0.3)
+    for t0, t1 in ((0.10, 0.34), (0.52, 0.60)):
+        tube(lash, [a + (b - a) * t0, a + (b - a) * t1], [0.037, 0.037], "rope_leather", sides=8, steps=1)
+    for t in (0.10, 0.34, 0.52, 0.60):
+        prism(mf, a + (b - a) * t - d * 0.008, d, 0.041, 0.041, 0.016, "dark_metal", n=8)
 
 
 if __name__ == "__main__":
@@ -453,4 +529,7 @@ if __name__ == "__main__":
     H.finish("Earth", out)
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)
+        with open(os.path.join(PREVIEW, "bones.txt"), "w") as fh:      # to check a pass moved no joint
+            for n_, h_, p_ in Rig.bones:
+                fh.write("%s %.4f %.4f %.4f %s\n" % (n_, h_.x, h_.y, h_.z, p_))
         H.render_previews(PREVIEW, "earth_" + VARIANT)

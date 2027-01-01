@@ -140,14 +140,17 @@ func _net_tick(delta: float) -> void:
 		_tell_in = 1.0
 		_announce_left = 2.0
 	_peer_count = n
-	# An ult too quick for that one message (the Phoenix climbs for a second or so) says where it is
-	# several times, so a newcomer sees it as soon as their game knows this player.
+	# A running ult says so several times over the first two seconds, so a newcomer sees it as soon as
+	# their game knows this player, and not a second later. Whoever shows it already only takes the time
+	# left. Some ults also say where they are (announce(): the Phoenix, the arms that hold).
 	if _announce_left > 0.0:
 		_announce_left -= delta
 		_announce_in -= delta
-		if _announce_in <= 0.0 and n > 0 and ult != null and ult.has_method("announce"):
+		if _announce_in <= 0.0 and n > 0 and ult != null:
 			_announce_in = 0.15
-			ult.announce()
+			p.fx_event("ult_on", [float(ult.time_left)])
+			if ult.has_method("announce"):
+				ult.announce()
 	if _tell_in > 0.0:
 		_tell_in -= delta
 		if _tell_in <= 0.0 and n > 0:

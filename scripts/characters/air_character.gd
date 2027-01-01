@@ -21,23 +21,37 @@ const Style = preload("res://scripts/style/style.gd")
 const FIGURE := {"shade": 1.35, "sat": 1.15}
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
+const Act = preload("res://scripts/characters/act.gd")
 # The bird mask acts (scripts/characters/face.gd): the goggle lenses close like shutters, the
 # feather brows lift, the beak opens. Bright and quick: he enjoys all of it.
-const FACE := {"eye_tilt": 14.0, "brow_tilt": 18.0, "brow_raise": 0.014, "eye_look": Vector2(0.006, 0.004),
-	"eye_wide": 0.12, "eye_min": 0.12, "jaw_open": 24.0, "jaw_sign": -1.0,
-	"expr": {"joy": {"mouth": 1.0, "open": 1.5, "raise": 1.2}, "effort": {"mouth": 0.4, "open": 0.55},
-		"focus": {"open": 0.7}, "ult": {"mouth": 1.0, "open": 0.75, "tilt": 1.0}}}
+# Each dark lens sits in front of a pale shutter inside its brass rim: closing the lens to a slit
+# (eye_min) shows a wide band of shutter, so a squint reads from across the arena; wide open it
+# fills the rim. The lower beak drops far enough to show the dark inside.
+const FACE := {"eye_tilt": 17.0, "brow_tilt": 20.0, "brow_raise": 0.016, "eye_look": Vector2(0.004, 0.003),
+	"eye_wide": 0.36, "eye_min": 0.1, "eye_drop": 0.005, "jaw_open": 50.0, "jaw_sign": -1.0,
+	"expr": {"joy": {"mouth": 1.0, "open": 1.5, "raise": 1.2}, "effort": {"mouth": 0.6, "open": 0.3},
+		"focus": {"open": 0.48}, "ult": {"mouth": 1.0, "open": 0.5, "tilt": 1.0}}}
 const GLB := "res://assets/characters/air/air.glb"
 # Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
 # material's name in the model (Figure.dress). The scarf and the saffron stay bright in shadow:
 # they are what you watch from behind.
 const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.25, "cam_rim_color": Color(0.95, 0.9, 1.0)}
+# One entry per substance, so they differ by more than colour: cloth is soft and matt, feathers
+# carry a sheen and a light edge, leather a broad dull light, brass is hard two-tone metal, the
+# lenses are glass, the beak and the mask are lacquer.
+const CLOTH := {"soft": 0.085, "paint_depth": 1.0}
 const SHADE := {
-	"scarf": {"shade": 0.55, "glow": 0.12},
-	"accent": {"shade": 0.55, "glow": 0.3, "gloss": 0.4, "gloss_size": 0.08},
-	"mask": {"shade": 0.8, "glow": 0.1},
-	"eye": {"gloss": 0.9, "gloss_size": 0.12, "gloss_color": Color(0.8, 0.85, 1.0)},
-	"feather": {"glow": 0.08},
+	"tunic": CLOTH, "cowl": CLOTH, "trousers": CLOTH, "wrap": {"soft": 0.1, "paint_depth": 1.0, "variation": 1.0},
+	"under": {"soft": 0.07},
+	"scarf": {"shade": 0.55, "glow": 0.12, "soft": 0.1},
+	"feather": {"glow": 0.08, "soft": 0.06, "sheen": 0.16, "rim": 0.45, "rim_color": Color(1.0, 0.98, 1.0)},
+	"strap": {"sheen": 0.2, "gloss": 0.16, "gloss_size": 0.2, "variation": 0.9, "soft": 0.04},
+	"accent_brass": {"bands": 2, "soft": 0.012, "metal": 0.55, "gloss": 0.7, "gloss_size": 0.08, "edge_light": 0.55,
+		"edge_color": Color(1.0, 0.95, 0.75), "glow": 0.1},
+	"accent_cloth": {"shade": 0.55, "glow": 0.3, "soft": 0.085},
+	"accent": {"shade": 0.7, "glow": 0.22, "sheen": 0.3, "gloss": 0.75, "gloss_size": 0.06, "soft": 0.03},
+	"mask": {"shade": 0.8, "glow": 0.1, "sheen": 0.12, "gloss": 0.25, "gloss_size": 0.1, "soft": 0.04},
+	"eye": {"gloss": 1.0, "gloss_size": 0.1, "gloss_color": Color(0.8, 0.88, 1.0), "ice": 0.55, "soft": 0.02},
 }
 
 const L_THIGH := 0.47
@@ -375,6 +389,12 @@ var s_stretch := Spring.new(4.0, 0.45)
 var last_xf := Transform3D.IDENTITY
 var face: Face
 var floor_gap := 0.0
+var act := Act.new()          # wind-up / strike / follow-through beats and the idle weight shift
+var sim_pos := Vector3.ZERO   # a remote copy's path as the cloth sees it (see animate)
+var sim_ok := false
+var beat := ""                # the ability the body is acting out, and for how much longer it is "held"
+var beat_left := 0.0
+var beak_up := {}             # face record of the upper beak's bone (see _beak)
 
 
 static func load_glb(path: String) -> Node3D:
@@ -427,6 +447,9 @@ func setup(p) -> void:
 	# Everything is posed per rendered frame, so it must not also be tick-interpolated.
 	_no_interp(rig)
 	face = Face.new(skel, FACE)
+	act.times = {"dash": {"antic": 0.06}, "jump": {"antic": 0.075}, "updraft": {"antic": 0.08}}
+	if skel.find_bone("beak_up") >= 0:
+		beak_up = face._rec("beak_up")
 	ready_ok = true
 	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true})
 
@@ -614,19 +637,26 @@ func pose_idle() -> Pose:
 	var p := Pose.new()
 	var b := sin(t * 2.3)
 	var bounce := 0.014 * b + 0.006 * sin(t * 4.6 + 0.8)
-	var sway := sin(t * 0.9)
-	p.pelvis_pos = Vector3(0.018 * sway, 1.006 + bounce, -0.01)
-	p.pelvis = qy(4.0 * sway) * qz(-2.5 * sway) * qx(-3.0)
-	p.torso = qx(-2.0 + 1.5 * b) * qy(-5.0 * sway) * qz(2.0 * sway)
-	p.head = qy(look_yaw) * qz(head_tilt) * qx(2.0 - 1.5 * b)
+	var sway := sin(t * 0.9) * 0.5
+	# Weight on one leg (act.shift: + = his right), moving over every few seconds: the hips slide
+	# over the carrying leg and rise on that side, the shoulders tilt against them, the head stays
+	# level; the free foot comes forward onto the tip of its toe with the knee turned out.
+	var sh := act.shift
+	var shr := maxf(sh, 0.0)
+	var shl := maxf(-sh, 0.0)
+	p.pelvis_pos = Vector3(0.018 * sway + 0.04 * sh, 1.006 + bounce - 0.014 * absf(sh), -0.01)
+	p.pelvis = qy(4.0 * sway - 7.0 * sh) * qz(-2.5 * sway + 6.0 * sh) * qx(-3.0)
+	p.torso = qx(-2.0 + 1.5 * b) * qy(-5.0 * sway + 11.0 * sh) * qz(2.0 * sway - 10.0 * sh)
+	p.head = qy(look_yaw) * qz(head_tilt + 4.0 * sh) * qx(2.0 - 1.5 * b)
 	var raise := 0.42 + 0.07 * b
-	tiptoe(p, 0, -0.105, 0.035, raise - 0.06 * sway)
-	tiptoe(p, 1, 0.125, -0.05, raise + 0.06 * sway)
-	p.knee_out = [0.25, 0.25]
-	# Loose arms, a little away from the body, wrists floating with the bounce.
-	p.arm[0] = arm_q(Vector3(-0.20, -1.0, 0.10 + 0.03 * b), 28.0)
-	p.arm[1] = arm_q(Vector3(0.22, -1.0, 0.02 - 0.03 * b), -28.0)
-	p.elbow = [deg_to_rad(30.0 + 6.0 * b), deg_to_rad(42.0 - 6.0 * b)]
+	tiptoe(p, 0, -0.105 - 0.035 * shr, 0.035 - 0.07 * shr, raise - 0.06 * sway + 0.3 * shr - 0.16 * shl)
+	tiptoe(p, 1, 0.125 + 0.035 * shl, -0.05 - 0.03 * shl, raise + 0.06 * sway + 0.3 * shl - 0.16 * shr)
+	p.knee_out = [0.25 + 0.5 * shr, 0.25 + 0.5 * shl]
+	# Loose arms, a little away from the body, wrists floating with the bounce; the arm over the
+	# free leg hangs further out, the other rests nearer the hip.
+	p.arm[0] = arm_q(Vector3(-0.20 - 0.12 * shr + 0.06 * shl, -1.0, 0.10 + 0.03 * b), 28.0)
+	p.arm[1] = arm_q(Vector3(0.22 + 0.12 * shl - 0.06 * shr, -1.0, 0.02 - 0.03 * b), -28.0)
+	p.elbow = [deg_to_rad(30.0 + 6.0 * b + 16.0 * shl), deg_to_rad(42.0 - 6.0 * b + 16.0 * shr - 14.0 * shl)]
 	p.hand = [qz(-6.0) * qx(12.0), qz(6.0) * qx(16.0)]
 	return p
 
@@ -762,12 +792,12 @@ func pose_dash() -> Pose:
 	var p := Pose.new()
 	p.root = qx(dash_pitch)
 	p.pelvis = qx(4.0)
-	p.torso = qx(6.0) * qy(-14.0)
-	p.head = qx(lerpf(8.0, 58.0, clampf(-dash_pitch / 85.0, 0.0, 1.0)))
-	p.ankle = [Vector3(-0.07, 0.11, 0.12), Vector3(0.10, 0.40, -0.14)]
-	p.foot = [-1.15, -0.9]
-	p.arm[1] = arm_q(Vector3(0.10, 0.98, -0.16), 0.0)     # leading fist
-	p.arm[0] = arm_q(Vector3(-0.30, -0.9, 0.34), 20.0)    # trailing arm
+	p.torso = qx(8.0) * qy(22.0) * qz(-8.0)               # the leading shoulder is driven right through
+	p.head = qx(lerpf(8.0, 58.0, clampf(-dash_pitch / 85.0, 0.0, 1.0))) * qy(-14.0)
+	p.ankle = [Vector3(-0.06, 0.09, 0.14), Vector3(0.09, 0.34, -0.10)]
+	p.foot = [-1.2, -1.0]
+	p.arm[1] = arm_q(Vector3(0.06, 0.99, -0.12), 0.0)     # leading fist
+	p.arm[0] = arm_q(Vector3(-0.42, -0.86, 0.30), 20.0)   # trailing arm: the wing folded along the body
 	p.elbow = [deg_to_rad(10.0), deg_to_rad(6.0)]
 	p.hand = [qx(-20.0), qx(-10.0)]
 	return p
@@ -856,6 +886,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		if vel.length() > 22.0 and not (vel.y > 15.5 and speed < 16.0):
 			dash_t = 0.0
 			s_stretch.v += 5.0
+			_beat("dash", 0.27)
 		elif not on_floor and vel.y > 11.0:
 			flip_kind = air_jumps % 2
 			air_jumps += 1
@@ -863,8 +894,10 @@ func animate(delta: float, state: Dictionary) -> void:
 			flip_now = Quaternion.IDENTITY
 			flip_t = 0.0
 			s_stretch.v += 2.5
+			_beat("jump", 0.21)
 		else:
 			cast_t = 0.0
+			_beat("updraft", 0.29)
 	prev_cast = since_cast
 	if on_floor:
 		air_jumps = 0
@@ -879,6 +912,13 @@ func animate(delta: float, state: Dictionary) -> void:
 	flip_t += dt
 	dash_t += dt
 	cast_t += dt
+	var ult_t: float = state.get("ult_t", 99.0) if state.get("ult", "") == "air" else 99.0
+	beat_left -= dt
+	var cur := beat if beat_left > 0.0 else ("ult" if ult_t < 1.3 else "")
+	act.update(dt, cur, on_floor and speed < 0.5 and since_cast > 0.8)
+	var an := act.antic
+	var sk := clampf(act.strike, -0.15, 1.2)
+	var fo := clampf(act.follow, -0.35, 1.0)
 
 	# ---- smoothed weights
 	w_ground = lerpf(w_ground, 1.0 if on_floor else 0.0, damp(16.0 if on_floor else 11.0, dt))
@@ -926,33 +966,95 @@ func animate(delta: float, state: Dictionary) -> void:
 	flip_now = flip_q
 	flip_res = flip_res.slerp(Quaternion.IDENTITY, damp(11.0, dt))
 	flip_q = flip_q * flip_res
-	var dash_w := sm(dash_t / 0.07) * (1.0 - sm((dash_t - 0.30) / 0.30))
+	var dash_w := sm((dash_t - 0.035) / 0.06) * (1.0 - sm((dash_t - 0.30) / 0.30))
 	if dash_w > 0.0:
 		if dash_t < 0.12 or dash_pitch == 0.0:
 			var elev := asin(clampf(vel.y / maxf(vel.length(), 0.1), -1.0, 1.0))
 			dash_pitch = lerpf(dash_pitch, -(90.0 - rad_to_deg(elev)) * 0.93, damp(30.0, dt))
 		pose = pose.mix(pose_dash(), dash_w)
 
-	# A quick flick of the right hand when the updraft is cast.
-	if cast_t < 0.5:
-		var cw := sm(cast_t / 0.08) * (1.0 - sm((cast_t - 0.2) / 0.3))
-		var aim: Vector3 = state.get("aim", Vector3.FORWARD)
-		var la := (gb.inverse() * aim).normalized()
-		pose.arm[1] = pose.arm[1].slerp(arm_q(la + Vector3(0.25, 0.1, 0)), cw)
-		pose.elbow[1] = lerpf(pose.elbow[1], 0.15, cw)
-		pose.torso = pose.torso * qy(-12.0 * cw)
-
-	# Calling the storm: both arms thrown up and open, chest to the sky, then it settles.
-	var ult_t: float = state.get("ult_t", 99.0) if state.get("ult", "") == "air" else 99.0
-	if ult_t < 0.9:
-		var bw := sm(ult_t / 0.12) * (1.0 - sm((ult_t - 0.45) / 0.45))
-		pose.arm[0] = pose.arm[0].slerp(arm_q(Vector3(-0.55, 0.8, -0.05)), bw)
-		pose.arm[1] = pose.arm[1].slerp(arm_q(Vector3(0.55, 0.8, -0.05)), bw)
-		pose.elbow = [lerpf(pose.elbow[0], 0.2, bw), lerpf(pose.elbow[1], 0.2, bw)]
-		pose.torso = pose.torso * qx(14.0 * bw)
-		pose.head = pose.head * qx(16.0 * bw)
-		if ult_t < dt * 1.5:
-			s_stretch.v += 3.0
+	# ---- the acting beats (scripts/characters/act.gd): every ability winds up AGAINST the move,
+	# strikes past its pose and carries on after it. All of it is read from the anim state, so a
+	# remote copy acts the same; nothing here changes when the ability itself happens.
+	var g := w_ground
+	match act.key:
+		"dash":
+			# wind-up: drawn back like a bowstring: chest away from the line, both elbows back
+			# behind the ribs, knees up. (The strike is pose_dash, above.) After it: the wings
+			# snap open wide to catch the air, chest up, legs swinging through underneath.
+			_arm(pose, 0, Vector3(-0.42, -0.35, 0.84), an, 1.5)
+			_arm(pose, 1, Vector3(0.42, -0.30, 0.86), an, 1.6)
+			pose.torso = pose.torso * qx(16.0 * an) * qy(-20.0 * an)
+			pose.head = pose.head * qx(-12.0 * an)
+			pose.ankle[0].y += 0.10 * an * (1.0 - g)
+			pose.ankle[1].y += 0.14 * an * (1.0 - g)
+			pose.pelvis_pos.y -= 0.08 * an * g
+			_arm(pose, 0, Vector3(-0.93, 0.28, 0.22), fo, 0.2)
+			_arm(pose, 1, Vector3(0.93, 0.22, 0.22), fo, 0.2)
+			pose.torso = pose.torso * qx(14.0 * fo) * qy(9.0 * fo)
+			pose.head = pose.head * qx(8.0 * fo)
+			pose.ankle[0].z -= 0.16 * fo * (1.0 - g)
+			pose.ankle[1].z -= 0.10 * fo * (1.0 - g)
+		"jump":
+			# the jump boost is one wing beat: both arms thrown up and open (wind-up), beaten down
+			# hard past the hips with the legs snapping straight (strike), then they float out
+			# again as he tucks or twirls
+			_arm(pose, 0, Vector3(-0.66, 0.78, -0.05), an, 0.5)
+			_arm(pose, 1, Vector3(0.66, 0.78, -0.05), an, 0.5)
+			pose.torso = pose.torso * qx(10.0 * an)
+			pose.head = pose.head * qx(10.0 * an)
+			pose.ankle[0].y += 0.12 * an
+			pose.ankle[1].y += 0.16 * an
+			var beat := clampf(sk, 0.0, 1.15)
+			_arm(pose, 0, Vector3(-0.50, -0.80, 0.36), beat, 0.08)
+			_arm(pose, 1, Vector3(0.50, -0.80, 0.36), beat, 0.08)
+			pose.torso = pose.torso * qx(-9.0 * beat)
+			pose.ankle[0].y -= 0.10 * beat * (1.0 - flip_w)
+			pose.ankle[1].y -= 0.12 * beat * (1.0 - flip_w)
+			_arm(pose, 0, Vector3(-0.90, 0.25, 0.1), fo * 0.7, 0.25)
+			_arm(pose, 1, Vector3(0.90, 0.25, 0.1), fo * 0.7, 0.25)
+		"updraft":
+			# wind-up: sinks and turns away, the casting hand swept down behind the hip, the other
+			# arm across the chest. Strike: the whole side unwinds and the hand scoops up along the
+			# aim, the off arm thrown out behind, up on the toes with the off foot stepping wide.
+			# After it the hand carries on up and out and the chest keeps turning.
+			var aim: Vector3 = state.get("aim", Vector3.FORWARD)
+			var la := (gb.inverse() * aim).normalized()
+			_arm(pose, 1, Vector3(0.42, -0.62, 0.66), an, 1.1)
+			_arm(pose, 0, Vector3(-0.10, -0.55, -0.80), an, 1.3)
+			pose.torso = pose.torso * qy(-30.0 * an) * qx(-14.0 * an)
+			pose.head = pose.head * qy(16.0 * an) * qx(-6.0 * an)
+			pose.pelvis_pos.y -= 0.10 * an * g
+			var thr := clampf(sk, 0.0, 1.15)
+			_arm(pose, 1, la + Vector3(0.22, 0.42, 0.0), thr, 0.12)
+			_arm(pose, 0, Vector3(-0.86, -0.28, 0.42), thr, 0.3)
+			pose.torso = pose.torso * qy(30.0 * thr) * qx(8.0 * thr) * qz(-7.0 * thr)
+			pose.head = pose.head * qy(-14.0 * thr) * qx(8.0 * thr)
+			pose.pelvis_pos.y += 0.035 * thr * g
+			pose.ankle[0].x -= 0.13 * thr * g
+			pose.ankle[0].z += 0.10 * thr * g
+			_arm(pose, 1, Vector3(0.62, 0.74, -0.25), fo, 0.25)
+			_arm(pose, 0, Vector3(-0.60, -0.62, 0.50), fo, 0.4)
+			pose.torso = pose.torso * qy(16.0 * fo) * qx(6.0 * fo)
+		"ult":
+			# Calling the storm. Wind-up: folds right down over his knees, arms crossed low, head
+			# bowed (wings shut). Strike: bursts open: both arms thrown up and wide, chest to the
+			# sky, legs planted apart; then it settles into the storm pose.
+			_arm(pose, 0, Vector3(0.30, -0.62, -0.72), an, 1.5)
+			_arm(pose, 1, Vector3(-0.30, -0.66, -0.68), an, 1.5)
+			pose.torso = pose.torso * qx(-34.0 * an)
+			pose.head = pose.head * qx(-22.0 * an)
+			pose.pelvis_pos.y -= 0.20 * an * g
+			pose.ankle[0].y += 0.12 * an * (1.0 - g)
+			pose.ankle[1].y += 0.12 * an * (1.0 - g)
+			var bw := clampf(sk, 0.0, 1.15) * (1.0 - sm((ult_t - 0.7) / 0.6))
+			_arm(pose, 0, Vector3(-0.62, 0.78, -0.05), bw, 0.2)
+			_arm(pose, 1, Vector3(0.62, 0.78, -0.05), bw, 0.2)
+			pose.torso = pose.torso * qx(18.0 * bw)
+			pose.head = pose.head * qx(18.0 * bw)
+			pose.pelvis_pos.y += 0.03 * bw * g
+			pose.ankle[0].x -= 0.10 * bw
+			pose.ankle[1].x += 0.10 * bw
 
 	# ---- whole-body tilt: lean into acceleration, bank into turns
 	var acc := (vel - prev_vel) / dt
@@ -971,7 +1073,7 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	# ---- squash and stretch along the body
 	var st := s_stretch.step(0.0, dt)
-	var sy := clampf(1.0 + st * 0.5 + 0.14 * dash_w, 0.86, 1.24)
+	var sy := clampf((1.0 + st * 0.5 + 0.14 * dash_w) * act.stretch, 0.84, 1.26)
 	rig.scale = Vector3(1.0 / sqrt(sy), sy, 1.0 / sqrt(sy))
 
 	# ---- landing: sink into the knees and bounce back (feet stay planted through IK); the
@@ -1008,6 +1110,22 @@ func animate(delta: float, state: Dictionary) -> void:
 			tl.shift(skip)
 		for wb in wobbles:
 			wb.shift(skip)
+	# A remote copy is placed from network snapshots on physics ticks, which do not land evenly in
+	# time: its drawn position wobbles a few centimetres around the true path every frame. The
+	# cloth read that as a gale and was pulled out dead straight. So loose things on a remote copy
+	# are simulated against the path its reported velocity describes (eased to the drawn position);
+	# they are still attached to the body exactly, only the air they feel is the smooth one.
+	if player != null and player.get("remote") == true:
+		if not sim_ok:
+			sim_ok = true
+			sim_pos = xf.origin
+		else:
+			sim_pos += skip + (vel * dt if carry < 0.5 else Vector3.ZERO)
+			sim_pos = sim_pos.lerp(xf.origin, damp(4.0, dt))
+			var off := sim_pos - xf.origin
+			if off.length() > 0.4:
+				sim_pos = xf.origin + off.normalized() * 0.4
+		to_world.origin += sim_pos - xf.origin
 	for wb in wobbles:
 		wb.step(dt, to_world)
 	grip_local = to_char * (jt["hand_R"].g * GRIP)
@@ -1025,6 +1143,33 @@ func animate(delta: float, state: Dictionary) -> void:
 		face.hands(hp, hp)
 		face.update(dt, state, {"joy": clampf(w_soar * 0.8 + fly * 0.35 + (1.0 - clampf(flip_t / 0.5, 0.0, 1.0)), 0.0, 1.0),
 				"ult": w_storm})
+		_beak()
+
+
+## Start an acting beat. (act.pulse() drops a one-shot on its first frame, so the beat is held as
+## a key for its length instead; a repeat of the same ability lets go first so it starts again.)
+func _beat(name: String, length: float) -> void:
+	if beat == name and beat_left > 0.0:
+		act.update(0.0001, "", false)
+	beat = name
+	beat_left = length
+
+
+## The upper half of the beak lifts as the lower one (the face's jaw) drops.
+func _beak() -> void:
+	if beak_up.is_empty():
+		return
+	var m: float = clampf(face._ch["mouth"][0], 0.0, 1.4)
+	if m > 0.003:
+		face._pose(beak_up, Basis(Vector3.RIGHT, deg_to_rad(22.0) * m), Vector3.ZERO)
+
+
+## Swing arm `i` toward `dir` (torso frame) by `w`, elbow toward `bend` (radians).
+func _arm(p: Pose, i: int, dir: Vector3, w: float, bend: float) -> void:
+	if absf(w) < 0.002:
+		return
+	p.arm[i] = p.arm[i].slerp(arm_q(dir), w)
+	p.elbow[i] = maxf(lerpf(p.elbow[i], bend, clampf(w, 0.0, 1.0)), 0.0)
 
 
 func _flip_len() -> float:

@@ -106,6 +106,7 @@ var energy := 130.0
 var energy_regen := 32.0
 var regen_wait := 0.0
 var infinite_energy := false
+var no_casting := false      # a game mode sets this: spend() and drain() refuse (its countdown, the rest before a leg)
 
 # ---- state ----
 var structures_root: Node3D
@@ -140,6 +141,7 @@ var arm: SpringArm3D
 var cam: Camera3D
 var model: Node3D
 var character: Node3D     # res://scripts/characters/<element>_character.gd
+var view                  # scripts/view/first_person.gd: the first-person camera (local player only)
 var dev_mode := false     # set by main for automated runs: do not grab the mouse
 
 # ---- multiplayer (scripts/net/) ----
@@ -201,6 +203,9 @@ func _ready() -> void:
 		ult.name = "Ult"
 		ult.p = self
 		add_child(ult)
+		view = load("res://scripts/view/first_person.gd").new()
+		view.p = self
+		add_child(view)
 	if not dev_mode and not remote:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -270,7 +275,17 @@ func _process(delta: float) -> void:
 		return
 	Worn.act(self)                     # effects made from here on wear this player's skin
 	_pad_look(delta)
-	# Camera: follows exactly sideways, a touch softer vertically; no roll, no bob, no shake.
+	if view and view.on:
+		view.follow(delta)
+	else:
+		_chase_camera(delta)
+	el.frame(delta)
+	if character:
+		character.animate(delta, anim_state())
+
+
+## Third person: follows exactly sideways, a touch softer vertically; no roll, no bob, no shake.
+func _chase_camera(delta: float) -> void:
 	var vp := visual_position() + Vector3(0, 0.7, 0)
 	if not cam_y_ok or absf(cam_y - vp.y) > 6.0:
 		cam_y = vp.y
@@ -282,9 +297,6 @@ func _process(delta: float) -> void:
 	var fast := clampf(velocity.length() / cam_speed_ref, 0.0, 1.0)
 	cam.fov = lerpf(cam.fov, cam_fov + fast * cam_fov_speed, minf(1.0, cam_fov_rate * delta))
 	arm.spring_length = lerpf(arm.spring_length, cam_arm + fast * cam_arm_speed, minf(1.0, cam_fov_rate * delta))
-	el.frame(delta)
-	if character:
-		character.animate(delta, anim_state())
 
 
 func _physics_process(delta: float) -> void:
@@ -615,6 +627,8 @@ func fx_event(what: String, args: Array = []) -> void:
 
 ## World point that abilities should visually come from.
 func hand_position() -> Vector3:
+	if view and view.on:
+		return view.hand_position()
 	if character and character.has_method("hand_position"):
 		return character.hand_position()
 	return visual_position() + Vector3.UP * 0.4
@@ -659,6 +673,8 @@ func aim_ray(dist: float) -> Dictionary:
 
 
 func spend(amount: float) -> bool:
+	if no_casting:
+		return false
 	if infinite_energy:
 		return true
 	if energy < amount:
@@ -670,6 +686,8 @@ func spend(amount: float) -> bool:
 
 ## Continuous drain; pass rate * delta. False when the tank is empty.
 func drain(amount: float) -> bool:
+	if no_casting:
+		return false
 	if infinite_energy:
 		return true
 	if energy <= 0.0:

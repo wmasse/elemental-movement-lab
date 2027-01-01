@@ -274,17 +274,24 @@ func update(delta: float, hand_pos: Vector3, tension: float, as_zip: bool) -> vo
 	_param("zip", 1.0 if zip else 0.0)
 	_param("bulge", 0.5 if zip else 0.38)
 	_param("bulge_k", 2.0 if zip else 1.15)
+	# first person (the hand is right at the lens): a slim rope with close coils, so the anchor stays in sight
+	var lens := get_viewport().get_camera_3d()
+	var near := lens != null and lens.global_position.distance_to(hand) < 0.9
+	_param("lens_fade", Vector2(0.0, 1.2) if near else Vector2(0.8, 5.5))
+	_param("ink_min", 0.006 if near else 0.022)
 	for mi in 2:
-		_mats[mi].set_shader_parameter("r_hand", 0.2 if zip else 0.25)
+		_mats[mi].set_shader_parameter("r_hand", 0.05 if near else (0.2 if zip else 0.25))
 		_mats[mi].set_shader_parameter("r_tip", 0.13 if zip else 0.16)
 	# strands: loose coils on a slack rope, drawn in tight under load and when zipping
 	# (zipping: wide fast coils the player reels through, the one thing visible past their own body)
 	var coil := (0.36 if zip else lerpf(0.38, 0.24, tens)) * thick
 	if state == EXTEND:
 		coil *= 0.5 + 1.2 * (1.0 - x)
+	if near:
+		coil *= 0.4
 	for i in _strands.size():
 		for m in _strands[i].mats:
-			m.set_shader_parameter("r_hand", 0.085 if i == 0 else 0.07)
+			m.set_shader_parameter("r_hand", 0.018 if near else (0.085 if i == 0 else 0.07))
 			m.set_shader_parameter("r_tip", 0.075 if i == 0 else 0.06)
 			m.set_shader_parameter("helix_r", coil * (1.0 if i == 0 else 0.8))
 			m.set_shader_parameter("helix_k", 1.5 if zip else 0.62)

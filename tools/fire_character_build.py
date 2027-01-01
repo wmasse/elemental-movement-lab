@@ -1,6 +1,6 @@
 # Builds the FIRE hero ("Vesper Flint, the Encore") and exports assets/characters/fire/fire.glb
 #
-#   blender.exe --background --python tools/fire_character_build.py -- [preview_dir] [--noexport] [--variant=a|b|c]
+#   blender.exe --background --python tools/fire_character_build.py -- [preview_dir] [--noexport] [--variant=a|b|c] [--out=file.glb]
 #
 # Second-generation build (the first skinned one is kept as fire_v1.glb, the rigid doll before
 # it as fire_rigid_backup.glb; the old script is in git history). Everything shared with the
@@ -26,7 +26,10 @@ OUT = os.path.join(HERE, "..", "assets", "characters", "fire", "fire.glb")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 NOEXPORT = "--noexport" in argv
 PREVIEW = next((a for a in argv if not a.startswith("--")), "")
-VARIANT = next((a.split("=")[1] for a in argv if a.startswith("--variant=")), "a")
+# --variant= picks the MASK (pass 3; see the head section): a "the Cinder" (shipped), b "the Furnace",
+# c "the Hollow". --headgear=b|c are the older headgear studies (top hat / short horns, fuller mane).
+MASK = next((a.split("=")[1] for a in argv if a.startswith("--variant=")), "a")
+VARIANT = next((a.split("=")[1] for a in argv if a.startswith("--headgear=")), "a")
 OUT_OVERRIDE = next((a.split("=", 1)[1] for a in argv if a.startswith("--out=")), "")
 
 PAL = {
@@ -37,7 +40,7 @@ PAL = {
     "magenta": "#e2288f",
     "skin": "#93512f",
     "soot": "#3a2624",
-    "ivory": "#f6ead0",
+    "ivory": "#f1e3c6",
     "yellow_hot": "#ffdf6a",      # eyes and palm nozzles: the same gold, lit from inside
 }
 
@@ -193,25 +196,54 @@ def build():
     skull.loft(keys, "charcoal", sides=16, steps=3)
     skull.into(head_p)
 
+    # ---- the mask (pass 3): a showman's mask you would not want to meet. Long and narrow, a
+    # heavy brow shelf that keeps the eyes in its shade, slits canted down to the nose with the
+    # fire showing through, hard cheek planes, a blade of a nose and a pointed chin. No grin.
+    #   MASK a "the Cinder":  a thin cruel line of a mouth, a blood-red line from each eye down the cheek
+    #   MASK b "the Furnace": a downturned row of fangs with the fire behind them, vents in the cheeks
+    #   MASK c "the Hollow":  no mouth at all; the left side is split by cracks the fire shows through
+    def seg_d(x, z, ax, az, bx, bz):
+        px, pz, dx, dz = x - ax, z - az, bx - ax, bz - az
+        t = H.clamp01((px * dx + pz * dz) / (dx * dx + dz * dz))
+        return sqrt((px - dx * t) ** 2 + (pz - dz * t) ** 2)
+
+    def tent(d, w):
+        return max(0.0, 1.0 - d / w)
+
     def face_y(x, z, off):
+        ax = abs(x)
         arg = 1 - (x / (ha + off)) ** 2 - (z / (hc + off)) ** 2
         y = (hb + off) * sqrt(max(arg, 0.10))
-        y += 0.040 * exp(-(x / 0.016) ** 2) * exp(-((z + 0.016) / 0.036) ** 2)      # long commedia nose
-        y += 0.014 * exp(-((z - 0.046) / 0.015) ** 2) * (1 - exp(-(x / 0.012) ** 2))  # brow ridge
-        y += 0.010 * exp(-((abs(x) - 0.056) / 0.022) ** 2) * exp(-((z + 0.02) / 0.03) ** 2)   # cheekbones
-        y -= 0.010 * exp(-((abs(x) - 0.046) / 0.024) ** 2) * exp(-((z - 0.022) / 0.016) ** 2)  # eye sockets
-        y += 0.020 * exp(-((z + 0.115) / 0.04) ** 2)                                  # chin thrust
+        # nose: a narrow blade from between the brows, hooked at the tip
+        y += (0.024 * tent(ax, 0.02) ** 1.3) * smooth(0.06, 0.02, z) * smooth(-0.075, -0.03, z) \
+            * (0.6 + 0.4 * smooth(0.03, -0.03, z))
+        # brow shelf: overhangs the eyes, heaviest over the inner corners
+        y += 0.024 * exp(-((z - 0.055 - 0.16 * ax) / 0.014) ** 2) * (0.55 + 0.45 * exp(-((ax - 0.03) / 0.04) ** 2))
+        # eye sockets: cut deep under the shelf
+        y -= 0.017 * exp(-((ax - 0.048) / 0.03) ** 2) * exp(-((z - 0.026 - 0.3 * ax) / 0.014) ** 2)
+        # cheekbones: a hard ridge from the outer eye down toward the nostril, a flat plane below it
+        y += 0.013 * tent(seg_d(ax, z, 0.088, 0.004, 0.034, -0.046), 0.026)
+        y -= 0.008 * tent(seg_d(ax, z, 0.07, -0.05, 0.03, -0.085), 0.03)          # hollow cheeks
+        # chin: a wedge thrust forward
+        y += 0.024 * exp(-((z + 0.14) / 0.045) ** 2) * tent(ax, 0.05)
         return y
 
     def on_face(off):
         return lambda x, z, h: V(HC.x + x, HC.y + face_y(x, z, off) + h, HC.z + z)
 
-    # the mask: one clean plate, widest at the cheekbones, pointed chin, swept-up corners
-    mask_p = Part("mask", "head", line=0.5, hard=0.0025, scale=(J_HEAD, HEAD_SCALE), sharp=55.0)
+    def mask_paint(co):
+        # the wash pools under the brow shelf, in the hollows of the cheeks and toward the chin
+        p0 = (co - J_HEAD) / HEAD_SCALE + J_HEAD
+        x, z = abs(p0.x - HC.x), p0.z - HC.z
+        return (0.5 * exp(-((z - 0.03 - 0.3 * x) / 0.02) ** 2) * smooth(0.0, 0.03, x)
+                + 0.32 * tent(seg_d(x, z, 0.07, -0.05, 0.03, -0.085), 0.035)
+                + 0.3 * smooth(-0.09, -0.17, z) + 0.22 * smooth(0.07, 0.1, x))
+
+    mask_p = Part("mask", "head", line=0.5, hard=0.0022, scale=(J_HEAD, HEAD_SCALE), sharp=50.0, paint=mask_paint, edge=0.5)
 
     def mask_half(t):      # half width at height parameter t (0 chin .. 1 brow top)
-        zs = [-0.158, -0.125, -0.078, -0.022, 0.03, 0.078, 0.108]
-        ws = [0.004, 0.040, 0.080, 0.100, 0.118, 0.105, 0.058]
+        zs = [-0.178, -0.14, -0.088, -0.03, 0.028, 0.078, 0.108]
+        ws = [0.003, 0.030, 0.064, 0.088, 0.106, 0.098, 0.052]
         return H.catmull(zs, t * 6.0), H.catmull(ws, t * 6.0)
 
     def mask_fn(u, v):
@@ -221,33 +253,92 @@ def build():
         lift = 0.05 * max(0.0, abs(2 * u - 1) - 0.55) ** 1.5 * smooth(0.45, 0.9, v) * 4.0
         return V(HC.x + x, HC.y + face_y(x, z, 0.012) - 0.03 * lift, HC.z + z + lift * 0.5)
 
-    sheet(mask_p, mask_fn, 16, 14, "ivory", "soot", "ivory", 0.016, HC)
-    feat = Part("mask_marks", "head", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
-    # The face acts (scripts/characters/face.gd): each burning eye, each gold brow blade and the
-    # grin are rigid pieces on their own bones, so they can narrow, widen, slant and open.
+    sheet(mask_p, mask_fn, 28, 26, "ivory", "soot", "ivory", 0.016, HC)
+    feat = Part("mask_marks", "head", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE), edge=0.0)
+
+    def pl(part, pts, off, th, mat, cuts=1):
+        area = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
+        plate(part, pts if area > 0 else pts[::-1], on_face(off), th, mat, cuts=cuts)
+
+    def strip(part, line, w, off, th, mat):
+        """A drawn line on the mask: a thin strip along `line` [(x, z), ...], w = half width (number or list)."""
+        n = len(line)
+        L, R = [], []
+        for i, (x, z) in enumerate(line):
+            x0, z0 = line[max(i - 1, 0)]
+            x1, z1 = line[min(i + 1, n - 1)]
+            dx, dz = x1 - x0, z1 - z0
+            ln = sqrt(dx * dx + dz * dz) or 1.0
+            ww = w[i] if isinstance(w, (list, tuple)) else w
+            L.append((x - dz / ln * ww, z + dx / ln * ww))
+            R.append((x + dz / ln * ww, z - dx / ln * ww))
+        for i in range(n - 1):
+            pl(part, [L[i], L[i + 1], R[i + 1], R[i]], off, th, mat, cuts=0)
+
+    # The face acts (scripts/characters/face.gd): each burning eye and each gold brow blade is a
+    # rigid piece on its own bone, and so is the mouth, so they narrow, widen, slant and open.
     for sx, tag in ((1, "R"), (-1, "L")):
-        eye = [(0.014, 0.012), (0.036, 0.048), (0.090, 0.064), (0.060, 0.022)]
-        plate(feat, [(sx * x, z) for x, z in (eye if sx > 0 else eye[::-1])], on_face(0.0125), 0.003, "charcoal", cuts=1)
-        Rig.bone("eye_" + tag, hs(on_face(0.0155)(sx * 0.051, 0.036, 0.0)), "head")
-        glow = Part("mask_eye_" + tag, "eye_" + tag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
-        pupil = [(0.034, 0.025), (0.045, 0.043), (0.070, 0.048), (0.054, 0.028)]
-        plate(glow, [(sx * x, z) for x, z in (pupil if sx > 0 else pupil[::-1])], on_face(0.0155), 0.003, "yellow_hot", cuts=0)
-        Rig.bone("brow_" + tag, hs(on_face(0.014)(sx * 0.056, 0.068, 0.0)), "head")
-        bp = Part("mask_brow_" + tag, "brow_" + tag, line=0.3, hard=0.0015, scale=(J_HEAD, HEAD_SCALE))
-        brow = [(0.014, 0.049), (0.018, 0.068), (0.108, 0.100), (0.098, 0.078), (0.044, 0.061)]
-        plate(bp, [(sx * x, z) for x, z in (brow if sx > 0 else brow[::-1])], on_face(0.017), 0.013, "yellow", cuts=1)
-        stripe = [(0.060, 0.004), (0.100, 0.016), (0.078, -0.058)]
-        plate(feat, [(sx * x, z) for x, z in (stripe if sx > 0 else stripe[::-1])], on_face(0.0125), 0.003, "red", cuts=1)
-    grin_low = [(-0.074, -0.04), (-0.052, -0.074), (-0.025, -0.095), (0.0, -0.102), (0.025, -0.095), (0.052, -0.074), (0.074, -0.04)]
-    grin_up = [(0.054, -0.058), (0.041, -0.075), (0.027, -0.062), (0.0135, -0.083), (0.0, -0.068), (-0.0135, -0.083),
-               (-0.027, -0.062), (-0.041, -0.075), (-0.054, -0.058)]
-    Rig.bone("mouth", hs(on_face(0.0125)(0.0, -0.05, 0.0)), "head")      # the grin opens downward from here
-    grin = Part("mask_grin", "mouth", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
-    plate(grin, grin_low + grin_up, on_face(0.0125), 0.003, "charcoal", cuts=1)
-    # brow flame: a gold blaze up the forehead
+        big = 1.18 if MASK == "c" else 1.0      # the Hollow: wider, emptier sockets
+        sock = [(0.021, 0.010), (0.040, 0.038 * big), (0.094, 0.062 * big), (0.078, 0.028), (0.044, 0.008)]
+        pl(feat, [(sx * x, z) for x, z in sock], 0.0125, 0.003, "charcoal")
+        Rig.bone("eye_" + tag, hs(on_face(0.0155)(sx * 0.056, 0.031, 0.0)), "head")
+        glow = Part("mask_eye_" + tag, "eye_" + tag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE), edge=0.0)
+        pupil = [(0.029, 0.016), (0.046, 0.033), (0.084, 0.050), (0.068, 0.028), (0.046, 0.015)]
+        if MASK == "c":
+            pupil = [(0.042, 0.024), (0.054, 0.037), (0.070, 0.042), (0.060, 0.027)]      # an ember deep in the void
+        pl(glow, [(sx * x, z) for x, z in pupil], 0.0155, 0.003, "yellow_hot", cuts=0)
+        Rig.bone("brow_" + tag, hs(on_face(0.014)(sx * 0.056, 0.078, 0.0)), "head")
+        bp = Part("mask_brow_" + tag, "brow_" + tag, line=0.3, hard=0.0018, scale=(J_HEAD, HEAD_SCALE))
+        brow = [(0.008, 0.038), (0.013, 0.066), (0.058, 0.094), (0.116, 0.120), (0.106, 0.092), (0.054, 0.066), (0.024, 0.044)]
+        pl(bp, [(sx * x, z) for x, z in brow], 0.017, 0.011, "yellow")
+        if MASK == "a":      # a blood line from the lower lid down the cheek, tapering to nothing
+            strip(feat, [(sx * 0.060, 0.020), (sx * 0.063, -0.02), (sx * 0.058, -0.06), (sx * 0.046, -0.098)],
+                  [0.0062, 0.0052, 0.0036, 0.0008], 0.0125, 0.003, "red")
+        elif MASK == "b":    # three vents cut in each cheek
+            for k in range(3):
+                zc = -0.022 - 0.021 * k
+                xo = 0.082 - 0.010 * k
+                strip(feat, [(sx * (xo - 0.03), zc - 0.012), (sx * xo, zc + 0.004)], [0.0016, 0.0046], 0.0125, 0.003, "charcoal")
+    Rig.bone("mouth", hs(on_face(0.0125)(0.0, -0.066, 0.0)), "head")
+    grin = Part("mask_grin", "mouth", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE), edge=0.0)
+    if MASK == "a":
+        # a thin, cruel line: flat in the middle, the corners pulled down, a nick for each eye tooth
+        # (her right corner lifts a little: a sneer, not a sulk)
+        up = [(-0.058, -0.071), (-0.044, -0.0635), (-0.024, -0.0615), (0.0, -0.0625), (0.024, -0.0605), (0.044, -0.061), (0.060, -0.064)]
+        lo = [(0.060, -0.064), (0.047, -0.0655), (0.037, -0.0665), (0.031, -0.0805), (0.025, -0.0665), (0.0, -0.0685),
+              (-0.025, -0.0675), (-0.031, -0.0815), (-0.037, -0.0675), (-0.047, -0.069)]
+        pl(grin, up + lo, 0.0125, 0.003, "charcoal")
+    elif MASK == "b":
+        # a downturned row of fangs, the furnace glowing behind them
+        nt = 7
+        top, bot = [], []
+        for i in range(2 * nt + 1):
+            u = i / (2.0 * nt)
+            x = lerp(-0.064, 0.064, u)
+            arc = -0.050 - 0.026 * (2 * u - 1) ** 2            # corners down
+            tooth = 0.013 * (1.0 - 0.45 * abs(2 * u - 1))
+            top.append((x, arc - (tooth if i % 2 else 0.0)))
+            bot.append((x, arc - 0.030 + (tooth if (i + 1) % 2 else 0.0) + 0.006 * abs(2 * u - 1)))
+        mid = [((t[0] + b_[0]) / 2, (t[1] + b_[1]) / 2) for t, b_ in zip(top, bot)]
+        grow = lambda pts, k: [(m[0] + (p_[0] - m[0]) * k + (0.004 if p_[0] > 0.06 else (-0.004 if p_[0] < -0.06 else 0.0)),
+                                m[1] + (p_[1] - m[1]) * k) for p_, m in zip(pts, mid)]
+        pl(grin, grow(top, 1.35) + grow(bot, 1.35)[::-1], 0.0125, 0.003, "charcoal")
+        fire_in = Part("mask_furnace", "mouth", line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE), edge=0.0)
+        pl(fire_in, grow(top, 0.8) + grow(bot, 0.8)[::-1], 0.0152, 0.002, "yellow_hot")
+    else:
+        # the Hollow has no mouth: the mask is split instead, and the fire shows through the cracks
+        cr = Part("mask_cracks", "head", line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE), edge=0.0)
+        main = [(-0.052, 0.012), (-0.046, -0.014), (-0.058, -0.034), (-0.040, -0.058), (-0.046, -0.082), (-0.026, -0.112), (-0.02, -0.14)]
+        strip(cr, main, [0.0015, 0.006, 0.005, 0.0066, 0.0045, 0.0046, 0.001], 0.0125, 0.003, "charcoal")
+        strip(cr, main[1:6], [0.0006, 0.0028, 0.0036, 0.0024, 0.0006], 0.0156, 0.002, "yellow_hot")
+        for br in ([(-0.058, -0.034), (-0.076, -0.044), (-0.082, -0.06)], [(-0.040, -0.058), (-0.018, -0.066), (-0.006, -0.082)],
+                   [(-0.046, -0.082), (-0.06, -0.096)], [(0.03, -0.1), (0.022, -0.122), (0.028, -0.146)]):
+            strip(cr, br, [0.0028] + [0.0018] * (len(br) - 2) + [0.0004], 0.0125, 0.003, "charcoal")
+        strip(cr, [(-0.040, -0.058), (-0.02, -0.065)], [0.0014, 0.0004], 0.0156, 0.002, "magenta")
+    # brow flame: a gold blade up the forehead from between the brows
     blaze = Part("mask_blaze", "head", line=0.3, hard=0.002, scale=(J_HEAD, HEAD_SCALE))
-    plate(blaze, [(0.0, 0.066), (0.034, 0.1), (0.016, 0.125), (0.0, 0.185), (-0.016, 0.125), (-0.034, 0.1)],
-          on_face(0.014), 0.012, "yellow", cuts=1)
+    pl(blaze, [(0.0, 0.050), (0.022, 0.092), (0.012, 0.128), (0.0, 0.196), (-0.012, 0.128), (-0.022, 0.092)],
+       0.016, 0.013, "yellow")
 
     # horns from the temples, sweeping out and up like flame tongues; gold ferrules at the root
     horn = Part("horns", "head", line=0.55, scale=(J_HEAD, HEAD_SCALE))
@@ -465,4 +556,8 @@ if __name__ == "__main__":
     arm_obj, mesh_obj, hull_obj = H.finish("Fire", out)
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)
-        H.render_previews(PREVIEW, "fire_" + VARIANT)
+        if "--face" in argv:      # close-ups of the mask
+            H.render_previews(PREVIEW, "fire_face_" + MASK, views={"front": (0, 2.6, 1.74), "q": (-1.5, 2.1, 1.80), "side": (-2.6, 0.25, 1.74)},
+                              res=(520, 600), target=V(0, 0.05, 1.725), lens=110)
+        else:
+            H.render_previews(PREVIEW, "fire_" + MASK)

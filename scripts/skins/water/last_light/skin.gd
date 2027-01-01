@@ -54,6 +54,8 @@ func _init() -> void:
 		"water_puddle": {"f": ART + "pool.wav", "vol": -10.0},
 		"ult_start_water": {"f": ART + "foghorn.wav", "vol": -5.0},
 		"ult_loop_water": {"f": ART + "bell_buoy_loop.ogg", "vol": -11.0},
+		"ult_water_throw": {"f": ART + "anchor_throw.wav", "vol": -8.0},
+		"ult_water_haul": {"f": ART + "chain_loop.ogg", "vol": -9.0},
 	}
 	motion = {"f": ART + "clockwork.ogg", "vol": -20.0, "from": 4.0, "full": 32.0, "slow": 0.8, "fast": 1.3, "ult": 1.1}
 	intro_sound = "ult_start_water"

@@ -44,7 +44,9 @@ PAL = {
     "eye": "#1B1828",
     "feather": "#E8DEFB",
     "membrane": "#DCCFF7",      # wingsuit membrane: drawn by the game, which reads this colour
-    "strap": "#8A6F5A",
+    "strap": "#8A6F5A",          # leather: straps, goggle cups, gloves
+    "accent_brass": "#E0AC48",   # metal: goggle rims, buckles, cuffs, tube caps (dyes treat it as "accent")
+    "accent_cloth": "#FFB01F",   # saffron cloth and feather tips ("accent" itself is now only the lacquered beak)
 }
 
 # (name, parent, joint position): x = his right, y = front, z = up
@@ -133,9 +135,23 @@ def feather(part, root, tip, width, mat, tip_mat=None, bend=V(0, 0, 0), th=0.012
     side = ax.cross(ref).normalized()
 
     def fn(u, v):
-        w = width * (0.25 + 0.75 * sin(pi * min(v * 1.25 + 0.12, 1.0)) ** 0.7) * (1 - v ** 3)
+        w = width * (0.25 + 0.75 * sin(pi * min(v * 1.25 + 0.12, 1.0)) ** 0.7) * (1 - v ** 2.2)
         return root + d * v + bend * (4 * v * (1 - v)) + side * ((u - 0.5) * 2 * w)
     sheet(part, fn, 2, n, mat, mat, mat, th, None, mat_fn=(lambda u, v: tip_mat if (tip_mat and v > 0.72) else None))
+
+
+def quill(part, root, tip, width, mat, tip_mat=None, bend=V(0, 0, 0), face=V(0, -1, 0), th=0.011, n=5, tip_at=0.7,
+          base_mat=None):
+    """A feather whose flat faces `face` (so it reads from that side): a long vane, pointed tip."""
+    d = tip - root
+    ax = d.normalized()
+    side = ax.cross(face).normalized()
+
+    def fn(u, v):
+        w = width * (0.3 + 0.7 * sin(pi * min(v * 1.15 + 0.14, 1.0)) ** 0.6) * (1 - v ** 3.5)
+        return root + d * v + bend * (4 * v * (1 - v)) + side * ((u - 0.5) * 2 * w)
+    sheet(part, fn, 2, n, mat, mat, mat, th, root - face,
+          mat_fn=(lambda u, v: tip_mat if (tip_mat and v > tip_at) else (base_mat if (base_mat and v < 0.22) else None)))
 
 
 def build():
@@ -182,39 +198,40 @@ def build():
     H.surf_band(sash, TS, 1.085, 0.085, "under", th=0.016, off=0.006, sides=26, bevel=0.3)
     cord = Part("cord", w_torso(), line=0.25)
     pts = [TS.hit(a * 2 * pi / 26, 1.085 + 0.012 * sin(a * 2 * pi / 26 * 2), 0.026) for a in range(27)]
-    tube(cord, pts, [0.009] * 27, "accent", sides=6, steps=1)
+    tube(cord, pts, [0.009] * 27, "accent_cloth", sides=6, steps=1)
     KN = TS.hit(radians(128), 1.085, 0.03)
-    cord.merge(H.ball_bm(KN, 0.022, "accent"))
+    cord.merge(H.ball_bm(KN, 0.022, "accent_cloth"))
     for k in (0, 1):
         e = KN + V(-0.01 - 0.02 * k, 0.012, -0.1 - 0.04 * k)
-        tube(cord, [KN, (KN + e) / 2 + V(-0.01, 0.01, 0), e, e + V(0, 0, -0.05)], [0.006, 0.006, 0.016, 0.003], "accent", sides=6, steps=2)
+        tube(cord, [KN, (KN + e) / 2 + V(-0.01, 0.01, 0), e, e + V(0, 0, -0.05)], [0.006, 0.006, 0.016, 0.003], "accent_cloth", sides=6, steps=2)
 
     # ======================================================== BACK: the feather mantle (two tiers)
     H.group("back")
     NF = 9
 
-    def mantle(tier, z_top, drop, rx1, ry_f, ry_b, mat, tip):
+    def mantle(tier, z_top, drop, rx1, ry_f, ry_b, mat, tip, vee=0.06, notch=0.05):
         def fn(u, v):
             a = pi / 2 + radians(22) + (2 * pi - radians(44)) * u
             back = 0.5 - 0.5 * sin(a)
             rx = lerp(0.082, rx1, v ** 0.8)
             ry = lerp(0.078, lerp(ry_f, ry_b, back), v ** 0.8)
-            scal = abs(sin(u * NF * pi)) ** 0.7
-            z = z_top - (drop + 0.06 * back) * v ** 1.25 + 0.05 * v * (1 - scal) - 0.02 * v
+            scal = abs(sin(u * NF * pi))               # each lobe is a feather: pointed, not scalloped
+            # the back hangs in a V between the shoulder blades (a folded pair of wings), the front stays short
+            z = z_top - (drop + vee * back ** 2.2) * v ** 1.25 + notch * v * (1 - scal) * (1 + 0.8 * back) - 0.02 * v
             return V(rx * cos(a), -0.008 + ry * sin(a), z)
 
         def wfn(co):
-            k = H.clamp01((z_top - co.z) / (drop + 0.04)) * 0.75
+            k = H.clamp01((z_top - co.z) / (drop + 0.04 + vee * 0.6)) * 0.75
             b = "mantle_B" if co.y < 0.0 else "mantle_F"
             return {"chest": 1 - k, b: k}
         p = Part("mantle_%d" % tier, wfn, line=0.6, ao=0.6)
-        sheet(p, fn, NF * 4, 6, mat, "under", tip, 0.014, V(0, 0, 1.3), mat_fn=lambda u, v: tip if v > 0.78 else None)
+        sheet(p, fn, NF * 4, 7, mat, "under", tip, 0.014, V(0, 0, 1.3), mat_fn=lambda u, v: tip if v > 0.74 else None)
 
-    mantle(0, 1.535, 0.2, 0.275, 0.165, 0.215, "cowl", "feather")
-    mantle(1, 1.55, 0.105, 0.205, 0.135, 0.165, "feather", "scarf")
+    mantle(0, 1.535, 0.19, 0.30, 0.165, 0.225, "cowl", "feather", vee=0.2, notch=0.085)
+    mantle(1, 1.55, 0.10, 0.215, 0.135, 0.17, "feather", "scarf", vee=0.07, notch=0.06)
     # clasp: a saffron feather pin at the throat
     cl = Part("clasp", "chest", line=0.35)
-    gem(cl, V(0, 0.118, 1.47), 0.022, 0.014, 0.034, "accent")
+    gem(cl, V(0, 0.118, 1.47), 0.022, 0.014, 0.034, "accent_brass")
 
     # ======================================================== HEAD: hood, goggles, beak
     H.group("head")
@@ -250,6 +267,8 @@ def build():
     sheet(mask_p, mask_fn, 14, 12, "mask", "under", "mask", 0.014, HC)
     # flight goggles: big round lenses in leather rims, a glint on each
     gog = Part("goggles", "head", line=0.4, scale=(J_HEAD, HEAD_SCALE))
+    rim_p = Part("goggle_rims", "head", line=0.35, ao=0.35, hard=0.0015, scale=(J_HEAD, HEAD_SCALE), edge=1.0)
+    lid_p = Part("goggle_lids", "head", line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
     marks = Part("face_marks", "head", line=0.0, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
     def hs(p):
         return J_HEAD + (p - J_HEAD) * HEAD_SCALE
@@ -260,11 +279,19 @@ def build():
         c = on_face(0.012)(sx * 0.046, 0.022, 0.0)
         n = V(sx * 0.32, 1, 0.05).normalized()
         etag = "R" if sx > 0 else "L"
-        stud(gog, c, 0.042, "strap", fwd=n, h=0.018)
-        Rig.bone("eye_" + etag, hs(c + n * 0.012), "head")
-        ep = Part("face_eye_" + etag, "eye_" + etag, line=0.0, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
-        stud(ep, c + n * 0.012, 0.032, "eye", fwd=n, h=0.008)
-        stud(ep, c + n * 0.019 + V(sx * 0.008, 0, 0.012), 0.009, "scarf", fwd=n, h=0.003)
+        # leather cup, a brass rim standing proud of it, and inside the rim a pale shutter (the
+        # "lid"): the dark glass lens in front of it is on the eye bone and closes to a slit, so a
+        # squint shows as a wide band of lid above and below a dark line
+        stud(gog, c, 0.047, "strap", fwd=n, h=0.016)
+        e1 = n.cross(V(0, 0, 1)).normalized()
+        e2 = e1.cross(n).normalized()
+        H.band(rim_p, (lambda a, c=c, n=n, e1=e1, e2=e2: (c + n * 0.014 + (e1 * cos(a) + e2 * sin(a)) * 0.0375, e1 * cos(a) + e2 * sin(a))),
+               "accent_brass", 0.016, 0.0085, sides=14, z_dir=n, bevel=0.4)
+        stud(lid_p, c + n * 0.014, 0.039, "feather", fwd=n, h=0.006)
+        Rig.bone("eye_" + etag, hs(c + n * 0.02), "head")
+        ep = Part("face_eye_" + etag, "eye_" + etag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
+        stud(ep, c + n * 0.02, 0.0325, "eye", fwd=n, h=0.009)
+        stud(ep, c + n * 0.028 + V(sx * 0.009, 0, 0.012), 0.009, "scarf", fwd=n, h=0.003)
         Rig.bone("brow_" + etag, hs(on_face(0.02)(sx * 0.05, 0.07, 0.0)), "head")
         bp = Part("face_brow_" + etag, "brow_" + etag, line=0.35, hard=0.002, scale=(J_HEAD, HEAD_SCALE))
         bq = [(0.012, 0.060), (0.020, 0.076), (0.094, 0.082), (0.102, 0.066), (0.05, 0.062)]
@@ -272,16 +299,33 @@ def build():
         pts = [on_face(0.016)(sx * x, 0.022 - 0.02 * (x - 0.08) / 0.03, 0.0) for x in (0.08, 0.095, 0.108)]
         tube(gog, pts, [0.012, 0.012, 0.011], "strap", sides=6, steps=1, flat=0.5)
     # the beak: long, saffron, hooked down
-    beak = Part("beak", "head", line=0.5, scale=(J_HEAD, HEAD_SCALE), sharp=60.0)
     B0 = on_face(0.0)(0.0, -0.03, 0.0)
+    # NEW bone: the upper half lifts as the lower drops (driven by air_character.gd from the face's
+    # mouth value), so the open beak reads from the front as well as from the side
+    Rig.bone("beak_up", hs(B0 + V(0, -0.005, -0.008)), "head")
+    beak = Part("beak", lambda co, y0=hs(B0).y: {"head": 1 - smooth(y0 - 0.012, y0 + 0.02, co.y), "beak_up": smooth(y0 - 0.012, y0 + 0.02, co.y)},
+                line=0.5, scale=(J_HEAD, HEAD_SCALE), sharp=60.0)
     bk = 1.0 if VARIANT != "b" else 0.6
     Loft([(B0 + V(0, -0.02, 0.0), 0.034, 0.03), (B0 + V(0, 0.02, -0.004), 0.03, 0.028), (B0 + V(0, 0.065 * bk, -0.022), 0.02, 0.02),
           (B0 + V(0, 0.105 * bk, -0.055), 0.01, 0.011), (B0 + V(0, 0.118 * bk, -0.085), 0.002, 0.002)],
          ref=V(0, 0, 1)).build(beak, "accent", sides=8, steps=3)
     Rig.bone("jaw", hs(B0 + V(0, 0.0, -0.014)), "head")
     jaw = Part("beak_lower", "jaw", line=0.45, scale=(J_HEAD, HEAD_SCALE), sharp=60.0)
-    Loft([(B0 + V(0, -0.015, -0.018), 0.024, 0.012), (B0 + V(0, 0.022, -0.022), 0.022, 0.012), (B0 + V(0, 0.06 * bk, -0.038), 0.013, 0.008),
-          (B0 + V(0, 0.09 * bk, -0.058), 0.002, 0.002)], ref=V(0, 0, 1)).build(jaw, "accent", sides=8, steps=3)
+    Loft([(B0 + V(0, -0.015, -0.02), 0.027, 0.015), (B0 + V(0, 0.022, -0.026), 0.025, 0.015), (B0 + V(0, 0.062 * bk, -0.043), 0.016, 0.011),
+          (B0 + V(0, 0.096 * bk, -0.066), 0.002, 0.002)], ref=V(0, 0, 1)).build(jaw, "accent", sides=8, steps=3)
+    # the inside of the mouth: a dark tongue that rides half way between the two halves, so an
+    # open beak shows a dark gape instead of the collar behind it
+    gape = Part("beak_gape", lambda co: {"head": 0.5, "jaw": 0.5}, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
+    Loft([(B0 + V(0, -0.012, -0.018), 0.023, 0.012), (B0 + V(0, 0.03, -0.021), 0.021, 0.012), (B0 + V(0, 0.062 * bk, -0.034), 0.013, 0.009),
+          (B0 + V(0, 0.086 * bk, -0.05), 0.002, 0.002)], ref=V(0, 0, 1)).build(gape, "under", sides=6, steps=2)
+    sz_ = 0.03
+    ss_ = sqrt(1 - (sz_ / hc) ** 2)
+    spts = []
+    for i in range(13):
+        a = radians(200 + 140 * i / 12.0)
+        spts.append(V(HC.x + (ha * 1.04 * ss_ + 0.004) * cos(a), HC.y + (hb * 1.1 * ss_ + 0.004) * sin(a), HC.z + sz_ + 0.012 * cos(a) ** 2))
+    tube(gog, spts, [0.013] * 13, "strap", sides=6, steps=1, flat=0.45, ref=V(0, 0, 1))
+    stud(rim_p, spts[6] + V(0, -0.004, 0), 0.02, "accent_brass", fwd=V(0, -1, 0), h=0.009)
     # cheek feathers painted on the mask
     for sx in (1, -1):
         for k in range(2):
@@ -293,16 +337,17 @@ def build():
     c0, c1 = AT["crest_0"], AT["crest_1"]
     cr = Part("crest", lambda co: {"crest_0": smooth(c1.y - 0.05, c1.y + 0.03, co.y), "crest_1": 1 - smooth(c1.y - 0.05, c1.y + 0.03, co.y)},
               line=0.55, ao=0.5, scale=(J_HEAD, HEAD_SCALE))
-    feather(cr, c0 + V(0, 0.01, -0.02), c0 + V(0, -0.34 * hs, 0.17 * hs), 0.05, "feather", "accent", bend=V(0, 0, 0.07))
+    feather(cr, c0 + V(0, 0.01, -0.02), c0 + V(0, -0.50 * hs, 0.25 * hs), 0.054, "feather", "accent_cloth", bend=V(0, 0, 0.10), n=8)
     for sx, tag in ((1, "R"), (-1, "L")):
         p = Part("crest_" + tag, "crest_" + tag, line=0.55, ao=0.5, scale=(J_HEAD, HEAD_SCALE))
         r = AT["crest_" + tag]
-        feather(p, r + V(0, 0.0, -0.02), r + V(sx * 0.1 * hs, -0.25 * hs, 0.08 * hs), 0.04, "feather", "tunic", bend=V(sx * 0.02, 0, 0.05))
+        feather(p, r + V(0, 0.0, -0.02), r + V(sx * 0.15 * hs, -0.37 * hs, 0.15 * hs), 0.052, "feather", "tunic", bend=V(sx * 0.03, 0, 0.07), n=7)
+        feather(p, r + V(sx * 0.02, -0.01, -0.035), r + V(sx * 0.25 * hs, -0.27 * hs, 0.03 * hs), 0.044, "feather", "cowl", bend=V(sx * 0.04, 0, 0.04), n=6)
         wp = Part("winglet_" + tag, "winglet_" + tag, line=0.55, ao=0.5, scale=(J_HEAD, HEAD_SCALE))
         r = AT["winglet_" + tag] + V(sx * 0.008, 0, 0)
-        for k, (dz, ln) in enumerate(((0.075, 0.2), (0.02, 0.25), (-0.04, 0.19))):
-            feather(wp, r + V(0, 0.02, dz * 0.25), r + V(sx * (0.05 + 0.02 * k), -ln * hs, dz * hs + 0.02), 0.036, "feather",
-                    "cowl" if k != 1 else "accent", bend=V(sx * 0.03, 0, 0.02), n=5)
+        for k, (dz, ln) in enumerate(((0.075, 0.22), (0.02, 0.29), (-0.04, 0.21))):
+            feather(wp, r + V(0, 0.02, dz * 0.25), r + V(sx * (0.06 + 0.025 * k), -ln * hs, dz * hs + 0.02), 0.038, "feather",
+                    "cowl" if k != 1 else "accent_cloth", bend=V(sx * 0.03, 0, 0.02), n=5)
         stud(head_p, r + V(sx * 0.004, 0.01, 0.0), 0.026, "strap", fwd=V(sx, 0, 0), h=0.012)
 
     # ======================================================== ARMS
@@ -320,15 +365,15 @@ def build():
         arm.into(arm_p, lambda c: ("wrap" if c.z < 1.0 else "under") if c.z < 1.13 else None)
         AL = Loft([vk(1.08, 0.044, 0.047, x=X), vk(0.98, 0.038, 0.039, x=X), vk(0.895, 0.03, 0.032, x=X)])
         for z in (0.975, 0.93):
-            H.loft_band(arm_p, AL, z - 0.008, z + 0.008, "strap" if z > 0.95 else "accent", th=0.005, sides=12, off=0.0)
+            H.loft_band(arm_p, AL, z - 0.008, z + 0.008, "strap" if z > 0.95 else "accent_brass", th=0.005, sides=12, off=0.0)
 
         # bell sleeve: flares from above the elbow, its hem cut into feather points
         def sleeve_fn(u, v, X=X, sx=sx):
             a = 2 * pi * u
             pk = abs(sin(a * 2.5 + 0.4)) ** 0.8
-            r = lerp(0.041, 0.128, v ** 1.15)            # starts inside the arm, under the band: no open mouth at the top
+            r = lerp(0.041, 0.112, v ** 1.15)            # starts inside the arm, under the band: no open mouth at the top
             back = 0.5 - 0.5 * sin(a)
-            z = lerp(1.268, 1.03 - 0.07 * back, v) + 0.045 * v * (1 - pk)
+            z = lerp(1.268, 1.09 - 0.05 * back, v) + 0.04 * v * (1 - pk)
             return V(X + r * cos(a), r * 1.1 * sin(a) - 0.02 * v, z)
         def sleeve_w(co, tag=tag):
             up = smooth(1.15, 1.24, co.z)                 # the top of the bell rides the upper arm
@@ -338,9 +383,24 @@ def build():
             H.paint_folds(5, 0.22, ztop=1.24, zbot=1.02, centre=V(X, 0, 0), phase=0.7), lambda co: 0.16 * smooth(1.12, 1.24, co.z)))
         sheet(sl, sleeve_fn, 20, 8, "tunic", "cowl", "wrap", 0.013, V(X, 0, 1.12), closed_u=True,
               mat_fn=lambda u, v: "feather" if v > 0.8 else None)
-        H.loft_band(arm_p, Loft([vk(1.27, 0.052, 0.056, x=X), vk(1.23, 0.05, 0.054, x=X)]), 1.238, 1.262, "accent", th=0.008, sides=14, off=0.002)
+        H.loft_band(arm_p, Loft([vk(1.27, 0.052, 0.056, x=X), vk(1.23, 0.05, 0.054, x=X)]), 1.238, 1.262, "accent_brass", th=0.008, sides=14, off=0.002)
 
-        hj, hand_p = H.hand2(tag, WR, sx, "under", "under", scale=HAND_SCALE, curl=0.1, thick=0.9, line=0.4, length=1.1)
+        # the wing: five flight feathers along the back of the forearm, longest at the wrist. Arms
+        # down they hang as a folded wing beside the hip (the silhouette from behind); arms out they
+        # are the trailing edge of the wing. Their far halves ride the sleeve's spring bone.
+        def wing_w(co, tag=tag, X=X):
+            far = H.clamp01(((co - V(X, 0, 1.0)).length - 0.1) / 0.3) * 0.7
+            return {"forearm_" + tag: 1 - far, "sleeve_" + tag: far}
+        wg = Part("wing_" + tag, wing_w, line=0.55, ao=0.4)
+        NW = 5
+        for i in range(NW):
+            f = i / (NW - 1.0)
+            root = V(X + sx * 0.022, -0.028, lerp(1.125, 0.945, f))
+            tip = root + V(sx * (0.11 + 0.10 * f), -(0.15 + 0.17 * f), -(0.10 + 0.24 * f))
+            quill(wg, root, tip, 0.054 + 0.012 * f, "feather", "cowl", bend=V(sx * 0.02, -0.02, 0.0), face=V(sx * 0.55, -0.8, 0.25),
+                  n=5, tip_at=0.66, base_mat="tunic")
+
+        hj, hand_p = H.hand2(tag, WR, sx, "strap", "strap", scale=HAND_SCALE, curl=0.1, thick=0.9, line=0.4, length=1.1)
 
     # ======================================================== LEGS
     H.group("legs")
@@ -350,19 +410,19 @@ def build():
         w_leg = H.w_z([("shin_" + tag, 0), ("thigh_" + tag, KN_.z)], soft=0.06)
         leg = Clay(voxel=0.01, smooth_iters=5, tris=2000)
         # cropped trousers, full at the thigh, gathered under the knee
-        leg.loft([vk(1.03, 0.03, 0.03, x=X), vk(0.995, 0.076, 0.084, x=X), vk(0.92, 0.1, 0.106, 0.11, x=X + sx * 0.006),
-                  vk(0.78, 0.096, 0.104, 0.102, x=X + sx * 0.006), vk(0.62, 0.082, 0.09, x=X), vk(0.515, 0.072, 0.078, 0.074, x=X),
-                  vk(0.44, 0.074, 0.076, 0.082, x=X), vk(0.40, 0.066, 0.068, 0.074, x=X), vk(0.38, 0.03, 0.03, x=X)],
+        leg.loft([vk(1.03, 0.03, 0.03, x=X), vk(0.995, 0.076, 0.084, x=X), vk(0.92, 0.1, 0.106, 0.112, x=X + sx * 0.006),
+                  vk(0.78, 0.092, 0.1, 0.1, x=X + sx * 0.006), vk(0.62, 0.074, 0.082, x=X), vk(0.515, 0.064, 0.07, 0.068, x=X),
+                  vk(0.44, 0.07, 0.072, 0.078, x=X), vk(0.40, 0.062, 0.064, 0.07, x=X), vk(0.38, 0.03, 0.03, x=X)],
                  "trousers", sides=16, steps=4)
-        leg.loft([vk(0.42, 0.03, 0.03, x=X), vk(0.39, 0.05, 0.05, 0.06, x=X), vk(0.30, 0.048, 0.046, 0.06, x=X),
-                  vk(0.18, 0.036, 0.038, 0.04, x=X), vk(0.12, 0.034, 0.036, x=X), vk(0.08, 0.02, 0.02, x=X)],
+        leg.loft([vk(0.42, 0.03, 0.03, x=X), vk(0.39, 0.044, 0.044, 0.054, x=X), vk(0.30, 0.041, 0.04, 0.052, x=X),
+                  vk(0.18, 0.032, 0.034, 0.036, x=X), vk(0.12, 0.031, 0.033, x=X), vk(0.08, 0.02, 0.02, x=X)],
                  "wrap", sides=14, steps=4)
         leg_p = Part("leg_" + tag, w_leg, line=0.6)
         leg.into(leg_p)
-        SHL = Loft([vk(0.39, 0.05, 0.05, 0.06, x=X), vk(0.30, 0.048, 0.046, 0.06, x=X), vk(0.18, 0.036, 0.038, 0.04, x=X)])
+        SHL = Loft([vk(0.39, 0.044, 0.044, 0.054, x=X), vk(0.30, 0.041, 0.04, 0.052, x=X), vk(0.18, 0.032, 0.034, 0.036, x=X)])
         for z in (0.34, 0.27, 0.2):
             H.loft_band(leg_p, SHL, z - 0.007, z + 0.007, "strap", th=0.005, sides=12, off=0.0)
-        H.loft_band(leg_p, Loft([vk(0.44, 0.074, 0.076, 0.082, x=X), vk(0.40, 0.066, 0.068, 0.074, x=X)]), 0.402, 0.43, "accent",
+        H.loft_band(leg_p, Loft([vk(0.44, 0.07, 0.072, 0.078, x=X), vk(0.40, 0.062, 0.064, 0.07, x=X)]), 0.402, 0.43, "accent_brass",
                     th=0.008, sides=14, off=0.001)
         # light shoes, up on the toes: the toe is its own bone
         ft = Clay(voxel=0.0075, smooth_iters=4, tris=1200)
@@ -372,10 +432,10 @@ def build():
                 "under", sides=14, steps=3, ref=V(0, 0, 1))
         ft_p = Part("foot_" + tag, lambda co, tag=tag, ty=TO.y: {"foot_" + tag: 1 - smooth(ty - 0.03, ty + 0.03, co.y),
                                                                 "toe_" + tag: smooth(ty - 0.03, ty + 0.03, co.y)}, line=0.6)
-        ft.into(ft_p, lambda c: "accent" if c.y > 0.2 else ("wrap" if c.z > 0.092 else None))
+        ft.into(ft_p, lambda c: "accent_cloth" if c.y > 0.2 else ("wrap" if c.z > 0.092 else None))
         # ankle winglet: one small feather each side of the heel
         aw = Part("ankle_wing_" + tag, "foot_" + tag, line=0.5, ao=0.5)
-        feather(aw, V(X + sx * 0.04, -0.03, 0.1), V(X + sx * 0.075, -0.19, 0.16), 0.034, "feather", "accent", bend=V(sx * 0.02, 0, 0.01), n=5)
+        feather(aw, V(X + sx * 0.04, -0.03, 0.1), V(X + sx * 0.09, -0.23, 0.18), 0.04, "feather", "accent_cloth", bend=V(sx * 0.02, 0, 0.01), n=5)
 
     # ======================================================== CLOTH
     H.group("cloth")
@@ -390,7 +450,7 @@ def build():
               line=0.55, ao=0.5)
     sheet(fp, flap_fn, 6, 10, "tunic", "cowl", "wrap", 0.014, V(0, 0, 0.85),
           mat_fn=lambda u, v: "wrap" if (abs(2 * u - 1) > 0.7 or v > 0.9) else None)
-    gem(fp, flap_fn(0.5, 0.72) + V(0, 0.012, 0), 0.024, 0.012, 0.034, "accent")
+    gem(fp, flap_fn(0.5, 0.72) + V(0, 0.012, 0), 0.024, 0.012, 0.034, "accent_brass")
 
     # swallow tails: two long feather-shaped coat tails down the back
     for sx, tag in ((1, "R"), (-1, "L")):
@@ -406,7 +466,7 @@ def build():
             return p0 + V(0, 0, 0.02) + d * (L * v) + side * (x + sx * 0.02 * v) + nrm * (0.25 * x * x / 0.1)
         tp = Part("tail_" + tag, chain_w("c_tail_" + tag, 7, p0, d, L), line=0.6, ao=0.45)
         sheet(tp, tail_fn, 6, 16, "tunic", "cowl", "wrap", 0.014, V(0, 0.3, 0.8),
-              mat_fn=lambda u, v: "accent" if v > 0.9 else ("feather" if v > 0.74 else ("cowl" if abs(u - 0.5) < 0.09 else None)))
+              mat_fn=lambda u, v: "accent_cloth" if v > 0.92 else ("trousers" if v > 0.7 else ("cowl" if (abs(u - 0.5) < 0.09 or v > 0.45) else None)))
 
     # the scarf: wound once round the neck, then one long streamer with a saffron tip
     sc_p = Part("scarf_wrap", lambda co: {"chest": 0.7, "head": 0.3}, line=0.55, ao=0.5)
@@ -420,12 +480,12 @@ def build():
     L = (s13 - s0).length * 14.0 / 13.0
 
     def scarf_fn(u, v):
-        w = 0.085 * (1 - 0.35 * v) * (1 - max(0.0, (v - 0.93) / 0.07) ** 2 * (1 - abs(2 * u - 1)) * 0.0)
-        tipcut = 0.12 * abs(2 * u - 1) if v > 0.999 else 0.0       # forked end
+        w = 0.066 + 0.03 * smooth(0.25, 1.0, v)                     # a streamer: it widens to a swallow-tailed end
+        tipcut = 0.2 * (abs(2 * u - 1) - 0.45) if v > 0.999 else 0.0       # deeply forked end
         return s0 + d * (L * v + tipcut) + V((2 * u - 1) * w, 0, 0)
     sp = Part("scarf", chain_w("c_scarf", 14, s0, d, L, soft=0.03), line=0.55, ao=0.3)
     sheet(sp, scarf_fn, 4, 42, "scarf", "scarf", "scarf", 0.012, s0 + V(0, 0, -1),
-          mat_fn=lambda u, v: "accent" if v > 0.9 else ("tunic" if 0.84 < v < 0.87 else None))
+          mat_fn=lambda u, v: "accent_cloth" if v > 0.925 else ("cowl" if (0.80 < v < 0.83 or 0.86 < v < 0.89) else None))
 
     # ======================================================== PROP: the message tube on his back
     H.group("prop")
@@ -435,7 +495,7 @@ def build():
     Loft([(a_, 0.046, 0.046), (a_ + dd * 0.02, 0.05, 0.05), (b_ - dd * 0.02, 0.05, 0.05), (b_, 0.046, 0.046)]).build(tb, "feather", sides=10, steps=1)
     for t in (0.0, 0.92):
         c = a_ + (b_ - a_) * t
-        Loft([(c - dd * 0.012, 0.056, 0.056), (c + dd * 0.04, 0.056, 0.056)]).build(tb, "accent", sides=10, steps=1)
+        Loft([(c - dd * 0.012, 0.056, 0.056), (c + dd * 0.04, 0.056, 0.056)]).build(tb, "accent_brass", sides=10, steps=1)
     Loft([(a_ - dd * 0.045, 0.02, 0.02), (a_ - dd * 0.012, 0.05, 0.05)]).build(tb, "strap", sides=10, steps=1)
     st = Part("strap", w_torso(), line=0.45)
 
@@ -444,7 +504,7 @@ def build():
         z = 1.2 + 0.19 * cos(a - radians(20))
         return TS.hit(a, z + (v - 0.5) * 0.04, 0.034)
     sheet(st, strap_fn, 30, 1, "strap", "strap", "strap", 0.01, V(0, 0, 1.25), closed_u=True)
-    stud(st, strap_fn(0.47, 0.5) + V(0, 0.008, 0), 0.02, "accent", fwd=V(0.2, 1, 0))
+    stud(st, strap_fn(0.47, 0.5) + V(0, 0.008, 0), 0.02, "accent_brass", fwd=V(0.2, 1, 0))
 
 
 if __name__ == "__main__":

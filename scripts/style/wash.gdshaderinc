@@ -35,7 +35,15 @@ uniform float paint_depth = 0.85;  // how dark the painted wash (vertex colour B
 uniform float metal = 0.0;         // polished metal: a dark band turning away from the eye, a bright edge
 uniform float cam_rim = 0.0;       // rim on the upper edges as seen from the camera
 uniform vec4 cam_rim_color : source_color = vec4(1.0);
+// material character (pass 3): what a surface is MADE of, beyond its colour
+uniform float edge_light = 0.0;    // worn / catching edges: convex edges baked in vertex alpha get a lighter line
+uniform vec4 edge_color : source_color = vec4(1.0);
+uniform float ice = 0.0;           // ice / glass: deep saturated middle, pale frosted rim toward the silhouette
+uniform float grain = 0.0;         // stone: coarse speckle and chipped flecks
+uniform float terminator = 0.0;    // skin: a warm band where light turns to shadow
+uniform float sheen = 0.0;         // leather / lacquer: a broad soft band of light across the form
 varying float v_ao;
+varying float v_edge;
 #endif
 #ifdef W_TEX
 uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_enable;
@@ -99,6 +107,18 @@ void fragment() {
 		float band = smoothstep(0.30, 0.36, w_fr) * (1.0 - smoothstep(0.60, 0.66, w_fr));
 		col *= 1.0 - 0.34 * metal * band;
 	}
+	// vertex alpha: 1 = flat, lower = a convex edge (older models have 1 everywhere)
+	v_edge = clamp((1.0 - COLOR.a) * 1.6, 0.0, 1.0);
+	if (ice > 0.0) {
+		float fr_i = smoothstep(0.38, 0.82, w_fr);
+		col = mix(col * mix(vec3(1.0), vec3(0.62, 0.78, 0.96), ice), mix(col, vec3(1.0), 0.62), ice * fr_i);
+	}
+	if (grain > 0.0) {
+		float g1 = w_noise(v_np * 34.0);
+		float g2 = w_noise(v_np * 9.0 + vec3(5.0, 17.0, 3.0));
+		col *= 1.0 - grain * (0.16 * step(0.7, g1) + 0.10 * smoothstep(0.45, 0.5, g2));
+		col += col * grain * 0.12 * step(0.86, w_noise(v_np * 21.0 + vec3(9.0)));
+	}
 #endif
 
 	// Wash variation ("pigment turbulence"): broad pooled patches plus a finer mottle.
@@ -121,6 +141,8 @@ void fragment() {
 	float c_up = smoothstep(-0.15, 0.55, NORMAL.y + NORMAL.x * 0.25);
 	em += cam_rim_color.rgb * (cam_rim * smoothstep(0.62, 0.76, c_fr) * c_up * v_ao);
 	em += col * (metal * 0.55 * smoothstep(0.74, 0.8, c_fr) * c_up);
+	// the edge line is there in shade too, fainter (a drawn highlight, not a reflection)
+	em += edge_color.rgb * col * (edge_light * 0.35 * v_edge);
 #endif
 	EMISSION = em;
 
@@ -160,6 +182,16 @@ void light() {
 		float nh = max(dot(NORMAL, normalize(LIGHT + VIEW)), 0.0);
 		float hl = smoothstep(1.0 - gloss_size, 1.0 - gloss_size * 0.82, nh);
 		DIFFUSE_LIGHT += LIGHT_COLOR / PI * gloss_color.rgb * (gloss * hl * b0 * att);
+	}
+	if (edge_light > 0.0) {
+		DIFFUSE_LIGHT += LIGHT_COLOR / PI * edge_color.rgb * (edge_light * v_edge * (0.35 + 0.65 * b0 * att));
+	}
+	if (terminator > 0.0) {
+		DIFFUSE_LIGHT += LIGHT_COLOR / PI * vec3(1.0, 0.34, 0.2) * (terminator * 4.0 * b0 * (1.0 - b0) * att);
+	}
+	if (sheen > 0.0) {
+		float nh2 = max(dot(NORMAL, normalize(LIGHT + VIEW)), 0.0);
+		DIFFUSE_LIGHT += LIGHT_COLOR / PI * gloss_color.rgb * (sheen * smoothstep(0.55, 0.62, nh2) * (1.0 - smoothstep(0.93, 0.97, nh2) * 0.5) * b0 * att);
 	}
 #endif
 }

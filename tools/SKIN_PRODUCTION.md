@@ -351,3 +351,26 @@ The water hooks (`water:kit`, `water:geyser`, `water:ring`, `water:ult`, the pal
 - The body's outline hull welds points that meet: if the left and right leg touch in the rest pose, a dark sheet appears between them when they move apart. Leave a few millimetres.
 - Concave outlines in `H.plate` shade badly once in the game: build badges from rectangles.
 - Big parts that travel beside the hero can stand in front of the clip camera: hide them when the lens is within about 4 m.
+
+## Lessons from air (Thousand Folds)
+
+- **Many moving pieces, few draws.** Sixteen loose `S.piece` blades would be 16 x (materials + outline). They are one
+  skinned group instead: `H.Rig.bone("blade_R0", at, "forearm_R")` in the build script, and the rig script builds a small
+  `Skeleton3D` with those bones and gives the meshes a new `Skin` (`thousand_folds/rig.gd`, `_build_blades`). The
+  outline mesh doubles as the shadow caster (`SHADOWS_ONLY`, plain double-sided material).
+- **Spread pieces out in the rest pose.** Blades that lie on one another at rest get sewn together by the outline's weld
+  (one face turns into a dark square). Build them a few cm apart and put them back in the rig.
+- **Cutting pieces out of `<Hero>_Shadow`:** delete the vertices weighted to their bones. Joining the group meshes into a
+  new shadow mesh loses its skin on export ("has no skin").
+- **A mesh that morphs in the shader:** keep the second position in UV2 (or CUSTOM0), not in NORMAL: normals are stored
+  normalised, so a square turns into an octagon.
+- **Whole numbers in UVs:** `fract(UV2.x * 0.5) >= 0.5` flickers as speckle, because the number arrives as 0.9999.
+  Use `mod(floor(x + 0.5), 2.0)`.
+- **Paper look:** `Part(sharp=16)` with real creases, two tones per sheet (lit / in the shade), and a thin outline
+  (`line` 0.3) on small folds; at 0.5 the lines run together at 3.8 m.
+- **Three strong colours need one owner.** With equal shares the figure looked like a uniform. White took about two
+  thirds, and the other two went to edges, hands and tips.
+- **Clip cameras per skin:** `CLIPS` in `skin_check.gd` now also looks for `"<section>_<skin id>"`. Use it when the
+  usual side view hides what is new (open wings are seen edge-on from the side).
+- **Two-copy runs need memory:** each copy takes about 1.6 GB. `Parameter "mem" is null` or `bad_alloc` in the log means
+  that the PC ran out, not that the skin is wrong.

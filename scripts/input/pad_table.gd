@@ -26,14 +26,16 @@ const ACTIONS := [
 	["ability_4", "Ability 4", ["j:2"]],             # X (Ice only)
 	["ultimate", "Ultimate", ["j:3"]],               # Y
 	["ult_guard", "Ultimate: guard", ["j:8"]],       # R3 (Water's ultimate only)
+	["shoot", "Fire pistol", ["j:8", "j:13"]],       # R3, D-pad left (only the Inkshot mode has a pistol)
 	["restart_run", "Restart run", ["j:4"]],         # View
 	["clear_builds", "Clear builds", ["j:12"]],      # D-pad down
 	["toggle_help", "Show controls", ["j:11"]],      # D-pad up
+	["toggle_view", "Switch view", ["j:14"]],        # D-pad right: third / first person
 	["respawn", "Respawn", []],                      # pause menu (may be bound here)
 ]
 ## Pairs that may sit on one button: Ability 4 exists only in the Ice kit, the guard only in
-## Water's ultimate.
-const SHARED := [["ability_4", "ult_guard"]]
+## Water's ultimate. The pistol does not fire while that guard is up (scripts/modes/inkshot.gd).
+const SHARED := [["ability_4", "ult_guard"], ["shoot", "ult_guard"]]
 
 ## Actions that exist only for the controller (made by settings.gd, polled by player.gd).
 const OWN_ACTIONS := ["look_left", "look_right", "look_up", "look_down"]

@@ -27,6 +27,8 @@ uniform float helix_k = 1.0;
 uniform float helix_ph = 0.0;
 uniform float pale = 0.0;      // 0 = cobalt body, 1 = light strand
 uniform float far_k = 9.0;     // beyond this many metres the rope is drawn thicker, so it holds its width end-on
+uniform vec2 lens_fade = vec2(0.8, 5.5);   // m from the lens: no rope .. full rope (first person: it starts at the hand)
+uniform float ink_min = 0.022;
 uniform vec3 c_deep : source_color = vec3(0.04, 0.15, 0.56);
 uniform vec3 c_mid : source_color = vec3(0.07, 0.37, 0.92);
 uniform vec3 c_light : source_color = vec3(0.36, 0.78, 0.98);
@@ -88,7 +90,7 @@ void vertex() {
 	float dist = length(c - CAMERA_POSITION_WORLD);
 	float far = max(1.0, dist / far_k);                       // stay readable far away / seen end-on
 	r *= far;
-	r *= smoothstep(0.8, 5.5, dist);                          // a rope whipping past the lens must not fill the screen
+	r *= smoothstep(lens_fade.x, lens_fade.y, dist);                          // a rope whipping past the lens must not fill the screen
 	if (helix_r > 0.0) {
 		// wound round the main rope, joining it at both ends; unwinds a little with the flow
 		float ha = s * helix_k + helix_ph - flow * 0.35;
@@ -98,7 +100,7 @@ void vertex() {
 	}
 	float a = UV.x * 6.28318;
 	vec3 n = N * cos(a) + B * sin(a);
-	float ow = outline * max(0.022, dist * 0.0019) * step(0.001, r);
+	float ow = outline * max(ink_min, dist * 0.0019) * step(0.001, r);
 	VERTEX = c + n * (r + ow);
 	NORMAL = n;
 	v_s = s;

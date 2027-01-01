@@ -18,11 +18,14 @@ extends Node3D
 const Style = preload("res://scripts/style/style.gd")
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
+const Act = preload("res://scripts/characters/act.gd")
 # A sleeping mask (scripts/characters/face.gd): the eyes are shut at rest and open, lit, when
 # he works the water; in the Maelstrom they stand wide.
-const FACE := {"rest_open": 0.0, "eye_min": 0.03, "eye_wide": 0.25, "eye_tilt": 6.0, "eye_look": Vector2(0.004, 0.002),
-	"expr": {"effort": {"open": 0.75}, "joy": {"open": 1.0}, "focus": {"open": 0.0}, "impact": {"open": 0.0},
-		"ult": {"open": 1.5, "tilt": 0.8}}}
+const FACE := {"rest_open": 0.0, "eye_min": 0.03, "eye_wide": 1.0, "eye_tilt": 13.0, "eye_look": Vector2(0.004, 0.002),
+	# effort: the lids part (half). joy: open. the Maelstrom: stood wide (1.8 x the modelled eye, and slanted): the
+	# one face that cannot be mistaken for the others.
+	"expr": {"effort": {"open": 0.5, "tilt": 0.3}, "joy": {"open": 0.85, "tilt": -0.2}, "focus": {"open": 0.0}, "impact": {"open": 0.0},
+		"ult": {"open": 1.8, "tilt": 1.0}}}
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.3, "sat": 1.05, "lift": 0.2}
 const GLB := "res://assets/characters/water/water.glb"
@@ -56,15 +59,30 @@ const NP := SIDE + BLOCK * 2
 # ---- tuning
 const CLOTH_GRAVITY := 15.0
 const KINDS := {
-	# stiff: spring toward the tailored shape per link (1/s^2). wind: drag from moving through air.
-	"skirt":  {"stiff": [1800.0, 650.0, 240.0], "wind": 1.3, "wind_max": 17.0, "damp": 5.0, "col": "lower", "grav": 1.0, "bend": 0.0, "flut": 0.0},
-	"tabard": {"stiff": [900.0, 300.0, 120.0], "wind": 1.0, "wind_max": 16.0, "damp": 4.0, "col": "lower", "grav": 1.0, "bend": 6.0, "flut": 0.15},
+	# Pass 3 (owner: "too much flapping"): the robe is heavy wet cloth. It trails, lags and settles;
+	# it does not ripple. Skins read and override these per chain (ch.k), so the key names stay.
+	# stiff: spring toward the tailored shape per link (1/s^2). wind: drag from moving through air
+	# (up to wind_max, m/s^2: how flat it streams at speed). damp: how fast a swing dies (1/s; about
+	# 12 is one soft overshoot for these lengths). bend: keeps a chain straight (adds whip: keep low).
+	# flut: quick travelling ripple (0 = none). sway: slow drift at rest (m/s^2 at the tip).
+	"skirt":  {"stiff": [1800.0, 650.0, 240.0], "wind": 0.9, "wind_max": 15.0, "damp": 14.0, "col": "lower", "grav": 1.15, "bend": 0.0, "flut": 0.0, "sway": 0.0},
+	"tabard": {"stiff": [900.0, 300.0, 120.0], "wind": 0.7, "wind_max": 14.0, "damp": 18.0, "col": "lower", "grav": 1.2, "bend": 1.5, "flut": 0.0, "sway": 0.0},
 	# (the tail keeps its cut only at the sleeve; below that it is weight on a string, so it hangs
 	# plumb from a bent arm instead of holding the arm's angle and wrapping the hand)
-	"tail":   {"stiff": [900.0, 70.0, 14.0, 6.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "arms", "grav": 1.15, "bend": 8.0, "flut": 0.3},
-	"obi":    {"stiff": [900.0, 120.0, 30.0, 14.0, 8.0, 6.0], "wind": 1.2, "wind_max": 22.0, "damp": 3.0, "col": "back", "grav": 0.85, "bend": 14.0, "flut": 1.0},
-	"hood":   {"stiff": [600.0, 40.0, 10.0, 5.0, 3.0, 2.0], "wind": 1.5, "wind_max": 26.0, "damp": 2.0, "col": "upper", "grav": 0.7, "bend": 7.0, "flut": 1.0},
+	"tail":   {"stiff": [900.0, 90.0, 24.0, 12.0], "wind": 0.8, "wind_max": 30.0, "damp": 16.0, "col": "arms", "grav": 1.5, "bend": 2.0, "flut": 0.0, "sway": 0.8},
+	"obi":    {"stiff": [900.0, 120.0, 36.0, 18.0, 12.0, 10.0], "wind": 0.8, "wind_max": 36.0, "damp": 16.0, "col": "back", "grav": 1.3, "bend": 2.5, "flut": 0.0, "sway": 2.2},
+	"hood":   {"stiff": [600.0, 70.0, 24.0, 12.0, 8.0, 6.0], "wind": 0.8, "wind_max": 36.0, "damp": 16.0, "col": "upper", "grav": 1.2, "bend": 2.0, "flut": 0.0, "sway": 2.2},
 }
+# Ribbons used to roll along their length all the time; now only this much (0 = they lie flat).
+const RIBBON_ROLL := 0.0
+# Fastest a piece of cloth may move against the thing it hangs from (m/s). A crash from 50 m/s to
+# nothing used to leave the cloth with all of that speed: it went round its root like a bolas.
+const CLOTH_VMAX := 7.0
+# Air holds cloth harder the faster she goes: extra damping per m/s of her speed (1/s per m/s). At
+# 40 m/s the long pieces lie along the wind and stay there instead of circling it.
+const CLOTH_AIR := 0.7
+# [from, to (m/s^2), share]: how much of a sudden change of her speed the cloth simply goes along with.
+const CLOTH_KICK := [40.0, 160.0, 0.88]
 
 var player
 var rig: Node3D
@@ -98,6 +116,7 @@ var chains: Array = []
 var skirt_links: Array = []    # [chain a, chain b, level, rest length]
 var cloth_ready := false
 var flutter := 0.0
+var cloth_bv := Vector3.ZERO
 var prev_xf := Transform3D.IDENTITY
 var pel_w := Transform3D.IDENTITY      # pelvis in the world at the end of the last cloth step
 var col_sets := {}
@@ -127,6 +146,16 @@ var hand_world := Vector3.ZERO
 var have_hand := false
 var face: Face
 var floor_gap := 0.0
+# acting (scripts/characters/act.gd): wind-up, strike, follow-through for the three abilities and the
+# ultimate; a second beat for every haul of the ultimate's arms; the idle weight shift
+var act := Act.new()
+var act_haul := Act.new()
+var ult_w := 0.0                       # the ultimate is running (eased)
+var grip_w := 0.0                      # she is being hauled (eased)
+var guard_w := 0.0
+var prev_grip := 0.0
+var haul_side := 1
+var squash := 1.0
 
 
 # ================================================================= setup
@@ -159,6 +188,8 @@ func setup(p) -> void:
 	_read_skeleton()
 	_build_chains()
 	face = Face.new(skel, FACE)
+	# calm: he winds up a little longer than the others and follows through for longer
+	act.times = {"swing": {"antic": 0.11}, "zip": {"antic": 0.10}, "geyser": {"antic": 0.10, "power": 1.15}, "ult": {"antic": 0.22, "power": 1.2}}
 	ready_ok = b_pelvis >= 0
 	if ready_ok:
 		_pose_body(_pose_idle(), 0.0)
@@ -601,6 +632,8 @@ func animate(delta: float, state: Dictionary) -> void:
 		roll_pitch = TAU * e
 		p = _mix(p, _pose_tuck(), sin(PI * roll_t))
 
+	_acting(p, dt, state, on_floor and not sliding and hspeed < 0.5 and mode == "", geyser_on, vel)
+
 	# ---- lean into acceleration (follow-through for the whole body)
 	var a_world := (vel - prev_vel) / dt
 	var vel_before := prev_vel
@@ -626,6 +659,9 @@ func animate(delta: float, state: Dictionary) -> void:
 		dir = to_anchor.normalized()
 	if w.swing + w.zip > 0.001:
 		want_up = Vector3.UP.lerp(dir, w.swing * 0.72 + w.zip * 0.94).normalized()
+	if ult_w > 0.01 and vel.length() > 6.0 and not on_floor:
+		# the Eight Arms: she lies along her way when she is hauled, half way when she coasts
+		want_up = want_up.lerp(vel.normalized(), ult_w * smoothstep(10.0, 38.0, vel.length()) * (0.38 + 0.3 * grip_w)).normalized()
 	var f := 2.1 if mode != "zip" else 3.2
 	var kk := pow(TAU * f, 2.0)
 	var cc := 2.0 * 0.6 * TAU * f
@@ -652,6 +688,10 @@ func animate(delta: float, state: Dictionary) -> void:
 		want_aim[cast_side] = 1.0
 	elif mode == "zip":
 		want_aim = [1.0, 1.0]
+	var haul_k := clampf(act_haul.strike, 0.0, 1.0) * ult_w * (1.0 - guard_w)
+	if haul_k > 0.01 and mode == "":
+		want_aim[haul_side] = 0.9 * haul_k
+		aim_dir = aim_dir.lerp(aim.normalized(), 1.0 - exp(-0.6931 * dt / 0.05)).normalized()
 	for s in 2:
 		aim_w[s] = _ease(aim_w[s], want_aim[s], 0.06, dt)
 	if mode != "":
@@ -672,10 +712,197 @@ func animate(delta: float, state: Dictionary) -> void:
 			hp[s] = {"grip": hold * 1.5, "splay": cast_k * (1.0 - w["swing"]) * 1.5 + w["geyser"], "fist": run_w * 0.35,
 					"cup": maxf(0.0, 1.0 - cast_k - run_w * 0.35) + 0.001}
 		face.hands(hp[1], hp[0])
-		face.update(dt, state, {"effort": clampf(maxf(aim_w[0], aim_w[1]) + w["geyser"], 0.0, 1.0)})
+		face.update(dt, state, {"effort": clampf(maxf(aim_w[0], aim_w[1]) + w["geyser"], 0.0, 1.0) * (1.0 - ult_w), "ult": ult_w})
 	prev_xf = xf
 	hand_world = xf * (G[b_hand[cast_side]] * Vector3(0, 0.085, 0))
 	have_hand = true
+
+
+## Acting: what the body adds on top of the blended pose. Everything here is read from the anim
+## state, so another player's Sael acts the same. Nothing here changes how anything plays.
+func _acting(p: PackedFloat32Array, dt: float, state: Dictionary, idle: bool, geyser_on: bool, vel: Vector3) -> void:
+	var mode: String = state.get("mode", "")
+	var ult_on: bool = str(state.get("ult", "")) == "water"
+	var key := ""
+	if mode == "swing" or mode == "zip":
+		key = mode
+	elif geyser_on:
+		key = "geyser"
+	elif ult_on:
+		key = "ult"
+	act.update(dt, key, idle)
+	ult_w = _ease(ult_w, 1.0 if ult_on else 0.0, 0.12, dt)
+	var grip := float(state.get("ult_grip", 0.0)) if ult_on else 0.0
+	grip_w = _ease(grip_w, grip, 0.07, dt)
+	guard_w = _ease(guard_w, 1.0 if (ult_on and bool(state.get("ult_guard", false))) else 0.0, 0.07, dt)
+	if grip > 0.12 and prev_grip <= 0.12:
+		haul_side = 1 - haul_side
+		act_haul.pulse("haul", 0.09, 1.0, 0.32)
+	prev_grip = grip
+	act_haul.update(dt, "", false)
+	var L := SIDE
+	var R := SIDE + BLOCK
+
+	# ---- idle: the weight sits on one leg and moves over every few seconds; the robe hides the knee,
+	# so it is the hip line, the shoulder line against it and the free foot that show it
+	var sh: float = act.shift * w.ground * (1.0 - run_w)
+	if absf(sh) > 0.002:
+		p[RX] += -0.034 * sh
+		p[RY] += -0.014 * absf(sh)
+		p[RROLL] += -0.055 * sh
+		p[SROLL] += 0.095 * sh
+		p[SYAW] += 0.06 * sh
+		p[HROLL] += -0.03 * sh
+		p[HYAW] += -0.05 * sh
+		var free := L if sh > 0.0 else R          # + = weight on his right: the left foot is free
+		p[free + F_Z] += 0.06 * absf(sh)
+		p[free + F_X] += 0.02 * absf(sh)
+		p[free + F_P] += 0.16 * absf(sh)
+		p[free + A_AB] += 0.05 * absf(sh)
+		p[(R if free == L else L) + A_SW] += -0.05 * absf(sh)
+
+	var A := act.antic
+	var S := act.strike
+	var O := S - clampf(S, 0.0, 1.0)            # the part past the pose (and the dip under it after)
+	var F := act.follow
+	var cs := 1.0 if cast_side == 0 else -1.0   # + = the left hand casts
+	var c := L if cast_side == 0 else R
+	var o := R if cast_side == 0 else L
+	match act.key:
+		"swing":
+			# wind-up: the casting shoulder draws back and down, the body sinks and coils away
+			p[RY] += -0.07 * A
+			p[SPITCH] += 0.20 * A
+			p[SYAW] += -cs * 0.50 * A
+			p[RROLL] += -cs * 0.08 * A
+			p[HYAW] += cs * 0.25 * A
+			p[c + A_SW] += -0.95 * A
+			p[c + ELB] += 0.9 * A
+			p[o + A_SW] += 0.45 * A
+			p[o + A_AB] += 0.25 * A
+			# the rope takes: the chest is pulled through past the pose, legs and free arm left behind
+			p[SYAW] += cs * 0.55 * O
+			p[SPITCH] += -0.45 * O
+			p[o + A_SW] += -0.8 * O
+			p[o + A_AB] += 0.5 * O
+			p[L + F_Z] += -0.22 * O
+			p[R + F_Z] += -0.22 * O
+			# let go: the chest opens, both arms sweep up and out, knees come up, then all of it settles
+			p[SPITCH] += -0.26 * F
+			p[RPITCH] += 0.16 * F
+			p[HPITCH] += -0.12 * F
+			for q in [L, R]:
+				p[q + A_AB] += 0.75 * F
+				p[q + A_SW] += 0.45 * F
+				p[q + ELB] += -0.15 * F
+				p[q + F_Y] += 0.12 * F
+			p[SROLL] += cs * 0.12 * F
+		"zip":
+			# wind-up: gathers himself: hands to the chest, knees up, back rounded
+			p[SPITCH] += 0.32 * A
+			p[HPITCH] += 0.2 * A
+			for q in [L, R]:
+				p[q + A_AB] += -1.5 * A
+				p[q + ELB] += 1.3 * A
+				p[q + A_SW] += 0.5 * A
+				p[q + F_Y] += 0.16 * A
+				p[q + F_Z] += 0.1 * A
+			# the line bites: he is drawn out long past the pose, toes pointed, one leg trailing
+			p[SPITCH] += -0.30 * O
+			p[HPITCH] += -0.25 * O
+			p[L + F_Z] += -0.25 * O
+			p[R + F_Z] += -0.12 * O
+			p[L + F_Y] += -0.05 * O
+			# arrival: the arms are thrown back and wide, the chest comes up, a knee tucks
+			p[SPITCH] += -0.24 * F
+			p[RPITCH] += -0.14 * F
+			p[SROLL] += 0.10 * F
+			for q in [L, R]:
+				p[q + A_AB] += 0.85 * F
+				p[q + A_SW] += -0.7 * F
+			p[L + F_Y] += 0.2 * F
+			p[L + F_Z] += 0.16 * F
+		"geyser":
+			# wind-up: folds down over the water before it throws him
+			p[RY] += -0.12 * A
+			p[SPITCH] += 0.38 * A
+			p[HPITCH] += 0.25 * A
+			for q in [L, R]:
+				p[q + A_AB] += -0.7 * A
+				p[q + ELB] += 0.5 * A
+				p[q + F_Y] += 0.1 * A
+			# thrown: the spiral opens further than it holds, the back arches
+			p[SPITCH] += -0.40 * O
+			p[SROLL] += 0.25 * O
+			p[L + A_AB] += 0.5 * O
+			p[R + A_AB] += 0.8 * O
+			p[R + ELB] += -0.6 * O
+			p[L + F_Y] += 0.15 * O
+			# the top of it: arms float out level, the chest stays open, legs hang long
+			p[SPITCH] += -0.20 * F
+			p[HPITCH] += -0.15 * F
+			for q in [L, R]:
+				p[q + A_AB] += 0.9 * F
+				p[q + ELB] += -0.2 * F
+				p[q + F_Y] += -0.05 * F
+		"ult":
+			# the Eight Arms come out of his back. Wind-up: he bows right over, arms crossed on the chest.
+			p[RY] += -0.16 * A * (1.0 - p[LEGF])
+			p[SPITCH] += 0.55 * A
+			p[HPITCH] += 0.40 * A
+			for q in [L, R]:
+				p[q + A_SW] += 0.75 * A
+				p[q + A_AB] += -0.45 * A
+				p[q + ELB] += 1.35 * A
+			# ... then he is thrown open: chest and head up, arms wide and back, and he holds it
+			p[SPITCH] += -0.16 * S - 0.55 * O
+			p[HPITCH] += -0.10 * S - 0.30 * O
+			p[RPITCH] += -0.25 * O
+			for q in [L, R]:
+				p[q + A_AB] += 0.50 * S + 1.1 * O
+				p[q + A_SW] += -0.18 * S - 0.7 * O
+				p[q + ELB] += 0.10 * S - 0.3 * O
+				p[q + WR] += -0.3 * S
+			# the end of it: the arms let go, he sags forward and gathers himself
+			p[SPITCH] += 0.28 * F
+			p[HPITCH] += 0.18 * F
+			for q in [L, R]:
+				p[q + A_AB] += -0.25 * F
+				p[q + ELB] += 0.4 * F
+
+	# ---- every haul of the ultimate: the throwing arm cocks back, is thrown along the line (it is
+	# aimed in animate()), the other arm and the legs are left behind; then it rings out
+	if ult_w > 0.01:
+		var hA := act_haul.antic * ult_w
+		var hS := act_haul.strike * ult_w
+		var hO := (act_haul.strike - clampf(act_haul.strike, 0.0, 1.0)) * ult_w
+		var hF := act_haul.follow * ult_w
+		var hs := 1.0 if haul_side == 0 else -1.0
+		var hc := L if haul_side == 0 else R
+		var ho := R if haul_side == 0 else L
+		p[hc + A_SW] += -1.0 * hA
+		p[hc + ELB] += 0.9 * hA
+		p[SYAW] += -hs * 0.5 * hA + hs * 0.35 * hS + hs * 0.5 * hO
+		p[SPITCH] += 0.16 * hA - 0.12 * hS - 0.35 * hO + 0.2 * hF
+		p[RPITCH] += -0.12 * hA + 0.10 * hS
+		p[SROLL] += hs * 0.14 * hS
+		p[ho + A_SW] += 0.3 * hA - 0.75 * hS - 0.5 * hO + 0.5 * hF
+		p[ho + A_AB] += 0.25 * hS + 0.4 * hO
+		p[hc + A_AB] += 0.5 * hF
+		p[L + F_Z] += -0.16 * grip_w * ult_w - 0.2 * hO
+		p[R + F_Z] += -0.10 * grip_w * ult_w - 0.2 * hO
+		p[ho + F_Y] += 0.10 * hF
+		# guard: both forearms crossed in front of the mask
+		if guard_w > 0.01:
+			for q in [L, R]:
+				p[q + A_SW] += 1.05 * guard_w
+				p[q + A_AB] += -0.35 * guard_w
+				p[q + ELB] += 1.25 * guard_w
+			p[SPITCH] += 0.14 * guard_w
+			p[HPITCH] += 0.12 * guard_w
+	# squash and stretch of the whole figure (from the feet), never more than a tenth
+	var st := 1.0 + (act.stretch - 1.0) * 0.85 + (act_haul.stretch - 1.0) * 0.7 * ult_w
+	squash = clampf(st, 0.9, 1.1)
 
 
 static func _arc(a: Vector3, b: Vector3) -> Quaternion:
@@ -835,12 +1062,28 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 	var floor_y := (xf.origin.y - floor_gap + 0.025) if floor_gap < 1.9 else -1e9
 	var body_v := (xf.origin - prev_xf.origin) / dt
 	var bsp := body_v.length()
+	# A kick (an arm of the ultimate snapping taut, a wall, a fling) changes her speed by metres a
+	# second inside one frame. Heavy cloth goes with most of that and only the rest swings it:
+	# ordinary starts and stops (under CLOTH_KICK[0] m/s^2) are left whole for the follow-through.
+	var kv := body_v - cloth_bv
+	cloth_bv = body_v
+	var kick := smoothstep(CLOTH_KICK[0], CLOTH_KICK[1], kv.length() / dt) * CLOTH_KICK[2]
+	if kick > 0.001:
+		kv *= kick
+		for ch in chains:
+			var cv: PackedVector3Array = ch.vel
+			for j in range(1, cv.size()):
+				cv[j] += kv
+			ch.vel = cv
 	flutter = _ease(flutter, clampf(bsp / 9.0, 0.0, 1.3), 0.2, dt)
 	var side_w := Vector3.RIGHT
 	if bsp > 0.5:
 		side_w = body_v.cross(Vector3.UP)
 		side_w = side_w.normalized() if side_w.length() > 0.05 else Vector3.RIGHT
 	var pel_now := xf * Transform3D(acc[b_pelvis], G[b_pelvis].origin)
+	var still := 1.0 - smoothstep(0.5, 3.0, bsp)
+	var sway_x := xf.basis.x.normalized()
+	var sway_z := xf.basis.z.normalized()
 	for st in steps:
 		var k := float(st + 1) / steps
 		# Each part the cloth hangs from sweeps from where it was last frame to where the new
@@ -863,25 +1106,32 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 			var grav: float = CLOTH_GRAVITY * kd.grav
 			var wind: float = kd.wind
 			var wmax: float = kd.wind_max
-			var damp: float = 1.0 - exp(-kd.damp * h)
+			var damp: float = 1.0 - exp(-(kd.damp + bsp * CLOTH_AIR) * h)
 			var bend: float = 1.0 - exp(-kd.bend * h)
-			# ribbons are never quite still, even standing: the air round him moves
-			var flut: float = kd.flut * maxf(flutter, 0.32 if ch.ribbon else 0.0)
+			var flut: float = kd.flut * flutter
+			# at rest the long pieces drift slowly, as if the air round him were water
+			var sway: float = float(kd.get("sway", 0.0)) * still
 			var cph: float = ch.phase
 			var cone: bool = ch.kind == "obi"
+			var root_step := a * local[0] - pos[0]       # how far the root travels in this step
+			var root_v := root_step / h
 			pos[0] = a * local[0]
 			for j in range(1, pos.size()):
 				var v := vel[j]
 				# moving through still air pushes the cloth back; capped so it never goes fully flat
 				var drag := (-v * wind).limit_length(wmax)
 				v += (Vector3(0, -grav, 0) + drag) * h
+				if sway > 0.001:
+					v += (sway_x * sin(t * 0.8 + cph) + sway_z * (0.6 * sin(t * 0.53 + cph * 1.3))) * (sway * h * float(j) / pos.size())
 				if flut > 0.01:
 					# a travelling ripple, so ribbons wave instead of trailing as rods
 					var wv := sin(t * 8.0 - j * 0.9 + cph)
 					v += (side_w * wv + Vector3.UP * (0.6 * cos(t * 6.0 - j * 0.7 + cph))) * (flut * 5.0 * h * float(j) / pos.size())
 				# spring toward the tailored shape (strong near the body, loose at the tip)
 				var sk: float = stiff[mini(j - 1, stiff.size() - 1)]
-				v += (a * local[j] - pos[j]) * minf(sk * h, 0.5 / h)
+				# (measured against where the point would be had it travelled with the root: at 40 m/s the
+				# root is a third of a metre on each step, and the spring used to read that as an error)
+				v += (a * local[j] - pos[j] - root_step) * minf(sk * h, 0.5 / h)
 				var q := pos[j] + v * h
 				if j >= 2 and bend > 0.0:
 					q = q.lerp(pos[j - 1] * 2.0 - pos[j - 2], bend * 0.5)
@@ -917,6 +1167,10 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 					q.y = floor_y
 				v = (q - pos[j]) / h
 				v = v.lerp(body_v, damp)
+				var rv := v - root_v
+				var rl := rv.length()
+				if rl > CLOTH_VMAX:
+					v = root_v + rv * (CLOTH_VMAX / rl)
 				vel[j] = v
 				pos[j] = q
 			ch.pos = pos
@@ -938,6 +1192,8 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 				var corr := d * (0.5 * (dl - tgt) / dl)
 				ca.pos[lv] = pa + corr
 				cb.pos[lv] = pb - corr
+				ca.vel[lv] += corr / h       # (the speed has to know, or the two fight every step)
+				cb.vel[lv] -= corr / h
 	pel_w = pel_now
 	_cloth_to_bones()
 
@@ -962,7 +1218,7 @@ func _cloth_to_bones() -> void:
 			var ob := Basis(_arc(base.y.normalized(), d)) * base
 			if ch.ribbon:
 				# ribbons roll along their length when they fly, so a face always shows
-				var tw: float = flutter * (0.12 * j + 0.35 * sin(t * 5.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
+				var tw: float = RIBBON_ROLL * flutter * (0.12 * j + 0.35 * sin(t * 5.0 - j * 0.8 + ch.phase)) * (1.0 if int(ch.phase * 10.0) % 2 == 0 else -1.0)
 				ob = Basis(d, tw) * ob
 			G[b] = Transform3D(ob, p0)
 
@@ -983,6 +1239,8 @@ func _floor_guard(on_floor: bool) -> void:
 				low = minf(low, (rig.basis * (G[b_hand[s]] * (rest_inv[b_hand[s]] * (rest[b_hand[s]].origin + pt)))).y)
 		lift = clampf(-low, 0.0, 0.5)
 	rig.position.y = -0.9 + lift
+	var sq := 1.0 / sqrt(squash)
+	rig.scale = Vector3(sq, squash, sq)
 
 
 func _write_bones() -> void:

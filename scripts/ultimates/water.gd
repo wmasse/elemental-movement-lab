@@ -43,6 +43,7 @@ extends "res://scripts/ultimates/base.gd"
 ## thrown arms travel as effect events: "ult_arm" [arm, point, normal] and "ult_let" [arm].
 
 const Arms = preload("res://scripts/looks/ult_water/arms.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 
 const N := 8
 enum { FREE, THROW, HOLD, GUARD }
@@ -397,6 +398,7 @@ func physics(delta: float) -> void:
 			v += wish * leap_forward
 			arms.slam(p.feet(), off, 0.8)
 			arms.pull(1.0)
+			_sound("ult_water_slam", pos, -4.0, 1.1)
 			_pulse = maxf(_pulse, 0.7)
 			_sound("launch_water", pos, -3.0, 1.15)
 			_rumble(0.25, 0.45, 0.14)
@@ -442,7 +444,7 @@ func _grip_arrivals(_pos: Vector3) -> Array:
 					for k in N:
 						if k != i and _pull[k] == 1 and _state[k] == HOLD and _fade[k] < 0.0:
 							_fade[k] = overlap
-					_sound("water_attach", _anchor[i], 1.0, 0.9 + 0.35 * _speed_k(p.velocity.length()))
+					_sound("ult_water_latch", _anchor[i], 0.0, 0.94 + 0.16 * _speed_k(p.velocity.length()))
 		elif _state[i] == FREE:
 			_timer[i] -= get_physics_dt()
 	return got
@@ -609,7 +611,7 @@ func _throw(pos: Vector3, look: Vector3) -> void:
 		# nothing anywhere in reach (open sky over the void): the arm lashes out and comes back
 		arms.lash(i, look, 26.0)
 		_timer[i] = 0.5
-		_sound("water_cast", pos, 0.0, 1.2)
+		_sound("ult_water_throw", pos, -1.0, 1.1)
 		return
 	var at: Vector3 = found.position
 	_anchor[i] = at
@@ -624,7 +626,7 @@ func _throw(pos: Vector3, look: Vector3) -> void:
 	_wind = 0.0
 	arms.latch(i, at, found.normal, _timer[i], 1.0)
 	p.fx_event("ult_arm", [i, at, found.normal])
-	_sound("water_cast", pos, 0.0, 1.25)
+	_sound("ult_water_throw", pos, 0.0, 1.0)
 
 
 ## The arm to throw: an idle one on the side the hold is on, front pairs first.
@@ -768,6 +770,7 @@ func _land(delta: float, pos: Vector3, v: Vector3) -> void:
 		var k := clampf(_fall / 26.0, 0.35, 1.0)
 		var g: Dictionary = p.ray(pos, pos + Vector3.DOWN * (p.HALF_HEIGHT + 1.0))
 		arms.slam(g.position if not g.is_empty() else p.feet(), g.normal if not g.is_empty() else Vector3.UP, k)
+		_sound("ult_water_slam", pos, lerpf(-7.0, 0.0, k), lerpf(1.12, 0.95, k))
 		if not mirror:
 			_rumble(0.2 + 0.2 * k, 0.3 + 0.4 * k, 0.16)
 			_pulse = maxf(_pulse, 0.5 * k)
@@ -804,6 +807,7 @@ func _sound(name: String, at: Vector3, gain_db: float, pitch: float) -> void:
 	var root: Node = p.get_parent()
 	var audio = root.get_node_or_null("Audio") if root != null else null
 	if audio != null and audio.has_method("play"):
+		name = Worn.sound(name, Worn.of(p))      # a skin may have its own
 		if mirror:
 			audio.play(name, at, gain_db - 5.0, pitch)
 		else:
@@ -844,6 +848,8 @@ func net_arm(i: int, at: Vector3, n: Vector3) -> void:
 	var d: float = p.global_position.distance_to(at)
 	if d > reach * 1.6:
 		return
+	if _pull[i] == 1 and _state[i] != FREE and _anchor[i].distance_to(at) < 0.1:
+		return                  # told again for somebody who just joined: it holds there already
 	if _state[i] != FREE:
 		_let_go(i)
 	_anchor[i] = at
@@ -852,6 +858,7 @@ func net_arm(i: int, at: Vector3, n: Vector3) -> void:
 	_state[i] = THROW
 	_timer[i] = clampf(d / throw_speed, throw_min, throw_max)
 	arms.latch(i, at, n, _timer[i], 1.0)
+	_sound("ult_water_throw", p.global_position, 0.0, 1.0)
 	_antic = 1.0
 
 

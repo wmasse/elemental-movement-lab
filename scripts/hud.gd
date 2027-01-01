@@ -42,7 +42,7 @@ const GENERAL := [
 	["Backspace", "Restart run"],
 	["R", "Respawn"], ["T", "Clear builds"], ["F", "Infinite energy"],
 	["Esc", "Menu"], ["H", "Hide this list"],   # Esc: the pause menu (scripts/ui/home/pause.gd)
-	["F1", "Play together"],
+	["F1", "Play together"], ["F5", "First / third person"],
 ]
 
 var general: Array = GENERAL   # the tutorial takes out what it does not have

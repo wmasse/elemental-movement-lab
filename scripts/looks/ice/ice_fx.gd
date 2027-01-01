@@ -354,7 +354,8 @@ func _update_breath(delta: float) -> void:
 		var s0: MeshInstance3D = st.breath[0]
 		if st.breath_k > 0.01:
 			s0.visible = true
-			_set_stream(s0, st.hand, st.breath_to, st.breath_k, 0.14, 1.5)
+			var near: bool = pl.get("view") != null and pl.view.on      # first person: a thin stream, the way ahead stays clear
+			_set_stream(s0, st.hand, st.breath_to, st.breath_k, 0.05 if near else 0.14, 0.4 if near else 1.5)
 		else:
 			s0.visible = false
 		# one-shot (wall, rink): snaps out, peaks in the first quarter, thins away
@@ -365,7 +366,8 @@ func _update_breath(delta: float) -> void:
 			var f: float = st.shot_t / d
 			var k := minf(f / 0.2, 1.0) * (1.0 - smoothstep(0.35, 1.0, f))
 			s1.visible = true
-			_set_stream(s1, st.hand, st.shot_to, k, 0.16, 2.0)
+			var near1: bool = pl.get("view") != null and pl.view.on
+			_set_stream(s1, st.hand, st.shot_to, k, 0.05 if near1 else 0.16, 0.8 if near1 else 2.0)
 		else:
 			s1.visible = false
 
@@ -416,6 +418,8 @@ func kit_frame(p, trailing: bool, head: Vector3, flat: Vector3, delta: float) ->
 			# vanishing under them
 			var sx := randf_range(-1.0, 1.0)
 			sx = signf(sx) * (0.5 + absf(sx) * 1.5)
+			if p.get("view") != null and p.view.on:
+				sx += signf(sx) * 1.3        # first person: along the edges only
 			var at: Vector3 = st.breath_to + side * sx - flat * randf_range(0.0, 2.5)
 			emit(PUFF, at, Vector3.UP * randf_range(0.3, 1.0) + hv * 0.72 + side * sx * randf_range(0.2, 0.9) + _rv(0.3),
 				randf_range(0.5, 0.85), 0.3, randf_range(0.7, 1.2), -0.4, 1.6, randf_range(-1.0, 1.0), Vector3.ZERO, 1.0)

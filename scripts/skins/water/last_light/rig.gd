@@ -7,6 +7,19 @@ extends "res://scripts/skins/rig.gd"
 
 const Worn = preload("res://scripts/skins/worn.gd")
 const BEAM := preload("res://scripts/skins/water/last_light/beam.gdshader")
+## Wet oilskin and kelp are heavy: how this skin's cloth differs from the hero's own (the chains of
+## water_character.gd, by kind; only the values named here are changed, and only on this wearer).
+##   damp: how fast it stops swinging (1/s). wind / wind_max: how soon and how far speed lifts it.
+##   grav, bend, stiff: hangs heavier, folds less, keeps its cut further down.
+##   flut: the hero's quick ripple, off; a slow sway (SWAY) takes its place.
+const CLOTH := {
+	"skirt": {"damp": 24.0, "wind": 0.6, "wind_max": 22.0, "grav": 1.2},
+	"tabard": {"damp": 24.0, "wind": 0.5, "wind_max": 20.0, "grav": 1.2, "flut": 0.0},
+	"tail": {"damp": 36.0, "wind": 0.7, "wind_max": 30.0, "grav": 1.5, "bend": 4.0, "flut": 0.0},
+	"obi": {"damp": 40.0, "wind": 0.8, "wind_max": 40.0, "grav": 1.4, "bend": 4.0, "flut": 0.0, "stiff": [900.0, 140.0, 50.0, 30.0, 22.0, 18.0]},
+	"hood": {"damp": 40.0, "wind": 0.8, "wind_max": 40.0, "grav": 1.4, "bend": 4.0, "flut": 0.0, "stiff": [600.0, 120.0, 60.0, 40.0, 30.0, 25.0]},
+}
+const SWAY := 0.10             # m the tips of the long pieces are drawn to and fro, over about 7 s
 
 var _yaw := 0.0
 var _power := 0.4
@@ -19,9 +32,12 @@ var _vane_v := 0.0
 var _swing := Vector2.ZERO     # the float, as two small pendulums
 var _swing_v := Vector2.ZERO
 var _prev := Vector3.ZERO
+var _acc := Vector3.ZERO
 var _light: Node3D             # holds the beams: they stay level however far his head is tipped in flight
 var _beams: Array = []         # [MeshInstance3D, ShaderMaterial, share of the power]
 var _lamp_mats: Array = []     # own copies, so that one keeper's lamp can go dark alone
+var _hung := false             # the cloth has been made heavy
+var _slow: Array = []          # [chain, its cut]: the long pieces that sway
 
 
 func start() -> void:
@@ -52,6 +68,33 @@ func start() -> void:
 				_lamp_mats.append([own, own.get_shader_parameter("albedo")])
 
 
+## Give the hero's cloth chains this skin's weight (once; the hero's own tables stay as they are).
+func _hang() -> void:
+	if not "chains" in character or character.chains.is_empty():
+		return
+	_hung = true
+	for ch in character.chains:
+		if CLOTH.has(ch.kind):
+			var k: Dictionary = ch.k.duplicate()
+			k.merge(CLOTH[ch.kind], true)
+			ch["k"] = k
+			ch["ribbon"] = false          # (the hero's ribbons also roll and ripple by the clock)
+			if ch.kind in ["obi", "hood"]:
+				_slow.append([ch, ch.local.duplicate()])
+
+
+## A slow sway in place of a flutter: the shape the long pieces are drawn to leans to and fro.
+func _sway() -> void:
+	for s in _slow:
+		var cut: PackedVector3Array = s[1]
+		var now := cut.duplicate()
+		var ph: float = s[0].phase
+		for j in range(1, cut.size()):
+			var u := float(j) / (cut.size() - 1)
+			now[j] += Vector3(sin(t * 0.9 + ph - u), 0.0, 0.6 * sin(t * 0.7 + ph * 1.3 - u)) * (SWAY * u * u)
+		s[0]["local"] = now
+
+
 func event(what: String, _args: Array) -> void:
 	_busy = 2.0
 	if what in ["geyser", "ult_start"]:
@@ -59,6 +102,9 @@ func event(what: String, _args: Array) -> void:
 
 
 func move() -> void:
+	if not _hung:
+		_hang()
+	_sway()
 	var home := player == null
 	var plain: bool = not home and Worn.of(player) == null      # "Simple": no beams, and his water is plain water
 	_busy = maxf(0.0, _busy - delta)
@@ -106,14 +152,15 @@ func move() -> void:
 	var inv := skel.global_basis.orthonormalized().inverse()
 	var acc := (velocity - _prev) / maxf(delta, 0.001)
 	_prev = velocity
+	_acc = _acc.lerp(acc.limit_length(40.0), 1.0 - exp(-8.0 * delta))      # (speed changes in steps, 60 a second)
 	var wind := inv * (velocity + Vector3(1.6 * sin(t * 0.5), 0.0, 1.6 * cos(t * 0.37)))
 	var to := atan2(wind.x, wind.z)
-	_vane_v += (angle_difference(_vane, to) * 26.0 - _vane_v * 3.4) * delta
+	_vane_v += (angle_difference(_vane, to) * 20.0 - _vane_v * 7.5) * delta
 	_vane = wrapf(_vane + clampf(_vane_v, -9.0, 9.0) * delta, -PI, PI)
 	turn_piece("vane", Vector3.UP, _vane)
-	var pull := (inv * acc.limit_length(40.0)) * 0.030 + (inv * velocity) * 0.012
-	var goal2 := Vector2(clampf(pull.z, -0.9, 0.9), clampf(-pull.x, -0.5, 0.15)) + Vector2(0.05 * sin(t * 1.9), 0.03 * sin(t * 1.4))
-	_swing_v += ((goal2 - _swing) * 60.0 - _swing_v * 5.0) * delta
+	var pull := (inv * _acc) * 0.018 + (inv * velocity) * 0.012
+	var goal2 := Vector2(clampf(pull.z, -0.8, 0.8), clampf(-pull.x, -0.5, 0.15)) + Vector2(0.04 * sin(t * 0.9), 0.02 * sin(t * 0.7))
+	_swing_v += ((goal2 - _swing) * 40.0 - _swing_v * 11.0) * delta
 	_swing += _swing_v * delta
 	_swing = _swing.clamp(Vector2(-1.1, -0.7), Vector2(1.1, 0.25))
 	var f: Node3D = pieces.get("float")

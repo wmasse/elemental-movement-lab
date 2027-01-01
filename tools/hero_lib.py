@@ -24,6 +24,10 @@
 #                                                underside and in the shade, lighter on top
 #                                            B = painted wash (1 none, lower = a darker pooled wash:
 #                                                cloth folds, gradients; Part(paint=fn) or paint_*())
+#                                            A = edge (1 flat, lower = a convex edge: bevels, rims, cut
+#                                                corners). The shader draws a lighter line there for
+#                                                materials with "edge_light" (worn metal, chipped stone).
+#                                                Part(edge=0..1) scales it; default 1 for hard parts.
 # The hull mesh ("<Name>Hull", material "ink_hull") carries the same G.
 # "<Name>_Shadow" is a small shrunken copy of the whole figure that only casts the shadow
 # (one draw per shadow cascade instead of one per surface; scripts/characters/figure.gd).
@@ -219,7 +223,8 @@ class Part:
     scale = (pivot, factor) applied after the weights are worked out."""
     all = []
 
-    def __init__(self, name, wfn, line=0.5, ao=1.0, hard=0.0, scale=None, sharp=None, paint=None, vary=1.0):
+    def __init__(self, name, wfn, line=0.5, ao=1.0, hard=0.0, scale=None, sharp=None, paint=None, vary=1.0,
+                 edge=None):
         self.name = name
         self.wfn = wfn if callable(wfn) else w_one(wfn)
         self.line = line
@@ -229,6 +234,7 @@ class Part:
         self.sharp = sharp      # auto-sharp angle in degrees (None: 180 for soft, 42 for hard)
         self.paint = paint      # fn(co) -> 0..1: how dark the painted wash is there (0 = none)
         self.vary = vary        # how much finish() varies the line weight inside this part
+        self.edge = (1.0 if hard > 0.0 else 0.3) if edge is None else edge      # strength of the baked edge line
         self.group = _GROUP[0]
         self.bm = bmesh.new()
         Part.all.append(self)
@@ -287,6 +293,8 @@ class Part:
             dk.data.foreach_set("value", [clamp01(self.paint(v.co)) for v in me.vertices])
         vr = me.attributes.new("vary", 'FLOAT', 'POINT')
         vr.data.foreach_set("value", [self.vary] * len(me.vertices))
+        ek = me.attributes.new("edgek", 'FLOAT', 'POINT')
+        ek.data.foreach_set("value", [self.edge] * len(me.vertices))
         if self.scale:
             pv, k = self.scale
             for v in me.vertices:
@@ -1132,6 +1140,27 @@ def bake_ao(me, rays=24, dist=0.3, power=1.7, passes=2):
                 occ += (1.0 - ds / dist) * d.z
         tot = sum(d.z for d in dirs)
         ao.append(clamp01(1.0 - occ / tot) ** power)
+    # convexity: how far a vertex stands proud of its neighbours (bevels, rims, corners)
+    conv = []
+    for v in bm.verts:
+        n = v.normal
+        acc = 0.0
+        cnt = 0
+        for e in v.link_edges:
+            d = v.co - e.other_vert(v).co
+            if d.length > 1e-7:
+                acc += n.dot(d) / d.length
+                cnt += 1
+        conv.append(smooth(0.10, 0.30, acc / cnt) if cnt else 0.0)
+    nxt = []
+    for v in bm.verts:
+        acc = conv[v.index] * 2.0
+        cnt = 2.0
+        for e in v.link_edges:
+            acc += conv[e.other_vert(v).index]
+            cnt += 1.0
+        nxt.append(max(acc / cnt, conv[v.index] * 0.8))
+    conv = nxt
     for _ in range(passes):
         nxt = []
         for v in bm.verts:
@@ -1153,6 +1182,9 @@ def bake_ao(me, rays=24, dist=0.3, power=1.7, passes=2):
         me.attributes["dark"].data.foreach_get("value", dark)
     if "vary" in me.attributes:
         me.attributes["vary"].data.foreach_get("value", vary)
+    edgek = [0.0] * n
+    if "edgek" in me.attributes:
+        me.attributes["edgek"].data.foreach_get("value", edgek)
     nrm = [0.0] * (n * 3)
     me.vertices.foreach_get("normal", nrm)
     cos_ = [0.0] * (n * 3)
@@ -1161,6 +1193,7 @@ def bake_ao(me, rays=24, dist=0.3, power=1.7, passes=2):
         k = vals[i * 4 + 2]
         vals[i * 4] = 1.0 - (1.0 - ao[i]) * k
         vals[i * 4 + 2] = 1.0 - clamp01(dark[i])
+        vals[i * 4 + 3] = 1.0 - clamp01(conv[i] * edgek[i]) * (0.35 + 0.65 * ao[i])
         # line weight, the way a brush presses: heavy under a form and in its shade, light on
         # top where the sun is, with a slow wobble along the stroke
         g = vals[i * 4 + 1]
@@ -1171,10 +1204,25 @@ def bake_ao(me, rays=24, dist=0.3, power=1.7, passes=2):
             f = 1.0 + (0.42 * max(-nz, 0.0) - 0.30 * max(nz, 0.0) + 0.22 * (1.0 - ao[i]) + 0.10 * wob) * vary[i]
             vals[i * 4 + 1] = min(max(g * f, 0.12), 1.0)
     col.data.foreach_set("color", vals)
-    for nm in ("dark", "vary"):
+    for nm in ("dark", "vary", "edgek"):
         if nm in me.attributes:
             me.attributes.remove(me.attributes[nm])
     return ao
+
+
+def limit_influences(ob, limit=4):
+    """At most `limit` bone weights per vertex, normalised (a decimated or welded mesh can end up
+    with more, which glTF cannot carry: the exporter then warns and drops them itself)."""
+    for v in ob.data.vertices:
+        gs = sorted(((g.group, g.weight) for g in v.groups), key=lambda x: -x[1])
+        if not gs:
+            continue
+        keep = gs[:limit]
+        tot = sum(w for _, w in keep) or 1.0
+        for gi, w in gs[limit:]:
+            ob.vertex_groups[gi].remove([v.index])
+        for gi, w in keep:
+            ob.vertex_groups[gi].add([v.index], w / tot, 'REPLACE')
 
 
 def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006, shadow=True, shadow_tris=2600):
@@ -1261,6 +1309,7 @@ def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006, shadow=Tru
         sme.materials.clear()
         sme.materials.append(_MAT_OBJS[-1])
         sme.validate()
+        limit_influences(shadow_obj)
         shadow_obj.name = name + "_Shadow"
         sme.name = shadow_obj.name
         stris = sum(len(p.vertices) - 2 for p in sme.polygons)
@@ -1290,6 +1339,7 @@ def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006, shadow=Tru
         ob.name = "%s_%s" % (name, GROUPS[g])
         ob.data.name = ob.name
         ob.data.color_attributes.active_color = ob.data.color_attributes["Col"]
+        ob.data.validate()
         group_objs.append(ob)
     bpy.data.objects.remove(mesh_obj)
     mesh_obj = group_objs[0]

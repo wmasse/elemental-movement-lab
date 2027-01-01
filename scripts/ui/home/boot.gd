@@ -18,7 +18,7 @@ extends RefCounted
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const NetHook = preload("res://scripts/net/hook.gd")
 const SKIP_FLAGS := ["--selftest", "--playtest", "--host", "--solo", "--nomode", "--greybox"]
-const SKIP_PREFIXES := ["--run=", "--join=", "--shot=", "--map=", "--tutorial"]
+const SKIP_PREFIXES := ["--run=", "--join=", "--shot=", "--map=", "--mode=", "--tutorial"]
 
 static var in_game := false      # survives scene reloads
 static var from_home := false    # this session went through the home screen

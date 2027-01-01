@@ -30,8 +30,8 @@ const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
 # The mask acts (scripts/characters/face.gd): burning eyes, gold brow blades, the grin.
 const FACE := {"eye_tilt": 9.0, "brow_tilt": 20.0, "brow_raise": 0.017, "eye_look": Vector2(0.007, 0.004),
-	"mouth_open": Vector2(1.1, 1.65), "eye_wide": 0.42,
-	"expr": {"effort": {"mouth": 0.45, "open": 0.55}, "joy": {"mouth": 1.0, "open": 1.4}}}
+	"mouth_open": Vector2(1.05, 2.4), "eye_wide": 0.5,
+	"expr": {"effort": {"mouth": 0.5, "open": 0.5}, "joy": {"mouth": 1.0, "open": 1.45}, "ult": {"open": 1.6, "mouth": 1.0}}}
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.25, "sat": 1.05, "lift": 0.22, "rim": 0.4, "rim_color": Color(1.0, 0.62, 0.3)}
 const GLB := "res://assets/characters/fire/fire.glb"
@@ -40,10 +40,11 @@ const GLB := "res://assets/characters/fire/fire.glb"
 const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(1.0, 0.5, 0.22)}
 const SHADE := {
 	"yellow_hot": {"glow": 0.9, "ao": 0.0},
-	"yellow": {"glow": 0.2, "gloss": 0.5, "gloss_size": 0.1, "gloss_color": Color(1.0, 0.95, 0.75), "metal": 0.8},
+	"yellow": {"glow": 0.16, "gloss": 0.6, "gloss_size": 0.08, "gloss_color": Color(1.0, 0.95, 0.75), "metal": 0.9,
+		"edge_light": 0.5, "edge_color": Color(1.0, 0.96, 0.8), "bands": 2},
 	"magenta": {"glow": 0.28},
 	"ember": {"glow": 0.06},
-	"ivory": {"gloss": 0.3, "gloss_size": 0.07, "glow": 0.3},
+	"ivory": {"gloss": 0.35, "gloss_size": 0.05, "glow": 0.08, "sheen": 0.1, "paint_depth": 1.0, "ao": 0.8},
 	"soot": {"gloss": 0.28, "gloss_size": 0.06, "gloss_color": Color(1.0, 0.62, 0.4)},
 }
 const LN2 := 0.69314718

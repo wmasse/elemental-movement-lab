@@ -1255,6 +1255,68 @@ def ult_guard():
     return finish_shot(b, d, -15)
 
 
+# Eight Arms, aimed: an arm is thrown, cracks onto its hold, hauls her; the idle arms slam down.
+
+@sound("ult_water_throw.wav")
+def ult_water_throw():
+    """A heavy arm of water lashed out: a whoosh that opens up and is gone, with a whip at its end."""
+    d = 0.46
+    b = padded(d)
+    w = 0.34
+    fc = np.concatenate([ramp(0.12, 420, 2700), ramp(w - 0.12, 2700, 1150)])
+    put(b, sweep(white(w), fit(fc, w), "bp", 0.9) * bell_env(w, 0.32, 1.4), 0.0, 1.0)
+    put(b, sweep(pink(0.26), ramp(0.26, 260, 620), "bp", 1.0) * bell_env(0.26, 0.3, 1.2), 0.0, 0.55)   # its weight
+    put(b, sweep(white(0.07), ramp(0.07, 2600, 5200), "bp", 2.0) * bell_env(0.07, 0.7, 1.6), 0.10, 0.7)
+    for _ in range(6):
+        f = rng.uniform(600, 1400)
+        put(b, plip(f, f * 1.9, 0.03), rng.uniform(0.14, 0.38), rng.uniform(0.1, 0.25))
+    return finish_shot(b, d, -16)
+
+
+@sound("ult_water_latch.wav")
+def ult_water_latch():
+    """It hits rock and grips: a wet crack, the slap of the pad, and the suckers drawing tight."""
+    d = 0.5
+    b = padded(d)
+    put(b, filt(white(0.05), "hp", 2200, 2) * decay(0.05, 0.03, 0.0005), 0.0, 1.0)
+    put(b, filt(white(0.12), "bp", 1250, 0.7) * decay(0.12, 0.085, 0.001), 0.004, 1.0)
+    put(b, drive(tone(ramp(0.2, 250, 88)) * decay(0.2, 0.17, 0.001), 1.8), 0.0, 0.9)
+    for k in range(3):    # suckers
+        f = rng.uniform(620, 900)
+        put(b, tone(ramp(0.035, f, f * 0.45)) * decay(0.035, 0.035, 0.001), 0.055 + 0.032 * k, 0.5 - 0.12 * k)
+    for _ in range(7):
+        f = rng.uniform(500, 1200)
+        put(b, plip(f, f * 1.9, 0.035), rng.uniform(0.12, 0.42), rng.uniform(0.1, 0.3))
+    return finish_shot(b, d, -14.5)
+
+
+@sound("ult_water_haul.ogg")
+def ult_water_haul():
+    """Hauled: the arm stands taut and hums under the load, water rushing along it."""
+    d = 4.0
+    ph = loop_phase(118.0 * (1.0 + 0.05 * (wander(d, 2.0) - 0.5)))
+    hum = (np.sin(ph) + 0.6 * np.sin(2 * ph) + 0.35 * np.sin(3 * ph) + 0.2 * np.sin(5 * ph)) * (0.55 + 0.45 * wander(d, 7.0))
+    strain = sweep(white(d), wander(d, 1.5, 430, 680), "bp", 9.0) * (0.3 + 0.7 * wander(d, 4.0))
+    rush = filt(white(d), "hp", 3000, 2) * (0.6 + 0.4 * wander(d, 11.0))
+    return finish_loop(_stream(d, 1200, 2500, 15.0) + 0.6 * hum / np.std(hum) + 0.5 * strain / np.std(strain) + 0.35 * rush / np.std(rush))
+
+
+@sound("ult_water_slam.wav")
+def ult_water_slam():
+    """The idle arms slap the ground together: a deep wet thud, a few hits apart, and the spray."""
+    d = 0.95
+    b = padded(d)
+    put(b, drive(tone(ramp(0.38, 135, 46)) * decay(0.38, 0.34, 0.001), 2.0), 0.0, 1.0)
+    for k in range(4):    # not quite at once: they are several
+        at = [0.0, 0.018, 0.041, 0.07][k]
+        put(b, filt(white(0.14), "bp", rng.uniform(650, 1300), 0.8) * decay(0.14, 0.1, 0.001), at, 0.85 - 0.15 * k)
+    put(b, sweep(white(0.75), ramp(0.75, 3200, 900), "bp", 0.8) * decay(0.75, 0.55, 0.02), 0.03, 0.5)
+    for _ in range(16):
+        f = rng.uniform(450, 1400)
+        put(b, plip(f, f * 1.9, rng.uniform(0.025, 0.045)), rng.uniform(0.18, 0.85), rng.uniform(0.1, 0.3))
+    return finish_shot(b, d, -13)
+
+
 # ---------------------------------------------------------------- thrown into the air by your own ability
 
 def _launch(d, lo, hi, thump):

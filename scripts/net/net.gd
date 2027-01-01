@@ -33,7 +33,7 @@ const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 const Worn = preload("res://scripts/skins/worn.gd")
 
-const PROTOCOL := 6               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 7               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8

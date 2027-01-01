@@ -316,6 +316,8 @@ func _place_wings(centre: Vector3, flat: Vector3, flap: float) -> void:
 		var y := (up - out * up.dot(out)).normalized()
 		var z := out.cross(y) * s
 		var origin := centre + up * 0.42 + right * s * 0.14 + back * 0.2
+		if p.get("view") != null and p.view.on:
+			origin += _f * 2.2 + right * s * 1.5 - up * 0.5      # first person: the wings beat at the edges of the view
 		var xf := Transform3D(Basis(out, y, z), origin)
 		var wing: MeshInstance3D = _wings[i]
 		wing.global_transform = xf

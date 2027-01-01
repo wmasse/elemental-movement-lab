@@ -62,7 +62,7 @@ func _aim_dir() -> Vector3:
 	var flat = p.flat_forward()
 	# The camera looks slightly down at the character, so bias up and add a dead zone
 	# to make "roughly level" easy to hold.
-	var pit = asin(clampf(d.y, -1.0, 1.0)) + 0.2
+	var pit = asin(clampf(d.y, -1.0, 1.0)) + (0.0 if p.view and p.view.on else 0.2)   # first person: the path goes where you look
 	if absf(pit) < 0.12:
 		pit = 0.0
 	pit = clampf(pit, -max_pitch, max_pitch)

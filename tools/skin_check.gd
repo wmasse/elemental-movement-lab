@@ -208,21 +208,29 @@ const CLIP_JOIN := 0.25               # s: the end melts into the beginning, so 
 ## section -> seconds filmed, seconds of run-up before it, camera round the player [right, up, ahead,
 ## what it looks at above the feet, lens], and true when the camera goes with the player; then how far
 ## in front of the player it is aimed (for things that are built there), and a camera to swing in from
-## over the first 1.6 s. "<section>_<element>" goes before "<section>".
+## over the first 1.6 s. "<section>_<skin id>" goes before "<section>_<element>", and that before "<section>".
 const CLIPS := {
 	"path": [3.0, 0.8, [3.4, 1.7, 2.8, 0.9, 50.0], true], "dash": [1.8, 0.5, [3.3, 1.5, 1.4, 0.95, 50.0], true],
 	"wall": [2.2, 0.0, [6.5, 2.6, -2.6, 1.8, 52.0], false, 3.0], "sheet": [2.4, 0.0, [7.0, 5.0, -2.0, 0.0, 50.0], false, 4.0],
 	"jet": [2.6, 0.7, [4.2, 1.3, 1.8, 0.9, 50.0], true], "hover": [2.4, 0.3, [3.6, 1.0, 2.4, 0.9, 50.0], true],
 	"blast": [1.45, 0.0, [9.0, 2.6, 0.0, 1.9, 54.0], false, -0.6], "burn": [2.0, 0.5, [4.8, 1.6, 2.6, 0.9, 52.0], true],
-	"pillar": [2.2, 0.0, [7.5, 3.2, -0.5, 1.9, 52.0], false, 2.5], "ramp": [2.4, 0.0, [9.5, 4.2, -1.0, 1.4, 52.0], false, 6.0],
+	"pillar": [2.2, 0.0, [12.0, 4.6, -0.5, 3.7, 58.0], false, 2.5], "ramp": [2.4, 0.0, [13.5, 5.4, -1.0, 0.7, 60.0], false, 6.0],
 	"slam": [2.0, 0.0, [7.5, 3.4, 3.0, 1.0, 54.0], true],
 	"jump": [1.8, 0.0, [4.6, 1.4, 1.6, 0.9, 52.0], true], "gust": [2.0, 0.3, [5.4, 1.6, 1.8, 1.0, 52.0], true],
-	"glide": [2.6, 0.9, [4.2, 1.2, 2.2, 0.9, 50.0], true], "updraft": [2.6, 0.0, [13.0, 5.0, -5.0, 4.5, 55.0], false, 9.0],
-	"swing": [2.6, 0.3, [6.0, 1.4, 2.2, 1.4, 54.0], true], "zip": [2.0, 0.1, [5.4, 1.4, 2.0, 1.3, 54.0], true],
-	"geyser": [2.2, 0.0, [6.0, 2.2, 1.6, 1.4, 54.0], true], "puddle": [2.4, 2.2, [6.0, 3.4, 1.0, 0.0, 52.0], false],
+	"glide": [2.6, 0.9, [4.2, 1.2, 2.2, 0.9, 50.0], true], "updraft": [2.6, 0.0, [19.0, 6.5, -4.0, 6.2, 60.0], false, 9.0],
+	"swing": [2.6, 0.3, [6.0, 1.4, 2.2, 1.4, 54.0], true], "zip": [1.4, 0.1, [5.4, 1.4, 2.0, 1.3, 54.0], true],
+	"geyser": [2.2, 0.0, [11.0, 3.4, 2.0, 3.9, 62.0], false], "puddle": [2.4, 2.2, [6.0, 3.4, 1.0, 0.0, 52.0], false],
 	"ult": [3.8, 0.35, [4.4, 1.7, 4.6, 0.9, 54.0], true],
 	"ult_fire": [4.0, 0.35, [6.4, 2.4, 4.6, 1.0, 56.0], true],
+	"ult_water": [3.4, 0.9, [7.0, 2.6, -3.4, 1.6, 64.0], true],
+	"hover_shadow_play": [2.4, 0.3, [5.2, 1.3, 3.4, 0.25, 54.0], true], "blast_shadow_play": [1.45, 0.0, [10.5, 2.8, 0.0, 2.3, 56.0], false, 1.0],
+	"ult_shadow_play": [4.0, 0.35, [7.4, 2.8, 5.2, 1.6, 62.0], true],
+	"jump_thousand_folds": [1.8, 0.0, [5.0, 2.0, 2.4, 0.3, 54.0], true], "glide_thousand_folds": [2.6, 0.9, [0.7, 3.1, -3.3, 0.9, 52.0], true],
+	"updraft_thousand_folds": [2.6, 0.0, [17.0, 5.0, -2.0, 4.2, 56.0], false, 9.0],
+	"ult_air": [3.8, 0.35, [8.0, 4.8, 5.2, 2.3, 72.0], true],
 	"ult_ice": [3.8, 0.35, [1.7, 1.35, 3.3, 1.05, 52.0], true, 0.0, [1.3, 1.9, -2.6]],
+	"pillar_earth": [2.2, 0.0, [12.5, 3.6, 1.5, 3.3, 50.0], false, 1.2], "ramp_earth": [2.4, 0.0, [14.0, 4.6, 2.5, 1.2, 50.0], false, 6.5],
+	"slam_earth": [2.0, 0.0, [10.5, 4.6, 2.0, 0.6, 56.0], true, -2.0], "ult_earth": [3.8, 0.35, [7.6, 3.4, 6.6, 0.3, 56.0], true],
 }
 
 
@@ -240,7 +248,7 @@ func _all_clips() -> void:
 
 
 func _clip(s: String, id: String) -> int:
-	var how: Array = CLIPS.get(s + "_" + el, CLIPS[s])
+	var how: Array = CLIPS.get(s + "_" + id, CLIPS.get(s + "_" + el, CLIPS[s]))
 	var n := int(how[0] * CLIP_FPS)
 	await reset()
 	var dir := "%s/clip_%s_%s" % [out, id, s]
@@ -382,6 +390,10 @@ func _clip_act(s: String, length: float) -> void:
 			await tap("ultimate", 0.1)
 			if el == "ice":
 				hold(["ability_1"])
+			if el == "water":
+				_throw_arms()
+			if el == "air" and player().ult.ult != null and player().ult.ult.get("cyclone") != null:
+				player().ult.ult.cyclone.own_view = false      # seen from outside, not through the eye
 			await wait(1.6)
 			if el == "fire":
 				look(PI * 0.5, -1.25)          # down, for the landing
@@ -584,6 +596,23 @@ func _puddle() -> void:
 
 # ------------------------------------------------------------------ every ultimate
 
+## The water ultimate only moves by throwing: one arm after another, straight ahead, until it ends.
+func _throw_arms() -> void:
+	var u = player().ult.ult
+	while u != null and is_instance_valid(player()) and player().ult.ult == u and player().ult.is_active():
+		if u.bot_hint().ready and u.bot_hint().holding == 0:
+			for pitch in [0.14, 0.05, -0.05, -0.12]:
+				look(PI * 0.5, pitch)
+				var hit: Dictionary = player().aim_ray(u.reach)
+				if not hit.is_empty() and hit.position.distance_to(player().global_position) > 18.0:
+					break
+			hold(["ability_1"])
+			await get_tree().physics_frame
+			await get_tree().physics_frame
+			hold(["ability_1"], false)
+		await get_tree().physics_frame
+
+
 func _ult() -> void:
 	look(PI * 0.5, -0.12 if el != "fire" else -1.0)
 	player().ult.charge = 100.0
@@ -592,9 +621,11 @@ func _ult() -> void:
 	await tap("ultimate", 0.1)
 	if el == "ice":
 		hold(["ability_1"])
+	if el == "water":
+		_throw_arms()
 	await both("ult", 1, 7.0, 2.5, 3.0)
 	for i in range(2, 9):
 		await wait(0.42)
-		await both("ult", i, 7.0 if el != "fire" else 9.0, 2.5, 4.0, 1.0, i == (4 if el != "fire" else 3))
+		await both("ult", i, 7.0 if el != "fire" else 9.0, 2.5, 4.0 if el != "water" else -4.0, 1.0, i == (4 if el != "fire" else 3))
 	hold(["move_forward", "ability_1"], false)
 	await wait(0.3)

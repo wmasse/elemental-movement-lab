@@ -104,6 +104,8 @@ func _fill(i: int) -> void:
 				"show": func(v): return "%d" % int(v)})
 			_row("Camera distance", "slider", "cam_dist", {"lo": 3.0, "hi": 6.5, "step": 0.1,
 				"show": func(v): return "%.1f m" % v})
+			_row("First-person motion", "choice", "view_motion", {"values": Settings.VIEW_MOTIONS,
+				"names": ["Off", "Light", "Full"]})
 			_row("Show frame rate", "toggle", "show_fps")
 			if calls.has("theme"):      # the home screen only: the pause menu cannot show the change
 				var names := []
@@ -123,6 +125,7 @@ func _fill(i: int) -> void:
 				"names": ["Low", "Medium", "High"]})
 			_row("Other players' skin effects", "choice", "skin_fx", {"values": ["full", "simple"],
 				"names": ["Full", "Simple"]})
+			_row("View", "choice", "view", {"values": Settings.VIEWS, "names": ["Third person", "First person"]})
 		2:
 			_row("Master volume", "slider", "vol_master", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})
 			_row("Effects volume", "slider", "vol_sfx", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})

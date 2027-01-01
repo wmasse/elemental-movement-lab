@@ -78,7 +78,8 @@ func _ready() -> void:
 
 	# Game mode. A Node script with `player` and `world` properties.
 	if teach == "" and not "--nomode" in OS.get_cmdline_user_args():
-		mode = load("res://scripts/modes/time_trial.gd").new()
+		# (which one: scripts/modes/modes.gd, the home screen or `-- --mode=<id>`; the time trial by default)
+		mode = load("res://scripts/modes/modes.gd").make()
 		mode.player = player
 		mode.world = world
 		add_child(mode)

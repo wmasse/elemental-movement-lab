@@ -225,10 +225,19 @@ func _ready() -> void:
 ## Centre of the mantle the arms grow from: the small of her back.
 func root_point() -> Vector3:
 	var b: Basis = p.model.global_transform.basis
+	if _first():
+		return p.visual_position() + b * Vector3(0.0, -0.45, -0.9)     # first person: from below the view
 	return p.visual_position() + b * Vector3(0.0, 0.05, 0.3)
 
 
+## Seen through her own eyes: the arms come round from below and the sides into view.
+func _first() -> bool:
+	return p.get("view") != null and p.view.on
+
+
 func _arm_root(a: Arm, centre: Vector3, b: Basis) -> Vector3:
+	if _first():
+		return centre + b * Vector3(a.side * (0.55 + 0.25 * absf(sin(a.ang))), cos(a.ang) * 0.2 - 0.1, 0.0)
 	return centre + b * Vector3(sin(a.ang) * a.side * 0.24, cos(a.ang) * 0.2 - 0.02, 0.1)
 
 
@@ -430,6 +439,7 @@ func update(delta: float, look: Vector3, guard_centre: Vector3) -> void:
 	var fwd := move_dir
 	var rgt := fwd.cross(Vector3.UP).normalized()
 	_haul = maxf(0.0, _haul - dt * 3.2)
+	var first := _first()
 	var alive := 0
 	var grown := 0.0
 	for i in N:
@@ -466,6 +476,8 @@ func update(delta: float, look: Vector3, guard_centre: Vector3) -> void:
 				var back := fwd * -(0.45 + 0.25 * absf(a.fore)) + rgt * a.side * (1.05 + 0.35 * absf(a.fore)) \
 						+ Vector3.UP * (-0.2 + 0.55 * a.fore)
 				var tip := root + rest.lerp(ready, moving).lerp(back, trail) + w * lerpf(0.4, 0.25, trail)
+				if first:
+					tip += look * lerpf(2.6, 2.2, trail) + gright * a.side * 0.9 - Vector3.UP * 0.5
 				var k1 := root + spoke * lerpf(1.1, 0.7, trail) + Vector3.UP * 0.5 * (1.0 - trail)
 				var k2 := tip + Vector3.UP * 0.6 * (1.0 - trail) - (tip - root).normalized() * 0.8
 				_shape(a, root, k1, k2, tip, lerpf(0.5, 0.64, moving) - 0.14 * trail - 0.12 * a.peel, 0, 1.9 + 1.2 * a.peel + 1.6 * trail, nref)
@@ -530,7 +542,9 @@ func update(delta: float, look: Vector3, guard_centre: Vector3) -> void:
 					# it leaves over her shoulder, up and to its own side, so from the camera behind
 					# her the rope is seen running all the way to its hold and not hidden by her
 					var out := c.cross(Vector3.UP)
-					if out.length() > 0.1:
+					if first:
+						k1 += gright * a.side * 0.9 - Vector3.UP * rise
+					elif out.length() > 0.1:
 						k1 += (out.normalized() * a.side * 2.0 + Vector3.UP * 3.2) * a.power * clampf(length / 14.0, 0.25, 1.0) * (1.0 - 0.35 * strain)
 					# and the hold itself beats: a ring turned toward the camera, so the place she is
 					# being hauled to can be read at any distance
@@ -672,7 +686,7 @@ func update(delta: float, look: Vector3, guard_centre: Vector3) -> void:
 
 	# the mantle: a bell of water the arms grow out of
 	_mantle_k = move_toward(_mantle_k, 0.0 if (_retracting or alive == 0) else grown, dt * 4.0)
-	_mantle.visible = _mantle_k > 0.01
+	_mantle.visible = _mantle_k > 0.01 and not first
 	if _mantle.visible:
 		var breathe := 1.0 + 0.05 * sin(_t * 3.1) + 0.1 * _haul
 		var sc := Vector3(0.74, 0.66, 0.6) * _mantle_k * breathe

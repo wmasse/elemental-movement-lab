@@ -115,6 +115,10 @@ const SOUNDS := {
 	"ult_loop_fire": {f = "ult_loop_fire.ogg", vol = -8.0, loop = true, rise = 0.15, out = 0.25, reach = 24.0, far = 200.0},
 	"ult_loop_water": {f = "ult_loop_water.ogg", vol = -9.0, loop = true, rise = 0.4, out = 0.5, reach = 20.0, far = 160.0},
 	"ult_guard": {f = "ult_guard.wav", vol = -6.0, gap = 0.2, reach = 18.0},
+	"ult_water_throw": {f = "ult_water_throw.wav", vol = -7.0, pitch = 0.06, reach = 16.0},             # an arm thrown
+	"ult_water_latch": {f = "ult_water_latch.wav", vol = -6.5, pitch = 0.05, reach = 20.0, far = 180.0},   # it grips
+	"ult_water_haul": {f = "ult_water_haul.ogg", vol = -9.0, loop = true, rise = 0.08, out = 0.18, reach = 16.0, far = 130.0},
+	"ult_water_slam": {f = "ult_water_slam.wav", vol = -6.0, pitch = 0.05, gap = 0.15, reach = 22.0, far = 180.0},
 	"ult_end": {f = "ult_end.wav", vol = -7.0, pitch = 0.0, reach = 20.0},
 	"ult_fire_apex": {f = "ult_fire_apex.wav", vol = -7.0, pitch = 0.0, reach = 24.0, far = 220.0},
 	"ult_fire_dive": {f = "ult_fire_dive.wav", vol = -4.0, pitch = 0.0, prio = 2, reach = 24.0, far = 220.0},

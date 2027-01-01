@@ -19,6 +19,8 @@ func element() -> String:
 
 
 func _eye() -> Vector3:
+	if p.view and p.view.on:      # first person: the ray starts at the eyes
+		return p.global_position + Vector3(0, p.view.eye, 0) + Basis(Vector3.UP, p.yaw) * Vector3.FORWARD * p.view.eye_forward
 	return p.global_position + Vector3(0, 0.7, 0) + Basis(Vector3.UP, p.yaw) * Basis(Vector3.RIGHT, p.pitch) * Vector3(0.7, 0.3, 0)
 
 

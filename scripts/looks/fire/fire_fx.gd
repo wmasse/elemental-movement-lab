@@ -260,6 +260,8 @@ func _points() -> Array:
 			var fs = ch.foot_positions()
 			if fs is Array and fs.size() >= 2:
 				feet = [fs[0], fs[1]]
+	if p.get("view") != null and p.view.on:
+		hands = p.view.hand_positions()      # first person: the hands in view
 	if hands.is_empty():
 		hands = [xf * Vector3(-0.52, 0.12, 0.05), xf * Vector3(0.52, 0.12, 0.05)]
 	if feet.is_empty():
@@ -374,11 +376,14 @@ func update(delta: float) -> void:
 		starve = 1.0 - low * (0.3 + 0.45 * (1.0 if s > 0.35 else 0.0))
 
 	var any := 0.0
+	var first: bool = p.get("view") != null and p.view.on      # first person: small flames, they burn right at the lens
 	for i in 4:
 		var e: Dictionary = _em[i]
 		var target := (hp if i < 2 else fp) * starve
 		var dir: Vector3 = dirs[i]
 		var esize: float = e.size * (foot_size if i >= 2 else 1.0) * (1.0 + 0.12 * fan)
+		if first:
+			esize *= 0.6 if i < 2 else 0.7
 		target *= 1.0 + 0.25 * fan - 0.35 * dim
 		if dim > 0.01:
 			# pressed over sideways, across the way it wants to burn
@@ -717,6 +722,8 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 		var m := _mat(_sh(FireballShader), {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
 				"erode": 0.0, "alpha": s[6], "rise": 0.0, "swirl": 0.0, "rim": s[7]})
 		var mi := _mesh_node(_sphere, m, 2 + i, root)
+		if p.get("view") != null and p.view.on:
+			s[0] *= clampf(p.cam.global_position.distance_to(point) / 9.0, 0.4, 1.0)      # first person: a near blast does not fill the view
 		mi.scale = Vector3.ONE * s[0] * 0.25
 		var end: float = s[5]
 		tw.tween_property(mi, "scale", Vector3.ONE * s[0], 0.3).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)

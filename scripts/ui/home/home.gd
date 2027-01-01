@@ -25,6 +25,7 @@ const ControlsPage = preload("res://scripts/ui/settings/controls_page.gd")
 const Skins = preload("res://scripts/skins/skins.gd")
 const SkinsPage = preload("res://scripts/ui/home/skins_page.gd")
 const Maps = preload("res://scripts/world/maps.gd")
+const Modes = preload("res://scripts/modes/modes.gd")      # game modes: PLAY asks which one
 const Style = preload("res://scripts/style/style.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Tutorial = preload("res://scripts/tutorial/launch.gd")
@@ -42,7 +43,7 @@ const MENU := [
 ##   2  a tall PLAY block on the left, the rest in two short rows beside it
 ##   3  one banner across the screen, PLAY standing taller in its middle
 const MENU_ROW := 1
-const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS",
+const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS", "mode": "GAME MODE",
 	"settings": "SETTINGS", "controls": "CONTROLS"}
 ## Theme A: where the plinth floats over each map and which way the camera looks (degrees).
 const VIEWS := {
@@ -291,6 +292,7 @@ func _open(which: String, focus_back := false) -> void:
 		"together": first = _page_together()
 		"hero": first = _page_hero()
 		"map": first = _page_map()
+		"mode": first = _page_mode()
 		"skins": first = _page_skins()
 		"settings": first = _page_settings()
 		"controls": first = _page_controls()
@@ -493,8 +495,11 @@ func _menu(i: int) -> void:
 		"play":
 			if _offers_tutorial():
 				_open("offer")
+			elif main.dev and not "--pick-mode" in OS.get_cmdline_user_args():
+				_start({})          # automated runs go straight in, as before the mode page existed
 			else:
-				_start({})
+				_mode_then = "play"
+				_open("mode")
 		"tutorial":
 			# The chosen hero's tutorial, always on Sunwash (scripts/tutorial/launch.gd).
 			Settings.put("element", element)
@@ -521,10 +526,53 @@ func _start(net_request: Dictionary) -> void:
 	Boot.start_game(get_tree(), net_request)
 
 
+# ---------------------------------------------------------------- game mode (PLAY asks; Play together has a button)
+
+var _mode_then := "play"      # what picking a mode does: "play" starts the game, "together" goes back to that page
+
+
+func _page_mode() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 560.0, 452.0)
+	var buttons: Array = []
+	var first: Control
+	for id in Modes.ids():
+		var b: Button = kit.button(holder, "", _at(20, 18 + buttons.size() * 70.0), Vector2(510, 62), _pick_mode.bind(id), 19, "card")
+		var shift: float = kit.SKEW * 31.0
+		kit.label(b, Modes.display_name(id).to_upper(), 19, Vector2(22.0 + shift, 6.0))
+		kit.label(b, Modes.line(id), 12, Vector2(22.0 + shift, 34.0), kit.ink(0.68), 470.0)
+		if id == Modes.current_id():
+			kit.label(b, "CHOSEN", 12, Vector2(420.0 + shift, 10.0), Hud.GOOD.darkened(0.25))
+			first = b
+		buttons.append(b)
+	buttons.append(kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _mode_back, 19, "card"))
+	kit.chain(buttons)
+	return first
+
+
+func _pick_mode(id: String) -> void:
+	Modes.select(id)
+	if _mode_then == "together":
+		_open("together")
+	else:
+		_start({})
+
+
+func _mode_back() -> void:
+	if _mode_then == "together":
+		_open("together")
+	else:
+		_back()
+
+
+func _on_mode_button() -> void:
+	_mode_then = "together"
+	_open("mode")
+
+
 # ---------------------------------------------------------------- play together
 
 func _page_together() -> Control:
-	_panel = Rect2(fx + MARGIN, 128.0, 476.0, 430.0)
+	_panel = Rect2(fx + MARGIN, 128.0, 476.0, 480.0)
 	var saved_name := "Player"
 	var cfg := ConfigFile.new()
 	if not main.dev and cfg.load("user://multiplayer.cfg") == OK:
@@ -544,8 +592,10 @@ func _page_together() -> Control:
 	var find: Button = kit.button(holder, "FIND GAMES ON MY NETWORK", _at(22, 228), Vector2(340, 42), _on_browse, 18, "card")
 	_again = kit.label(holder, "", 12, _at(22, 278), kit.ink(0.6), 430.0)
 	_again_text()
-	var back: Button = kit.button(holder, "BACK", _at(22, 370), Vector2(180, 40), _back, 19, "card")
-	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, back])
+	# The host's mode is everybody's (guests are switched to it, like the map).
+	var mode_b: Button = kit.button(holder, "MODE:  " + Modes.display_name(Modes.current_id()).to_upper(), _at(22, 362), Vector2(340, 42), _on_mode_button, 18, "card")
+	var back: Button = kit.button(holder, "BACK", _at(22, 420), Vector2(180, 40), _back, 19, "card")
+	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, mode_b, back])
 	# Side by side pairs: left / right move between the button and its field.
 	for pair in [[host, _port_edit], [join, _addr_edit]]:
 		pair[0].focus_neighbor_right = pair[0].get_path_to(pair[1])
@@ -914,7 +964,7 @@ func _draw_main() -> void:
 	else:
 		_draw_nameplate(_shot.x, 664.0, String(h["name"]).to_upper(), h["title"])
 	# Which map Play starts on.
-	var label := "MAP   " + Maps.display_name(map_id).to_upper()
+	var label := Modes.display_name(Modes.current_id()).to_upper() + "   ·   MAP   " + Maps.display_name(map_id).to_upper()
 	var lw: float = kit.tw(label, 14)
 	if theme_id == "c":
 		kit.text(canvas, Vector2(fx + fw - MARGIN, 64.0), label, 14, kit.ink(0.75), 2)

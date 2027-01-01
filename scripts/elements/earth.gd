@@ -142,7 +142,8 @@ func _pillar() -> void:
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, pos - n * pillar_height * 0.5),
 		size, "earth", 150.0, -1.0, "pillar")
 	Fx.rise(s, pos + n * pillar_height * 0.5, 0.22)
-	EarthFx.cast(p.get_parent(), p.hand_position(), pos)
+	if not (p.view and p.view.on):      # first person: it would cover the view
+		EarthFx.cast(p.get_parent(), p.hand_position(), pos)
 	EarthFx.build_burst(p.get_parent(), pos, n, pillar_width * 0.6)
 	p.fx_event("build", [pos, n, pillar_width * 0.6, Vector3.ZERO, 0.0])
 
@@ -206,6 +207,7 @@ func _ramp() -> void:
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, center - Vector3.UP * 3.0),
 		Vector3(ramp_width, thick, ramp_length), "earth", 150.0, -1.0, "ramp")
 	Fx.rise(s, center, 0.18)
-	EarthFx.cast(p.get_parent(), p.hand_position(), res.position)
+	if not (p.view and p.view.on):
+		EarthFx.cast(p.get_parent(), p.hand_position(), res.position)
 	EarthFx.build_burst(p.get_parent(), res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5)
 	p.fx_event("build", [res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5])

@@ -14,6 +14,11 @@ var held := 0                # ticks the road button has been down without a roa
 var braked := -999           # tick of the last wall put up to stop a glide before a refill
 
 
+## How far above the line of sight the kit lays the road (nothing in first person).
+func tilt() -> float:
+	return 0.0 if p.view and p.view.on else 0.2
+
+
 func element() -> String:
 	return "ice"
 
@@ -51,7 +56,7 @@ func drive() -> void:
 		release("ability_1")
 		press("move_forward")      # lean on the wall: a steep road slides back otherwise
 		release("slide")
-		face(c, -0.2, 3.0)
+		face(c, -tilt(), 3.0)
 		if not p.is_on_floor() and p.air_time > 0.4:
 			hold_until = 0
 		return
@@ -77,7 +82,7 @@ func drive() -> void:
 		want_y = maxf(want_y, minf(_next_need(s + 9.0, next_leg, nxt), g.y + 3.2))
 		var slope := clampf(atan2(want_y - kit.head.y, 5.0), -0.45, 0.45)
 		# the kit tilts the road 0.2 rad above where the camera looks
-		turn(heading_to(c), slope - 0.2, 2.0, 3.0)
+		turn(heading_to(c), slope - tilt(), 2.0, 3.0)
 		# jammed against something on the road: let go and hop over it
 		jam = jam + 1 if hspeed() < 1.5 else 0
 		if jam > 30:
@@ -118,7 +123,7 @@ func drive() -> void:
 			busy()
 			release("move_forward")
 			release("slide")
-			face(c, -0.2)
+			face(c, -tilt())
 			# Still gliding on the end of its own road, away from where the course goes next:
 			# ice does not brake by itself and the glide would end over the edge of the ledge.
 			# The kit's brake is the ice wall (ahead of the glide, so not in the way afterwards).
@@ -134,12 +139,12 @@ func drive() -> void:
 			state = "back for a run-up"
 			var away := Vector3(at.x - g.x, 0, at.z - g.z).normalized()
 			var spot := Vector3(g.x, at.y, g.z) + away * (room + 6.0)
-			face(spot, -0.2, 8.0)
+			face(spot, -tilt(), 8.0)
 			press("move_forward")
 			hop_low_walls()
 			return
 		state = "start road"
-		face(c, -0.2, 8.0)
+		face(c, -tilt(), 8.0)
 		press("move_forward")
 		if yaw_err(c) < 0.3 and p.energy >= 30.0:
 			press("ability_1")

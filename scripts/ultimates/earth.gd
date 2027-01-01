@@ -48,7 +48,10 @@ var swallow_reach := 0.3          # s: built earth this far ahead (at the curren
 var wall_turn := 7.0              # rad/s: meeting a wall, the wave swings round to run along it
 var wall_memory := 0.35           # s the wall is remembered after the last touch (so the steering does not turn back into it)
 var stuck_speed := 3.0            # m/s: slower than this against something ...
-var stuck_time := 0.6             # ... for this long (a dead-end corner), the tide breaks: the ult ends cleanly
+var corner_time := 0.12           # ... for this long (two walls meeting, a low overhang), the wave swings round and out of it ...
+var corner_turn := 14.0           # rad/s of that swing
+var corner_hold := 0.45           # s it then keeps to its way out before he steers again
+var stuck_time := 0.9             # ... and for this long (no way out at all), the tide breaks: the ult ends cleanly
 var ridge_headroom := 0.5         # m of free space needed above a ridge piece: under a build or an arch it is left out
 var smash_ahead := 2.5            # m: ice is shattered around a point this far ahead...
 var smash_radius := 3.6           # ...within this radius
@@ -97,6 +100,9 @@ var _fov := 0.0
 var _wall_n := Vector3.ZERO
 var _wall_t := 0.0
 var _stuck_t := 0.0
+var _out := Vector3.ZERO          # the way out of a corner
+var _out_t := 0.0                 # s left of keeping to it
+var corners := 0                  # times it got out of one (for tests)
 
 
 func title() -> String:
@@ -201,12 +207,15 @@ func physics(delta: float) -> void:
 		want_dir = want_dir.rotated(Vector3.UP, -iv.x * deg_to_rad(strafe_angle))
 	braking = iv.y > 0.5
 	_wall_t -= delta
-	if _wall_t > 0.0 and want_dir.dot(_wall_n) < 0.0:
+	_out_t -= delta
+	if _out_t > 0.0:
+		want_dir = _out
+	elif _wall_t > 0.0 and want_dir.dot(_wall_n) < 0.0:
 		# a wall is there: he can steer along it or away from it, never into it
 		var slid := want_dir - _wall_n * want_dir.dot(_wall_n)
 		want_dir = slid.normalized() if slid.length() > 0.2 else _dir
 	var ang := _dir.signed_angle_to(want_dir, Vector3.UP)
-	var turn_step := steer_rate * delta
+	var turn_step := (corner_turn if _out_t > 0.0 else steer_rate) * delta
 	_dir = _dir.rotated(Vector3.UP, clampf(ang, -turn_step, turn_step))
 	_dir.y = 0.0
 	_dir = _dir.normalized()
@@ -265,7 +274,11 @@ func physics(delta: float) -> void:
 		if wn.length() > 0.3:
 			_wall_n = wn.normalized()
 			_wall_t = wall_memory
-	if _wall_t > 0.0:
+	if _out_t > 0.0:
+		speed = maxf(speed, brake_speed)
+		v.x = _dir.x * speed
+		v.z = _dir.z * speed
+	elif _wall_t > 0.0:
 		var into := _dir.dot(_wall_n)
 		if into < 0.0:
 			var tangent := _dir - _wall_n * into
@@ -283,9 +296,15 @@ func physics(delta: float) -> void:
 			v.x = _dir.x * maxf(speed, brake_speed)
 			v.z = _dir.z * maxf(speed, brake_speed)
 			speed = maxf(speed, brake_speed)
-	# A dead end (a corner, a pocket in the rock): the tide breaks and the ult ends cleanly.
+	# A corner (two walls meeting: along the one is into the other) or a low overhang is not the end
+	# of the ride: the wave swings round and comes out of it. Only with no way out (a pocket in the
+	# rock) does the tide break and the ult end cleanly.
 	var real_speed := Vector2(step.x, step.z).length() / maxf(delta, 0.001)
 	_stuck_t = _stuck_t + delta if (elapsed > 0.4 and real_speed < stuck_speed) else 0.0
+	if _stuck_t > corner_time and _out_t <= 0.0:
+		_out = _way_out()
+		_out_t = corner_hold
+		corners += 1
 	if _stuck_t > stuck_time:
 		p.velocity = v
 		_no_launch = true
@@ -309,6 +328,22 @@ func physics(delta: float) -> void:
 			_since = 0.0
 			_trail.append([_ground, _dir])
 	_raise_ridge()
+
+
+## Out of a corner: away from all the walls he touches together; if it is a roof that stops him,
+## back the way he came.
+func _way_out() -> Vector3:
+	var away := Vector3.ZERO
+	for i in p.get_slide_collision_count():
+		var n: Vector3 = p.get_slide_collision(i).get_normal()
+		if absf(n.y) < 0.6:
+			n.y = 0.0
+			n = n.normalized()
+			if away.dot(n) < 0.9:          # (the same wall is often listed twice)
+				away += n
+	if away.length() < 0.3:
+		return -_dir
+	return away.normalized()
 
 
 ## The ground straight under him, if it is within reach of the wave.

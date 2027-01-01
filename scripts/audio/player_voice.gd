@@ -68,6 +68,7 @@ var _wind_t := [0.0, 0.0]
 var _vy_slow := 0.0               # upward speed, following rises only slowly: shows a sudden kick
 var _fx_at := {}                  # effect event -> audio clock when it last came
 var _ult_loop_name := ""
+var _hauling := false             # an arm of the water ultimate hauls this body
 var _guarding := false
 var _skin = null                  # scripts/skins/: the skin whose sounds this body makes
 
@@ -339,6 +340,25 @@ func _ultimate() -> void:
 	if _ult_loop_name != "":
 		_level(_ult_loop_name, 1.0)
 	_level("ult_loop", 1.0 if on else 0.0, Table.ELEMENT_PITCH.get(_el_name, 1.0))
+	_haul()
+
+
+## The water ultimate hauling: the taut arm, higher the faster it goes.
+func _haul() -> void:
+	var u = null
+	if _ult_on and _el_name == "water":
+		if _remote:
+			var mirror = p.get_node_or_null("UltMirror")
+			u = mirror.get("ult") if mirror != null else null
+		elif p.get("ult") != null:
+			u = p.ult.ult
+	var k: float = u.grip if u != null and "grip" in u else 0.0
+	if k > 0.01:
+		_level("ult_water_haul", k, lerpf(0.88, 1.2, clampf(p.velocity.length() / 55.0, 0.0, 1.0)))
+		_hauling = true
+	elif _hauling:
+		_hauling = false
+		_level("ult_water_haul", 0.0)
 
 
 # ---------------------------------------------------------------- one-shot ability effects

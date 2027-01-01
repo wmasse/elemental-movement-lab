@@ -31,10 +31,13 @@ const DEFAULTS := {
 	"skin_choices": {}, "skin_fx": "full",      # mythic parts per skin; other players' skin effects: full / simple
 	"pad_sens": 1.0, "pad_sens_y": 1.0, "pad_deadzone": 0.15, "pad_vibration": true,
 	"pad_rumble": 1.0, "pad_assist": "light",
+	"view": "third", "view_motion": "light",      # scripts/view/first_person.gd: third / first; off / light / full
 }
 const WINDOW_MODES := ["windowed", "borderless", "fullscreen"]
 const QUALITIES := ["low", "medium", "high"]
 const ASSISTS := ["off", "light", "strong"]
+const VIEWS := ["third", "first"]
+const VIEW_MOTIONS := ["off", "light", "full"]
 const FPS_CAPS := [0, 30, 60, 120, 144, 165, 240]
 const BUSES := ["SFX", "Music", "UI"]      # Master always exists
 
@@ -46,15 +49,18 @@ const ACTIONS := [
 	["ability_1", "Ability 1"], ["ability_2", "Ability 2"],
 	["ability_3", "Ability 3"], ["ability_4", "Ability 4"],
 	["ultimate", "Ultimate"], ["ult_guard", "Ultimate: guard"],
+	["shoot", "Fire pistol"],
 	["respawn", "Respawn"], ["restart_run", "Restart run"],
 	["clear_builds", "Clear builds"], ["toggle_energy", "Infinite energy"],
-	["toggle_help", "Show controls"],
+	["toggle_help", "Show controls"], ["toggle_view", "Switch view"],
 ]
 ## Shown on the home screen for actions whose owner has not created them yet (they are made
 ## when the game starts). Display only: the real default is read from the InputMap.
 const LATE_DEFAULTS := {
 	"ultimate": ["k:%d" % KEY_X], "ult_guard": ["k:%d" % KEY_V],
 	"restart_run": ["k:%d" % KEY_BACKSPACE, "k:%d" % KEY_DELETE], "toggle_help": ["k:%d" % KEY_H],
+	"toggle_view": ["k:%d" % KEY_F5],
+	"shoot": ["m:%d" % MOUSE_BUTTON_XBUTTON1, "k:%d" % KEY_G],      # scripts/modes/inkshot.gd
 }
 
 static var values := {}
@@ -103,6 +109,10 @@ static func boot(dev: bool) -> void:
 	values["pad_rumble"] = clampf(values["pad_rumble"], 0.2, 1.5)
 	if not values["pad_assist"] in ASSISTS:
 		values["pad_assist"] = DEFAULTS["pad_assist"]
+	if not values["view"] in VIEWS:
+		values["view"] = DEFAULTS["view"]
+	if not values["view_motion"] in VIEW_MOTIONS:
+		values["view_motion"] = DEFAULTS["view_motion"]
 	for k in ["vol_master", "vol_sfx", "vol_music"]:
 		values[k] = clampf(values[k], 0.0, 1.0)
 	if not values["window"] in WINDOW_MODES:
@@ -218,7 +228,7 @@ static func apply(key: String) -> void:
 		"pad_deadzone":
 			_apply_deadzone()
 			_to_player(tree)
-		"sens", "fov", "cam_dist", "invert_y", "pad_sens", "pad_sens_y":
+		"sens", "fov", "cam_dist", "invert_y", "pad_sens", "pad_sens_y", "view", "view_motion":
 			_to_player(tree)
 
 
@@ -237,6 +247,8 @@ static func apply_player(p) -> void:
 	p.pad_sens = Vector2(values["pad_sens"], float(values["pad_sens"]) * float(values["pad_sens_y"]))
 	p.pad_invert = bool(values["invert_y"])
 	p.pad_deadzone = float(values["pad_deadzone"])
+	if p.get("view") != null:
+		p.view.read_settings()
 
 
 ## Graphics preset: anti-aliasing and the sun's shadows. "medium" is the look the game ships
@@ -327,6 +339,7 @@ const HUD_KEYS := {
 	"LMB": "ability_1", "RMB": "ability_2", "Q / Shift": "ability_3", "Q": "ability_3", "E": "ability_4",
 	"Space": "jump", "Ctrl / C": "slide", "Ctrl": "slide", "X": "ultimate", "V": "ult_guard",
 	"Backspace": "restart_run", "R": "respawn", "T": "clear_builds", "F": "toggle_energy", "H": "toggle_help",
+	"F5": "toggle_view",
 }
 const HUD_GROUPS := {
 	"WASD": ["move_forward", "move_left", "move_back", "move_right"],
