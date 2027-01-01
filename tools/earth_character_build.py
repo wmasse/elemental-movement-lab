@@ -1,12 +1,20 @@
-# Builds the EARTH hero ("Odo Karst, the Keystone") as a segmented figure and exports
-# assets/characters/earth/earth.glb.
+# Builds the EARTH hero ("Odo Karst, the Keystone") as ONE skinned mesh on ONE armature and
+# exports assets/characters/earth/earth.glb.
 #
-#   blender.exe --background --python tools/earth_character_build.py -- [preview_dir]
+#   blender.exe --background --python tools/earth_character_build.py -- [preview_dir] [--noexport]
 #
 # Blender space: Z up, the character faces +Y, right hand at +X, feet on z = 0.
 # (glTF export turns that into Godot's -Z forward, +X right, +Y up.)
-# Every body part is its own object with its origin at the joint, parented in a hierarchy,
-# and is posed procedurally by scripts/characters/earth_character.gd.
+#
+# Everything is generated from the numbers in this file. Limbs and trunk are continuous lofts
+# with hand-authored (analytic) vertex weights: short smooth blends with extra loops at the
+# elbows, knees, waist and neck. Stone (mask, pauldrons, bracers, maul) is weighted to a single
+# bone so it never bends. Cloth (robe skirt, tabards, sash tails, scarf tails) hangs on chains
+# of bones named c_<chain>_<i>, which scripts/characters/earth_character.gd simulates.
+# No automatic (bone heat) weights: the figure is many overlapping shells, which is exactly
+# the case that method fails on. All bones point straight up with zero roll, so every rest
+# basis is the same and the game can pose them with plain model-space rotations.
+# (The previous rigid, one-object-per-part model is kept as earth_character_rigid_backup.glb.)
 import bpy, bmesh, math, os, sys
 from math import sin, cos, pi, radians
 from mathutils import Vector, Matrix
@@ -14,7 +22,7 @@ from mathutils import Vector, Matrix
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, "..", "assets", "characters", "earth", "earth.glb"))
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-PREVIEW_DIR = argv[0] if argv else None
+PREVIEW_DIR = argv[0] if argv and not argv[0].startswith("--") else None
 
 # ------------------------------------------------------------------ palette (flat colours)
 COLORS = {
@@ -289,62 +297,124 @@ def linspace(a, b, n):
     return [lerp(a, b, i / (n - 1)) for i in range(n)]
 
 
-# ------------------------------------------------------------------ parts
-PARTS = {}
+# ------------------------------------------------------------------ skeleton + weights
+BONES = []          # (name, head, parent)
+BIDX = {}
+
+
+def bone(name, head, parent):
+    BIDX[name] = len(BONES)
+    BONES.append((name, Vector(head), parent))
+
+
+def sm(a, b, x):
+    t = min(1.0, max(0.0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def chain_w(prefix, n, s, root, soft=0.35):
+    """Weights along a chain of n bones for position s in 0..n (bone i covers i..i+1)."""
+    if s <= 0:
+        return {root: 0.5, prefix + "_0": 0.5} if s > -1e-6 else {root: 1.0}
+    b = min(int(s), n - 1)
+    f = s - b
+    cur = "%s_%d" % (prefix, b)
+    if f < soft:
+        o = 0.5 * (1 - f / soft)
+        prev = root if b == 0 else "%s_%d" % (prefix, b - 1)
+        return {cur: 1 - o, prev: o}
+    if f > 1 - soft and b < n - 1:
+        o = 0.5 * (f - (1 - soft)) / soft
+        return {cur: 1 - o, "%s_%d" % (prefix, b + 1): o}
+    return {cur: 1.0}
+
+
+def w_trunk(co):
+    a = sm(0.95, 1.06, co.z)
+    b = sm(1.13, 1.29, co.z)
+    return {"pelvis": 1 - a, "spine": a * (1 - b), "chest": a * b}
+
+
+def w_neck(co):
+    t = sm(1.42, 1.50, co.z)
+    return {"chest": 1 - t, "head": t}
+
+
+def w_arm(tag):
+    def f(co):
+        t = sm(1.045, 1.125, co.z)
+        return {"upperarm_" + tag: t, "forearm_" + tag: 1 - t}
+    return f
+
+
+def w_leg(tag):
+    def f(co):
+        k = sm(0.425, 0.515, co.z)
+        a = sm(0.05, 0.11, co.z)
+        return {"thigh_" + tag: k, "shin_" + tag: (1 - k) * a, "foot_" + tag: (1 - k) * (1 - a)}
+    return f
+
+
+def w_strip(name, z0, z1, root, n=3):
+    return lambda co: chain_w("c_" + name, n, (z0 - co.z) / (z0 - z1) * n, root)
+
+
+def fixed(wfn, point):
+    w = wfn(Vector(point))
+    return lambda co: w
+
+
+def strip_bones(name, path, root, n=3):
+    """path(t) -> point for t in 0..1 from the hinge to the tip."""
+    for i in range(n):
+        bone("c_%s_%d" % (name, i), path(i / n), root if i == 0 else "c_%s_%d" % (name, i - 1))
+
+
+# ------------------------------------------------------------------ mesh collection
+FINAL = None
+DL = None
+MAT_NAMES = []
 TRIS = 0
 
 
+def commit(bm, material, smooth, weight):
+    """Append a piece to the one final mesh. weight: bone name or fn(co) -> {bone: weight}."""
+    global TRIS
+    me = bpy.data.meshes.new("piece")
+    bm.to_mesh(me)
+    bm.free()
+    nv, nf = len(FINAL.verts), len(FINAL.faces)
+    FINAL.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    FINAL.verts.ensure_lookup_table()
+    FINAL.faces.ensure_lookup_table()
+    for v in FINAL.verts[nv:]:
+        w = {weight: 1.0} if isinstance(weight, str) else weight(v.co)
+        items = sorted(((b, x) for b, x in w.items() if x > 0.004), key=lambda kv: -kv[1])[:4]
+        tot = sum(x for _, x in items)
+        assert tot > 0
+        for b, x in items:
+            v[DL][BIDX[b]] = x / tot
+    for f in FINAL.faces[nf:]:
+        mname = material(f.calc_center_median()) if callable(material) else material
+        if mname not in MAT_NAMES:
+            MAT_NAMES.append(mname)
+        f.material_index = MAT_NAMES.index(mname)
+        f.smooth = smooth
+        TRIS += len(f.verts) - 2
+
+
 class Part:
-    def __init__(self, name, origin, parent=None):
-        self.name = name
-        self.origin = Vector(origin)
-        self.parent = parent
-        self.pieces = []
-        self.obj = None
-        self.scale = None   # (center, factor) applied to the finished mesh
-        PARTS[name] = self
+    """A group of pieces sharing a default weight and an optional scale about a point."""
 
-    def add(self, bm, material, smooth=True):
-        self.pieces.append((bm, material, smooth))
-        return self
+    def __init__(self, weight, scale=None):
+        self.weight = weight
+        self.scale = scale
 
-    def finish(self):
-        global TRIS
-        final = bmesh.new()
-        names = []
-        for bm, material, smooth in self.pieces:
-            me = bpy.data.meshes.new("piece")
-            bm.to_mesh(me)
-            bm.free()
-            before = len(final.faces)
-            final.from_mesh(me)
-            bpy.data.meshes.remove(me)
-            final.faces.ensure_lookup_table()
-            for f in final.faces[before:]:
-                mname = material(f.calc_center_median()) if callable(material) else material
-                if mname not in names:
-                    names.append(mname)
-                f.material_index = names.index(mname)
-                f.smooth = smooth
+    def add(self, bm, material, smooth=True, weight=None):
         if self.scale:
-            scaled(final, self.scale[0], self.scale[1])
-        bmesh.ops.translate(final, verts=final.verts[:], vec=-self.origin)
-        bmesh.ops.triangulate(final, faces=final.faces[:])
-        TRIS += len(final.faces)
-        print('PART', self.name, len(final.faces))
-        mesh = bpy.data.meshes.new(self.name)
-        final.to_mesh(mesh)
-        final.free()
-        for nme in names:
-            mesh.materials.append(mat(nme))
-        ob = bpy.data.objects.new(self.name, mesh)
-        bpy.context.scene.collection.objects.link(ob)
-        if self.parent:
-            ob.parent = self.parent.obj
-            ob.location = self.origin - self.parent.origin
-        else:
-            ob.location = self.origin
-        self.obj = ob
+            scaled(bm, self.scale[0], self.scale[1])
+        commit(bm, material, smooth, weight or self.weight)
         return self
 
 
@@ -361,8 +431,11 @@ WRI_Z = 0.80
 TORSO_ROWS = [  # z, rx, ry, dy
     (0.93, 0.150, 0.110, 0.0),
     (0.97, 0.200, 0.150, 0.0),
+    (1.01, 0.205, 0.155, 0.0),
     (1.05, 0.210, 0.160, 0.0),
+    (1.10, 0.226, 0.170, 0.003),
     (1.15, 0.245, 0.180, 0.005),
+    (1.20, 0.266, 0.191, 0.009),
     (1.25, 0.285, 0.200, 0.012),
     (1.33, 0.300, 0.195, 0.010),
     (1.385, 0.280, 0.165, 0.0),
@@ -370,6 +443,10 @@ TORSO_ROWS = [  # z, rx, ry, dy
     (1.47, 0.070, 0.070, -0.005),
 ]
 TORSO_P = 2.7
+
+SK_Z0, SK_Z1 = 0.985, 0.515      # robe skirt: hinge line and hem
+SK_N = 8                          # chains round the skirt
+SK_LINKS = 3
 
 
 def torso_front_y(x, z):
@@ -379,67 +456,113 @@ def torso_front_y(x, z):
     return dy + ry * (1 - k ** TORSO_P) ** (1 / TORSO_P)
 
 
-def build():
-    root = Part("Earth", (0, 0, 0))
-    # tiny hidden marker so the root is a real mesh node with a stable name
-    root.add(hexprism(0.01, 0.01, 0.01), "trousers").finish()
-    place_root = root
+def skirt_pt(a, v, off=0.0, shrink=0.0):
+    """a: angle round the body (0 = his right, 90 deg = front). v: 0 hinge .. 1 hem."""
+    rx = lerp(0.228, 0.365, v ** 0.85) - shrink
+    ry = lerp(0.180, 0.305, v ** 0.85) - shrink
+    wave = 1.0 + 0.035 * v * sin(a * 5.0)
+    z = lerp(SK_Z0, SK_Z1, v)
+    d = Vector((cos(a), sin(a), 0))
+    return Vector((rx * wave * cos(a), ry * wave * sin(a), z)) + d * off
 
-    # ============================================================ PELVIS
-    pelvis = Part("Pelvis", (0, 0, 0.93), place_root)
-    pelvis.add(subsurf(zloft(0, 0, [(1.00, 0.20, 0.15), (0.92, 0.215, 0.165), (0.84, 0.205, 0.16),
-                                    (0.78, 0.14, 0.12)], p=2.6)), "trousers")
+
+def w_skirt(chains, centre):
+    """Weights for one skirt panel hanging on `chains` (chain numbers, 45 degrees apart)."""
+    def f(co):
+        v = (SK_Z0 - co.z) / (SK_Z0 - SK_Z1)
+        a = math.atan2(co.y * 1.23, co.x)
+        a = centre + (a - centre + pi) % (2 * pi) - pi          # unwrap round the panel's middle
+        g = (a - chains[0] * pi / 4) / (pi / 4)
+        g = min(max(g, 0.0), len(chains) - 1.0)
+        i0 = min(int(g), len(chains) - 1)
+        t = g - i0
+        out = {}
+        for k, wt in ((chains[i0], 1 - t), (chains[min(i0 + 1, len(chains) - 1)], t)):
+            if wt <= 0:
+                continue
+            for b, x in chain_w("c_sk%d" % k, SK_LINKS, v * SK_LINKS, "pelvis").items():
+                out[b] = out.get(b, 0.0) + x * wt
+        return out
+    return f
+
+
+def skeleton():
+    bone("pelvis", (0, 0, 0.93), None)
+    bone("spine", (0, 0, 1.0), "pelvis")
+    bone("chest", (0, 0, 1.20), "spine")
+    bone("head", (0, 0, 1.47), "chest")
+    bone("maul", (0, -0.22, 1.20), "chest")
+    for s, tag in ((1, "R"), (-1, "L")):
+        sx, lx = s * SHO_X, s * LEG_X
+        bone("pauldron_" + tag, (sx, 0, SHO_Z + 0.03), "chest")
+        bone("upperarm_" + tag, (sx, 0, SHO_Z), "chest")
+        bone("forearm_" + tag, (sx, 0, ELB_Z), "upperarm_" + tag)
+        bone("hand_" + tag, (sx, 0, WRI_Z), "forearm_" + tag)
+        bone("thigh_" + tag, (lx, 0, HIP_Z), "pelvis")
+        bone("shin_" + tag, (lx, 0, KNEE_Z), "thigh_" + tag)
+        bone("foot_" + tag, (lx, 0, ANKLE_Z), "shin_" + tag)
+    for k in range(SK_N):
+        a = 2 * pi * k / SK_N
+        strip_bones("sk%d" % k, lambda t, a=a: skirt_pt(a, t), "pelvis", SK_LINKS)
+    strip_bones("tabf", lambda t: Vector((0, lerp(0.215, 0.335, t ** 0.85), lerp(0.975, 0.44, t))), "pelvis")
+    strip_bones("tabb", lambda t: Vector((0, -lerp(0.215, 0.335, t ** 0.85), lerp(0.975, 0.47, t))), "pelvis")
+    strip_bones("sash", lambda t: Vector((0.085 + 0.02 * t, lerp(0.215, 0.325, t), lerp(0.985, 0.53, t))), "pelvis")
+    strip_bones("scarf", lambda t: Vector((0.085, lerp(-0.15, -0.245, min(1.0, t * 2)), lerp(1.42, 0.93, t))), "chest")
+
+
+def build():
+    # ============================================================ PELVIS + TRUNK
+    trunk = Part(w_trunk)
+    trunk.add(subsurf(zloft(0, 0, [(1.00, 0.20, 0.15), (0.92, 0.215, 0.165), (0.84, 0.205, 0.16),
+                                   (0.78, 0.14, 0.12)], p=2.6)), "trousers")
     # wide sash, wrapped twice with rope, knotted at the front right
-    pelvis.add(subsurf(zloft(0, 0, [(0.945, 0.20, 0.15), (0.955, 0.245, 0.19), (1.0, 0.255, 0.20),
-                                    (1.045, 0.245, 0.19), (1.055, 0.20, 0.15)], p=2.6)), "sash")
+    trunk.add(subsurf(zloft(0, 0, [(0.945, 0.20, 0.15), (0.955, 0.245, 0.19), (1.0, 0.255, 0.20),
+                                   (1.045, 0.245, 0.19), (1.055, 0.20, 0.15)], p=2.6)), "sash")
     for z in (0.982, 1.018):
         pts = [(0.262 * cos(a), 0.207 * sin(a), z) for a in linspace(0, 2 * pi, 17)[:-1]]
-        pelvis.add(tube(pts, 0.013, n=5, sub=1, closed=True), "rope")
+        trunk.add(tube(pts, 0.013, n=5, sub=1, closed=True), "rope")
     knot = (0.085, 0.205, 1.0)
-    pelvis.add(subsurf(zloft(knot[0], knot[1], [(0.955, 0.02, 0.015), (0.975, 0.05, 0.035), (1.0, 0.06, 0.042),
-                                                (1.025, 0.05, 0.035), (1.045, 0.02, 0.015)], n=8)), "sash")
-    pelvis.finish()
+    trunk.add(subsurf(zloft(knot[0], knot[1], [(0.955, 0.02, 0.015), (0.975, 0.05, 0.035), (1.0, 0.06, 0.042),
+                                               (1.025, 0.05, 0.035), (1.045, 0.02, 0.015)], n=8)), "sash",
+              weight=fixed(w_trunk, knot))
 
-    # ============================================================ TORSO
-    torso = Part("Torso", (0, 0, 1.0), pelvis)
-
-    torso.add(subsurf(zloft(0, 0, TORSO_ROWS, p=TORSO_P)), "robe")
+    trunk.add(subsurf(zloft(0, 0, TORSO_ROWS, p=TORSO_P)), "robe")
 
     # cream under-shirt showing in the V of the wrap robe
     def under_fn(u, v, off):
         z = lerp(1.165, 1.45, v)
         x = u * (z - 1.13) * 0.40
         return Vector((x, torso_front_y(x, z) + 0.001 + off, z))
-    torso.add(sheet(under_fn, linspace(-1, 1, 7), linspace(0, 1, 6), 0.02), "under")
+    trunk.add(sheet(under_fn, linspace(-1, 1, 7), linspace(0, 1, 6), 0.02), "under")
     # crossed lapels, broad ochre bands, left over right
     for s in (1, -1):
         pts = []
-        for t in linspace(0, 1, 7):
+        for t in linspace(0, 1, 9):
             z = lerp(1.45, 1.05, t)
             x = s * lerp(0.135, -0.085 if s < 0 else -0.06, t)
             pts.append((x, torso_front_y(x, z) + (0.003 if s > 0 else 0.011), z))
-        torso.add(ribbon(pts, 0.062, 0.010, radial(), sub=3, embed=0.022), "robe_trim")
+        trunk.add(ribbon(pts, 0.062, 0.010, radial(), sub=3, embed=0.022), "robe_trim")
     # neck
-    torso.add(zloft(0, -0.005, [(1.40, 0.062, 0.062), (1.50, 0.058, 0.058)], n=10, p=2), "skin")
-    # heavy rolled cowl around the neck, two coils
-    for (rx, ry, z0, dip, r) in ((0.185, 0.150, 1.405, 0.040, 0.050), (0.135, 0.118, 1.455, 0.030, 0.050)):
+    trunk.add(zloft(0, -0.005, [(1.40, 0.062, 0.062), (1.45, 0.060, 0.060), (1.50, 0.058, 0.058)], n=10, p=2),
+              "skin", weight=w_neck)
+    # heavy rolled cowl around the neck, two coils; the upper one gives a little with the head
+    for (rx, ry, z0, dip, r, hw) in ((0.185, 0.150, 1.405, 0.040, 0.050, 0.0), (0.135, 0.118, 1.455, 0.030, 0.050, 0.22)):
         pts = []
         for a in linspace(0, 2 * pi, 15)[:-1]:
             pts.append((rx * cos(a), -0.01 + ry * sin(a), z0 - dip * sin(a)))
-        torso.add(tube(pts, r, n=7, sub=1, closed=True), "cowl")
-    torso.finish()
+        trunk.add(tube(pts, r, n=7, sub=1, closed=True), "cowl",
+                  weight=(lambda co, hw=hw: {"chest": 1 - hw, "head": hw}))
 
     # scarf tails down the back
-    tails = Part("ScarfTails", (0, -0.15, 1.42), torso)
+    w_scarf = w_strip("scarf", 1.42, 0.93, "chest")
     for cx, zend, w in ((0.125, 1.02, 0.075), (0.045, 0.93, 0.065)):
         pts = [(cx * 0.6, -0.13, 1.44), (cx * 0.8, -0.215, 1.36), (cx, -0.245, 1.24),
                (cx + 0.01, -0.238, 1.10), (cx + 0.015, -0.245, zend)]
-        tails.add(ribbon(pts, w, 0.012, lambda p: (0, -1, 0.0), sub=3, embed=0.006,
-                         width_fn=lambda t: 0.8 + 0.45 * t), "cowl")
-    tails.finish()
+        trunk.add(ribbon(pts, w, 0.012, lambda p: (0, -1, 0.0), sub=3, embed=0.006,
+                         width_fn=lambda t: 0.8 + 0.45 * t), "cowl", weight=w_scarf)
 
     # ============================================================ HEAD
-    head = Part("Head", (0, 0, 1.47), torso)
+    head = Part("head")
     # hood
     head.add(subsurf(zloft(0, -0.012, [(1.47, 0.080, 0.085), (1.52, 0.118, 0.124), (1.60, 0.134, 0.144, -0.004),
                                        (1.69, 0.134, 0.146, -0.008), (1.76, 0.112, 0.130, -0.016),
@@ -507,13 +630,12 @@ def build():
     pts += [mask_pt(u, 1.01, -0.016) for u in linspace(-0.8, 0.8, 5)]
     pts += [mask_pt(1.0, v, -0.016) for v in linspace(0.98, 0.02, 6)]
     head.add(tube(pts, 0.024, n=6, sub=1), "cowl")
-    head.finish()
 
     # ============================================================ ARMS
     for s, tag in ((1, "R"), (-1, "L")):
         sx = s * SHO_X
-        # pauldron: stacked hexagonal stone plates
-        pd = Part("Pauldron_" + tag, (sx, 0, SHO_Z + 0.03), torso)
+        # pauldron: stacked hexagonal stone plates (rigid: one bone)
+        pd = Part("pauldron_" + tag, ((s * 0.31, 0, 1.36), 0.9))
         tilt = s * radians(38)
         base = Vector((s * 0.325, 0, 1.385))
         axis = Vector((sin(tilt), 0, cos(tilt)))
@@ -528,26 +650,26 @@ def build():
         axis2 = Vector((sin(tilt2), 0, cos(tilt2)))
         pd.add(place(bevel(hexprism(0.150, 0.110, 0.040), 0.005), base2, "Y", tilt2), "stone_light", smooth=False)
         pd.add(place(hexprism(0.158, 0.158, 0.016), base2 - axis2 * 0.016, "Y", tilt2), "stone_dark", smooth=False)
-        pd.scale = ((s * 0.31, 0, 1.36), 0.9)
-        pd.finish()
 
-        ua = Part("UpperArm_" + tag, (sx, 0, SHO_Z), torso)
-        ua.add(subsurf(zloft(sx, 0, [(1.41, 0.05, 0.05), (1.375, 0.090, 0.092), (1.30, 0.096, 0.100),
-                                     (1.22, 0.084, 0.088), (1.14, 0.074, 0.078), (1.085, 0.068, 0.070),
-                                     (1.05, 0.045, 0.045)], n=10, p=2.2)), "skin")
+        # one continuous arm from the shoulder ball to the wrist; the forearm is a heavy 13% wider
+        F = 1.13
+        arm = Part(w_arm(tag))
+        arm.add(subsurf(zloft(sx, 0, [(1.41, 0.05, 0.05), (1.375, 0.090, 0.092), (1.30, 0.096, 0.100),
+                                      (1.22, 0.084, 0.088), (1.15, 0.076, 0.080), (1.115, 0.074, 0.078),
+                                      (1.085, 0.076, 0.079), (1.055, 0.082, 0.085),
+                                      (1.02, 0.086 * F, 0.090 * F), (0.93, 0.074 * F, 0.076 * F),
+                                      (0.85, 0.058 * F, 0.058 * F), (0.80, 0.050 * F, 0.048 * F),
+                                      (0.775, 0.036 * F, 0.036 * F)], n=10, p=2.2)),
+                lambda c: "skin" if c.z > 1.045 else "wrap")
         # short flared sleeve
+        ua = Part("upperarm_" + tag)
         ua.add(subsurf(loft([ring((sx, 0, 1.42), 0.06, 0.06, n=10), ring((sx, 0, 1.40), 0.105, 0.108, n=10),
                              ring((sx, 0, 1.30), 0.116, 0.120, n=10), ring((sx + s * 0.006, 0, 1.215), 0.124, 0.128, n=10),
                              ring((sx + s * 0.006, 0, 1.222), 0.100, 0.104, n=10), ring((sx, 0, 1.30), 0.092, 0.096, n=10)])),
                lambda c: "robe_trim" if c.z < 1.245 else "robe")
-        ua.finish()
 
-        fa = Part("Forearm_" + tag, (sx, 0, ELB_Z), ua)
-        fa.add(subsurf(zloft(sx, 0, [(1.125, 0.05, 0.05), (1.085, 0.072, 0.074), (1.02, 0.086, 0.090),
-                                     (0.93, 0.074, 0.076), (0.85, 0.058, 0.058), (0.80, 0.050, 0.048),
-                                     (0.775, 0.036, 0.036)], n=10, p=2.2)),
-               lambda c: "skin" if c.z > 1.045 else "wrap")
-        # hexagonal stone bracer with rim bands and a teal inlay on the outside
+        # hexagonal stone bracer with rim bands and a teal inlay on the outside (rigid)
+        fa = Part("forearm_" + tag, ((sx, 0, ELB_Z), (F, F, 1.0)))
         h30 = pi / 6
         br = loft([ring((sx, 0, 1.030), 0.090, 0.090, n=6, p=2, start=h30),
                    ring((sx, 0, 1.022), 0.122, 0.122, n=6, p=2, start=h30),
@@ -562,14 +684,12 @@ def build():
                "teal", smooth=False)
         fa.add(place(hexprism(0.054, 0.054, 0.006, start=h30), (sx + s * (ap - 0.004), 0, 0.935), "Y", s * pi / 2),
                "stone_dark", smooth=False)
-        fa.scale = ((sx, 0, ELB_Z), (1.13, 1.13, 1.0))
-        fa.finish()
 
         # big wrapped fist
-        hd = Part("Hand_" + tag, (sx, 0, WRI_Z), fa)
+        hd = Part("hand_" + tag, ((sx, 0, WRI_Z), 1.24))
         hd.add(subsurf(zloft(sx, 0, [(0.815, 0.040, 0.036), (0.785, 0.056, 0.052), (0.74, 0.066, 0.064),
                                      (0.69, 0.070, 0.068), (0.655, 0.066, 0.064), (0.640, 0.058, 0.056)], n=10, p=3.0)),
-               lambda c: "wrap" if c.z > 0.71 else "skin")
+               lambda c: "wrap" if c.z > 0.73 else "skin")
         for i, fy in enumerate((0.045, 0.015, -0.015, -0.045)):
             ln = 1.0 - 0.06 * abs(i - 1)
             pts = [(sx + s * 0.058, fy, 0.735), (sx + s * 0.076, fy, 0.700), (sx + s * 0.066 * ln, fy, 0.655),
@@ -578,31 +698,27 @@ def build():
         pts = [(sx - s * 0.035, 0.050, 0.765), (sx - s * 0.010, 0.074, 0.730), (sx + s * 0.025, 0.078, 0.690),
                (sx + s * 0.040, 0.070, 0.665)]
         hd.add(tube(pts, lambda t: 0.023 - 0.004 * t, n=5, sub=2), "skin")
-        hd.scale = ((sx, 0, WRI_Z), 1.24)
-        hd.finish()
 
     # ============================================================ LEGS
     for s, tag in ((1, "R"), (-1, "L")):
         lx = s * LEG_X
-        th = Part("Thigh_" + tag, (lx, 0, HIP_Z), pelvis)
-        th.add(subsurf(zloft(lx, 0, [(0.91, 0.07, 0.07), (0.85, 0.108, 0.112), (0.73, 0.124, 0.130),
-                                     (0.60, 0.122, 0.128), (0.51, 0.104, 0.108), (0.465, 0.090, 0.092),
-                                     (0.43, 0.06, 0.06)], n=10, p=2.3)), "trousers")
-        th.finish()
-
-        sh = Part("Shin_" + tag, (lx, 0, KNEE_Z), th)
-        sh.add(subsurf(zloft(lx, 0, [(0.505, 0.06, 0.06), (0.47, 0.094, 0.096), (0.41, 0.106, 0.112, -0.006),
-                                     (0.355, 0.094, 0.100, -0.006), (0.325, 0.070, 0.074, -0.004),
-                                     (0.22, 0.066, 0.070, -0.006), (0.12, 0.056, 0.058), (0.07, 0.052, 0.054),
-                                     (0.045, 0.035, 0.035)], n=10, p=2.3)),
-               lambda c: "trousers" if c.z > 0.332 else "wrap")
+        # one continuous leg: baggy trousers gathered into the shin wraps, extra loops at the knee
+        leg = Part(w_leg(tag))
+        leg.add(subsurf(zloft(lx, 0, [(0.91, 0.07, 0.07), (0.85, 0.108, 0.112), (0.73, 0.124, 0.130),
+                                      (0.60, 0.122, 0.128), (0.535, 0.110, 0.115), (0.50, 0.102, 0.107, 0.003),
+                                      (0.47, 0.100, 0.104, 0.004), (0.44, 0.102, 0.107, 0.0),
+                                      (0.41, 0.106, 0.112, -0.006),
+                                      (0.355, 0.094, 0.100, -0.006), (0.325, 0.070, 0.074, -0.004),
+                                      (0.22, 0.066, 0.070, -0.006), (0.12, 0.056, 0.058), (0.07, 0.052, 0.054),
+                                      (0.045, 0.035, 0.035)], n=10, p=2.3)),
+                lambda c: "trousers" if c.z > 0.332 else "wrap")
+        sh = Part("shin_" + tag)
         for z, r in ((0.285, 0.070), (0.215, 0.068), (0.145, 0.060)):
             pts = [(lx + r * cos(a), -0.004 + (r + 0.003) * sin(a), z + s * 0.014 * cos(a + 0.6)) for a in
                    linspace(0, 2 * pi, 11)[:-1]]
             sh.add(tube(pts, 0.006, n=4, sub=1, closed=True), "wrap_dark")
-        sh.finish()
 
-        ft = Part("Foot_" + tag, (lx, 0, ANKLE_Z), sh)
+        ft = Part("foot_" + tag, ((lx, 0, 0.0), (1.14, 1.12, 1.1)))
         rows = [(-0.090, 0.028, 0.028, 0.052), (-0.065, 0.050, 0.046, 0.064), (0.0, 0.058, 0.058, 0.076),
                 (0.07, 0.066, 0.042, 0.064), (0.14, 0.076, 0.032, 0.056), (0.195, 0.074, 0.026, 0.052),
                 (0.225, 0.052, 0.017, 0.046)]
@@ -615,34 +731,21 @@ def build():
             pts = [(lx - 0.084, y, 0.022), (lx - 0.070, y, hgt * 0.72), (lx, y, hgt), (lx + 0.070, y, hgt * 0.72),
                    (lx + 0.084, y, 0.022)]
             ft.add(tube(pts, 0.011, n=5, sub=2), "rope")
-        ft.scale = ((lx, 0, 0.0), (1.14, 1.12, 1.1))
-        ft.finish()
 
-    # ============================================================ ROBE SKIRT (four swinging panels)
-    def skirt_fn(a0, a1, shrink=0.0):
+    # ============================================================ ROBE SKIRT
+    # four overlapping panels as tailored (front, back, and two narrower ones tucked under at the
+    # sides), so the legs can split them; each hangs on chains of three bones and bends like cloth
+    def skirt_fn(a0, a1, shrink):
         def fn(u, v, off):
-            a = lerp(a0, a1, (u + 1) * 0.5)
-            rx = lerp(0.228, 0.365, v ** 0.85) - shrink
-            ry = lerp(0.180, 0.305, v ** 0.85) - shrink
-            wave = 1.0 + 0.035 * v * sin(a * 5.0)
-            z = lerp(0.985, 0.515, v)
-            d = Vector((cos(a), sin(a), 0))
-            return Vector((rx * wave * cos(a), ry * wave * sin(a), z)) + d * off
+            return skirt_pt(lerp(a0, a1, (u + 1) * 0.5), v, off, shrink)
         return fn
 
-    def skirt_mat(c):
-        return "robe_trim" if c.z < 0.565 else "robe"
-
-    us9, vs6 = linspace(-1, 1, 7), linspace(0, 1, 5)
-    for name, a0, a1, shrink in (("Skirt_F", radians(22), radians(158), 0.0),
-                                 ("Skirt_B", radians(202), radians(338), 0.0),
-                                 ("Skirt_R", radians(-40), radians(40), 0.016),
-                                 ("Skirt_L", radians(140), radians(220), 0.016)):
-        am = (a0 + a1) * 0.5
-        origin = (0.228 * cos(am), 0.180 * sin(am), 0.985)
-        sk = Part(name, origin, pelvis)
-        sk.add(subsurf(sheet(skirt_fn(a0, a1, shrink), us9, vs6, 0.014)), skirt_mat)
-        sk.finish()
+    vs_sk = linspace(0, 1, 6)
+    for a0, a1, shrink, nu, chains in ((22, 158, 0.0, 9, (1, 2, 3)), (202, 338, 0.0, 9, (5, 6, 7)),
+                                       (-40, 40, 0.016, 6, (0,)), (140, 220, 0.016, 6, (4,))):
+        Part(w_skirt(chains, radians((a0 + a1) * 0.5))).add(
+            subsurf(sheet(skirt_fn(radians(a0), radians(a1), shrink), linspace(-1, 1, nu), vs_sk, 0.014)),
+            lambda c: "robe_trim" if c.z < 0.565 else "robe")
 
     # front tabard: dusty rose with ochre border and a teal hex
     def tab_fn(sign, w0, w1, drop):
@@ -657,35 +760,36 @@ def build():
             return Vector((x, sign * (y + off), z))
         return fn
 
-    tf = Part("Tabard_F", (0, 0.215, 0.975), pelvis)
-    tf.add(subsurf(sheet(tab_fn(1, 0.085, 0.110, 0.44), linspace(-1, 1, 7), linspace(0, 1, 6), 0.012)),
+    w_tf = w_strip("tabf", 0.975, 0.44, "pelvis")
+    tf = Part(w_tf)
+    tf.add(subsurf(sheet(tab_fn(1, 0.085, 0.110, 0.44), linspace(-1, 1, 7), linspace(0, 1, 8), 0.012)),
            lambda c: "robe_trim" if (abs(c.x) > 0.072 + 0.02 * (0.975 - c.z) or c.z < 0.50) else "cowl")
+    hexw = fixed(w_tf, (0, 0.3, 0.70))
     tf.add(place(hexprism(0.050, 0.044, 0.010, start=pi / 6), (0, 0.297, 0.70), "X", -pi / 2 - 0.25), "teal",
-           smooth=False)
+           smooth=False, weight=hexw)
     tf.add(place(hexprism(0.066, 0.066, 0.005, start=pi / 6), (0, 0.297, 0.70), "X", -pi / 2 - 0.25), "robe_trim",
-           smooth=False)
-    tf.finish()
+           smooth=False, weight=hexw)
 
-    tb = Part("Tabard_B", (0, -0.215, 0.975), pelvis)
-    tb.add(subsurf(sheet(tab_fn(-1, 0.12, 0.15, 0.47), linspace(-1, 1, 7), linspace(0, 1, 6), 0.012)),
+    w_tb = w_strip("tabb", 0.975, 0.47, "pelvis")
+    tb = Part(w_tb)
+    tb.add(subsurf(sheet(tab_fn(-1, 0.12, 0.15, 0.47), linspace(-1, 1, 7), linspace(0, 1, 8), 0.012)),
            lambda c: "robe" if (abs(c.x) > 0.10 + 0.03 * (0.975 - c.z) or c.z < 0.53) else "robe_trim")
+    hexw = fixed(w_tb, (0, -0.3, 0.72))
     tb.add(place(hexprism(0.075, 0.070, 0.008, start=pi / 6), (0, -0.292, 0.72), "X", pi / 2 + 0.25), "robe",
-           smooth=False)
+           smooth=False, weight=hexw)
     tb.add(place(hexprism(0.042, 0.038, 0.014, start=pi / 6), (0, -0.294, 0.72), "X", pi / 2 + 0.25), "robe_trim",
-           smooth=False)
-    tb.finish()
+           smooth=False, weight=hexw)
 
     # sash tails hanging from the knot
-    st = Part("SashTails", (0.085, 0.215, 0.985), pelvis)
+    w_st = w_strip("sash", 0.985, 0.53, "pelvis")
     for dx, zend, w in ((0.03, 0.60, 0.050), (-0.025, 0.53, 0.044)):
         pts = [(0.085, 0.225, 0.985), (0.085 + dx, 0.270, 0.90), (0.09 + dx * 1.6, 0.300, 0.76),
                (0.095 + dx * 2.0, 0.325, zend)]
-        st.add(ribbon(pts, w, 0.010, lambda p: (0, 1, 0.25), sub=3, embed=0.004, width_fn=lambda t: 0.85 + 0.4 * t),
-               "sash")
-    st.finish()
+        Part(w_st).add(ribbon(pts, w, 0.010, lambda p: (0, 1, 0.25), sub=4, embed=0.004,
+                              width_fn=lambda t: 0.85 + 0.4 * t), "sash")
 
-    # mason's maul slung across the back
-    ml = Part("Maul", (0.0, -0.22, 1.20), torso)
+    # mason's maul slung across the back (rigid)
+    ml = Part("maul")
     a, b = Vector((0.24, -0.235, 0.95)), Vector((-0.235, -0.275, 1.56))
     ml.add(tube([a, (a + b) * 0.5 + Vector((0, -0.01, 0)), b], 0.02, n=6, sub=3), "rope")
     d = (b - a).normalized()
@@ -696,10 +800,52 @@ def build():
     for off in (-0.125, 0.085):
         ml.add(place(hexprism(0.108, 0.108, 0.04, start=pi / 6), b + axis * off, "Y", phi), "stone_dark",
                smooth=False)
-    ml.finish()
+
+
+# ------------------------------------------------------------------ Blender objects
+def make_objects():
+    sc = bpy.context.scene
+    arm_data = bpy.data.armatures.new("EarthRig")
+    arm_obj = bpy.data.objects.new("EarthRig", arm_data)
+    sc.collection.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    arm_obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = {}
+    for name, h, parent in BONES:
+        b = arm_data.edit_bones.new(name)
+        b.head = h
+        b.tail = h + Vector((0, 0, 0.08))
+        b.roll = 0.0
+        if parent:
+            b.parent = eb[parent]
+            b.use_connect = False
+        eb[name] = b
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    bmesh.ops.triangulate(FINAL, faces=FINAL.faces[:])
+    mesh = bpy.data.meshes.new("EarthBody")
+    ob = bpy.data.objects.new("EarthBody", mesh)
+    sc.collection.objects.link(ob)
+    for name, _, _ in BONES:            # vertex group i <-> bone i (the deform layer uses these indices)
+        ob.vertex_groups.new(name=name)
+    FINAL.to_mesh(mesh)
+    FINAL.free()
+    for nme in MAT_NAMES:
+        mesh.materials.append(mat(nme))
+    mesh.update()
+    md = ob.modifiers.new("Armature", "ARMATURE")
+    md.object = arm_obj
+    ob.parent = arm_obj
+    unw = sum(1 for v in mesh.vertices if len(v.groups) == 0)
+    print("EARTH BUILD: %d verts, %d tris, %d bones, %d unweighted, %d materials" % (
+        len(mesh.vertices), len(mesh.polygons), len(BONES), unw, len(mesh.materials)))
+    assert unw == 0
+    return arm_obj, ob
+
 
 # ------------------------------------------------------------------ previews
-def render_previews(folder, tag=""):
+def render_previews(folder, arm_obj):
     os.makedirs(folder, exist_ok=True)
     sc = bpy.context.scene
     sc.render.engine = "BLENDER_WORKBENCH"
@@ -724,59 +870,77 @@ def render_previews(folder, tag=""):
     sc.camera = cam
     target = Vector((0, 0, 0.93))
     views = {"front": (0, 5.4, 1.05), "threeq": (3.3, 4.2, 1.5), "side": (5.4, 0, 1.05), "back": (-2.4, -4.8, 1.5)}
-    # relaxed A pose for the previews only
-    posed = {}
-    for nme, ry in (("UpperArm_R", -0.30), ("UpperArm_L", 0.30)):
-        ob = bpy.data.objects[nme]
-        posed[ob] = ob.rotation_euler.copy()
-        ob.rotation_euler = (0.0, ry, 0.0)
-    paths = []
-    for nme, loc in views.items():
-        cam.location = loc
-        cam.rotation_euler = (target - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
-        p = os.path.join(folder, "blender_%s%s.png" % (nme, tag))
-        sc.render.filepath = p
-        bpy.ops.render.render(write_still=True)
-        paths.append(p)
-    # close-up of the head
-    cam.location = (1.0, 1.9, 1.68)
-    cam.rotation_euler = (Vector((0, 0, 1.60)) - Vector(cam.location)).to_track_quat("-Z", "Y").to_euler()
-    sc.render.filepath = os.path.join(folder, "blender_head%s.png" % tag)
-    bpy.ops.render.render(write_still=True)
-    paths.append(sc.render.filepath)
-    for ob, r in posed.items():
-        ob.rotation_euler = r
-    # one contact sheet
-    try:
-        import numpy as np
-        imgs = []
-        for p in paths:
-            im = bpy.data.images.load(p)
-            w, h = im.size
-            a = np.array(im.pixels[:], dtype=np.float32).reshape(h, w, 4)
-            imgs.append(a)
-        sheet_px = np.concatenate(imgs, axis=1)
-        h, w = sheet_px.shape[0], sheet_px.shape[1]
-        out = bpy.data.images.new("sheet", w, h)
-        out.pixels = sheet_px.ravel().tolist()
-        out.filepath_raw = os.path.join(folder, "blender_sheet%s.png" % tag)
-        out.file_format = "PNG"
-        out.save()
-    except Exception as e:
-        print("contact sheet failed:", e)
+
+    def pose(rots):
+        for pb in arm_obj.pose.bones:
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = rots.get(pb.name, (0, 0, 0))
+
+    def sheet_of(tag, names):
+        paths = []
+        for nme in names:
+            loc = views[nme]
+            cam.location = loc
+            cam.rotation_euler = (target - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
+            p = os.path.join(folder, "blender_%s_%s.png" % (tag, nme))
+            sc.render.filepath = p
+            bpy.ops.render.render(write_still=True)
+            paths.append(p)
+        try:
+            import numpy as np
+            imgs = []
+            for p in paths:
+                im = bpy.data.images.load(p)
+                w, h = im.size
+                imgs.append(np.array(im.pixels[:], dtype=np.float32).reshape(h, w, 4))
+            px = np.concatenate(imgs, axis=1)
+            out = bpy.data.images.new("sheet", px.shape[1], px.shape[0])
+            out.pixels = px.ravel().tolist()
+            out.filepath_raw = os.path.join(folder, "blender_sheet_%s.png" % tag)
+            out.file_format = "PNG"
+            out.save()
+        except Exception as e:
+            print("contact sheet failed:", e)
+
+    # relaxed A pose, then a stress pose that bends every blended joint and every cloth chain
+    pose({"upperarm_R": (0, -0.30, 0), "upperarm_L": (0, 0.30, 0)})
+    sheet_of("rest", ["front", "threeq", "side", "back"])
+    stress = {"upperarm_R": (1.2, 0, 0), "forearm_R": (1.5, 0, 0), "upperarm_L": (-0.6, 0.5, 0), "forearm_L": (0.8, 0, 0),
+              "thigh_R": (1.1, 0, 0), "shin_R": (-1.6, 0, 0), "thigh_L": (-0.5, 0, 0), "shin_L": (-0.6, 0, 0),
+              "spine": (0.15, 0, 0.25), "chest": (0.15, 0, 0.3), "head": (0, 0, -0.5)}
+    for k in range(SK_N):
+        a = 2 * pi * k / SK_N
+        for i in range(SK_LINKS):
+            stress["c_sk%d_%d" % (k, i)] = (0.22 * sin(a), -0.12 * cos(a), 0)
+    for nme in ("tabf", "sash"):
+        for i in range(3):
+            stress["c_%s_%d" % (nme, i)] = (0.3, 0, 0)
+    for nme in ("tabb", "scarf"):
+        for i in range(3):
+            stress["c_%s_%d" % (nme, i)] = (-0.3, 0, 0)
+    pose(stress)
+    sheet_of("stress", ["front", "threeq", "side", "back"])
+    pose({})
     bpy.data.objects.remove(cam)
 
 
 def main():
+    global FINAL, DL
     reset_scene()
+    FINAL = bmesh.new()
+    DL = FINAL.verts.layers.deform.verify()
+    skeleton()
     build()
-    print("EARTH TRIS", TRIS, "OBJECTS", len(PARTS))
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_apply=True, export_yup=True,
-                              export_animations=False)
-    print("EXPORTED", OUT)
+    arm_obj, ob = make_objects()
+    if "--noexport" not in argv:
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", use_selection=False, export_apply=False,
+                                  export_skins=True, export_def_bones=False, export_animations=False,
+                                  export_yup=True, export_materials="EXPORT", export_influence_nb=4,
+                                  export_all_influences=False)
+        print("EXPORTED", OUT)
     if PREVIEW_DIR:
-        render_previews(PREVIEW_DIR)
+        render_previews(PREVIEW_DIR, arm_obj)
     print("BUILD DONE")
 
 

@@ -4,10 +4,19 @@ extends Node3D
 ## down; every fight since has been the comeback show. Chest out, chin up, always playing
 ## to the back row.
 ##
-## The model (assets/characters/fire/fire.glb, built by tools/fire_character_build.py) is a
-## segmented figure: one rigid mesh per body part, origin at the joint. Everything here is
-## procedural: poses are tables of joint angles blended by state weights, with springs for
-## landing / recoil and pendulum chains for cape, coat tails, sash ends and the plume.
+## The model (assets/characters/fire/fire.glb, built by tools/fire_character_build.py) is ONE
+## skinned mesh on one skeleton: elbows, knees and waist bend as continuous skin, the cape
+## tongues, coat tails, sash ends and plume are sheets on short bone chains, and each hand
+## can close into a fist. Nothing is baked. Every frame this script
+##   1. blends tables of joint angles by state weights (idle, run, air, jet, hover,
+##      afterburner, slide, and the Phoenix ultimate's rise / hang / dive),
+##   2. adds springs for landing and blast recoil,
+##   3. leans the whole body along its line of travel and keeps the lower foot on the floor,
+##   4. swings the cloth chains as damped pendulums, and
+##   5. writes the result to the Skeleton3D.
+## The script keeps its own forward kinematics in "joint space": every joint's axes are the
+## skeleton's axes at rest (x = character's right, y = up, z = back), whatever orientation
+## the bone has in the file.
 ##
 ## Joint angles are Vector3(x, y, z) in DEGREES, applied as Rz * Rx * Ry:
 ##   y  twist about the bone, then
@@ -21,19 +30,43 @@ const FIGURE := {"shade": 1.25, "sat": 1.05, "lift": 0.22, "rim": 0.4, "rim_colo
 const GLB := "res://assets/characters/fire/fire.glb"
 const LN2 := 0.69314718
 const FEET_Y := -0.9
+const HAND_SCALE := 1.15          # baked into the model (tools/fire_character_build.py)
+const ULT_REMOTE_NODE := "UltFireRemote"   # scripts/ultimates/fire.gd: another player's Phoenix
 
 const JOINTS := {
-	"pel": "pelvis", "tor": "torso", "hd": "head",
+	"pel": "pelvis", "hd": "head",
 	"uaR": "upper_arm_R", "faR": "forearm_R", "haR": "hand_R",
 	"uaL": "upper_arm_L", "faL": "forearm_L", "haL": "hand_L",
 	"thR": "thigh_R", "shR": "shin_R", "ftR": "foot_R",
 	"thL": "thigh_L", "shL": "shin_L", "ftL": "foot_L",
 }
-const STATES := ["idle", "run", "air", "jet", "hover", "burn", "slide"]
+const STATES := ["idle", "run", "air", "jet", "hover", "burn", "slide", "rise", "hang", "dive"]
+# How far the fingers are closed in each state, degrees per knuckle: [right, left].
+# Fists when she runs, open palms when the hands are nozzles.
+const CURL := {
+	"idle": [78.0, 22.0], "run": [66.0, 66.0], "air": [14.0, 8.0], "jet": [0.0, 0.0], "hover": [4.0, 4.0],
+	"burn": [0.0, 0.0], "slide": [30.0, 12.0], "rise": [6.0, 6.0], "hang": [0.0, 0.0], "dive": [18.0, 18.0],
+}
 
 var player
 var rig: Node3D
-var joints := {}
+var skel: Skeleton3D
+var skel_rel := Transform3D.IDENTITY   # skeleton space -> rig space (constant)
+var ok := false
+
+# skeleton (all per instance; nothing static holds a node)
+var bi := {}                            # bone name -> index
+var par := PackedInt32Array()
+var order := PackedInt32Array()         # parents before children
+var off := PackedVector3Array()         # joint position relative to the parent joint, at rest
+var rest_b: Array[Basis] = []           # bone orientation at rest, skeleton space
+var q: Array[Quaternion] = []           # joint rotations this frame (joint space)
+var V: Array[Transform3D] = []          # solved joints, skeleton space
+var joints := {}                        # pose key -> bone index
+var b_spine := -1
+var b_chest := -1
+var b_fing := [[-1, -1], [-1, -1]]      # [right, left] x [knuckle, middle]
+
 var weights := {}
 var t := 0.0
 var phase := 0.0
@@ -56,6 +89,8 @@ var chains: Array = []
 var plume: Array = []
 var flourish := 0.0
 var hover_hold := 0.0
+var ult_dir := Vector3.UP
+var ult_k := 0.0
 
 
 static func load_glb(path: String) -> Node3D:
@@ -75,41 +110,48 @@ func setup(p) -> void:
 	var scene := load_glb(GLB)
 	if scene == null:
 		push_warning("fire_character: could not load " + GLB)
+		_fallback()
 		return
 	rig.add_child(scene)
 	scene.position.y = FEET_Y
+	var found := scene.find_children("*", "Skeleton3D", true, false)
+	if found.is_empty():
+		push_warning("fire_character: " + GLB + " has no skeleton")
+		scene.queue_free()
+		_fallback()
+		return
+	skel = found[0]
+	for a in scene.find_children("*", "AnimationPlayer", true, false):
+		a.queue_free()
 	_restyle(scene)
 	Figure.apply(scene, FIGURE)
-	for k in JOINTS:
-		joints[k] = scene.find_child(JOINTS[k], true, false)
-	# Stylised proportions: a slightly larger head and hands read better at camera distance.
-	if joints["hd"]:
-		joints["hd"].scale = Vector3.ONE * 1.1
-	for k in ["haR", "haL"]:
-		if joints[k]:
-			joints[k].scale = Vector3.ONE * 1.15
-	for n in ["cape_1", "cape_2", "cape_3", "cape_4", "tail_1", "tail_2", "tail_3", "tail_4", "sash_1", "sash_2"]:
-		var a: Node3D = scene.find_child(n + "a", true, false)
-		var b: Node3D = scene.find_child(n + "b", true, false)
-		if a == null or b == null:
-			continue
-		var o := Vector3(a.position.x, 0.0, a.position.z)
-		o = o.normalized() if o.length() > 0.01 else Vector3.BACK
-		chains.append({
-			"name": n, "a": a, "b": b, "out": o, "ax": o.cross(Vector3.UP).normalized(),
-			"ao": 0.0, "aov": 0.0, "as": 0.0, "asv": 0.0, "bo": 0.0, "bov": 0.0, "bs": 0.0, "bsv": 0.0,
-			"seed": chains.size() * 1.7,
-			"f": 2.6 if n.begins_with("cape") else (3.2 if n.begins_with("tail") else 3.8),
-		})
-	var pa: Node3D = scene.find_child("plume_a", true, false)
-	var pb: Node3D = scene.find_child("plume_b", true, false)
-	if pa and pb:
-		plume = [{"n": pa, "r": Vector3.ZERO, "v": Vector3.ZERO}, {"n": pb, "r": Vector3.ZERO, "v": Vector3.ZERO}]
+	var n: Node = skel
+	while n != rig and n != null:
+		skel_rel = (n as Node3D).transform * skel_rel
+		n = n.get_parent()
+	_read_skeleton()
+	if not ok:
+		push_warning("fire_character: skeleton in " + GLB + " is missing bones")
+		return
+	_build_chains()
+	_solve()
+	_write()
+
+
+func _fallback() -> void:
+	var m := MeshInstance3D.new()
+	var cm := CapsuleMesh.new()
+	cm.radius = 0.35
+	cm.height = 1.8
+	m.mesh = cm
+	m.material_override = Style.wash(Color(0.95, 0.41, 0.11))
+	add_child(m)
 
 
 func _restyle(scene: Node) -> void:
 	for n in scene.find_children("*", "MeshInstance3D", true, false):
 		var m: MeshInstance3D = n
+		m.extra_cull_margin = 4.0      # skinned: the bind-pose bounds do not follow the pose
 		if m.mesh == null:
 			continue
 		for i in m.mesh.get_surface_count():
@@ -125,29 +167,112 @@ func _restyle(scene: Node) -> void:
 				m.set_surface_override_material(i, Style.wash_ex(c, opts))
 
 
+func _read_skeleton() -> void:
+	var n := skel.get_bone_count()
+	par.resize(n)
+	off.resize(n)
+	rest_b.resize(n)
+	q.resize(n)
+	V.resize(n)
+	var depth := []
+	for i in n:
+		bi[skel.get_bone_name(i)] = i
+		par[i] = skel.get_bone_parent(i)
+		var r := skel.get_bone_global_rest(i)
+		rest_b[i] = r.basis.orthonormalized()
+		off[i] = r.origin if par[i] < 0 else r.origin - skel.get_bone_global_rest(par[i]).origin
+		q[i] = Quaternion.IDENTITY
+		V[i] = Transform3D(Basis.IDENTITY, r.origin)
+		var d := 0
+		var k := par[i]
+		while k >= 0:
+			d += 1
+			k = skel.get_bone_parent(k)
+		depth.append([d, i])
+	depth.sort()
+	for e in depth:
+		order.append(e[1])
+	ok = true
+	for key in JOINTS:
+		joints[key] = bi.get(JOINTS[key], -1)
+		if joints[key] < 0:
+			ok = false
+	b_spine = bi.get("spine", -1)
+	b_chest = bi.get("torso", -1)
+	if b_spine < 0 or b_chest < 0:
+		ok = false
+	for s in 2:
+		var tag: String = ["R", "L"][s]
+		b_fing[s] = [bi.get("fingers_a_" + tag, -1), bi.get("fingers_b_" + tag, -1)]
+
+
+func _build_chains() -> void:
+	for nm in ["cape_1", "cape_2", "cape_3", "cape_4", "tail_1", "tail_2", "tail_3", "tail_4", "sash_1", "sash_2"]:
+		var bones := PackedInt32Array()
+		for sfx in ["a", "b", "c"]:
+			if bi.has(nm + sfx):
+				bones.append(bi[nm + sfx])
+		if bones.size() < 2:
+			continue
+		var o := Vector3(off[bones[0]].x, 0.0, off[bones[0]].z)
+		o = o.normalized() if o.length() > 0.01 else Vector3.BACK
+		var z := PackedFloat32Array()
+		z.resize(bones.size())
+		chains.append({
+			"name": nm, "bones": bones, "parent": par[bones[0]], "out": o, "ax": o.cross(Vector3.UP).normalized(),
+			"o": z.duplicate(), "ov": z.duplicate(), "s": z.duplicate(), "sv": z.duplicate(),
+			"seed": chains.size() * 1.7,
+			"f": 2.6 if nm.begins_with("cape") else (3.2 if nm.begins_with("tail") else 3.8),
+		})
+	for nm in ["plume_a", "plume_b", "plume_c"]:
+		if bi.has(nm):
+			plume.append({"b": bi[nm], "r": Vector3.ZERO, "v": Vector3.ZERO})
+
+
+## Forward kinematics in joint space.
+func _solve() -> void:
+	for b in order:
+		var p := par[b]
+		var l := Transform3D(Basis(q[b]), off[b])
+		V[b] = l if p < 0 else V[p] * l
+
+
+## Joint space -> bone poses.
+func _write() -> void:
+	for b in order:
+		var g := Transform3D(V[b].basis * rest_b[b], V[b].origin)
+		var p := par[b]
+		if p >= 0:
+			g = Transform3D(V[p].basis * rest_b[p], V[p].origin).affine_inverse() * g
+		skel.set_bone_pose_position(b, g.origin)
+		skel.set_bone_pose_rotation(b, g.basis.get_rotation_quaternion())
+
+
+func _world() -> Transform3D:
+	return rig.global_transform * skel_rel
+
+
 func hand_position() -> Vector3:
-	var h: Node3D = joints.get("haR")
-	if h == null:
+	if not ok:
 		return global_position + Vector3.UP * 0.4
-	return h.global_transform * Vector3(-0.03, -0.06, 0.0)
+	return _world() * (V[joints["haR"]] * (Vector3(-0.03, -0.06, 0.0) * HAND_SCALE))
 
 
 ## Palm nozzles, world space: [left, right]. Used by the fire effects.
 func hand_positions() -> Array:
-	var l: Node3D = joints.get("haL")
-	var r: Node3D = joints.get("haR")
-	if l == null or r == null:
+	if not ok:
 		return []
-	return [l.global_transform * Vector3(0.03, -0.06, 0.0), r.global_transform * Vector3(-0.03, -0.06, 0.0)]
+	var w := _world()
+	return [w * (V[joints["haL"]] * (Vector3(0.03, -0.06, 0.0) * HAND_SCALE)),
+			w * (V[joints["haR"]] * (Vector3(-0.03, -0.06, 0.0) * HAND_SCALE))]
 
 
 ## Boot soles, world space: [left, right].
 func foot_positions() -> Array:
-	var l: Node3D = joints.get("ftL")
-	var r: Node3D = joints.get("ftR")
-	if l == null or r == null:
+	if not ok:
 		return []
-	return [l.global_transform * Vector3(0, -0.08, -0.06), r.global_transform * Vector3(0, -0.08, -0.06)]
+	var w := _world()
+	return [w * (V[joints["ftL"]] * Vector3(0, -0.08, -0.06)), w * (V[joints["ftR"]] * Vector3(0, -0.08, -0.06))]
 
 
 # ------------------------------------------------------------------ helpers
@@ -303,10 +428,68 @@ func _slide() -> Dictionary:
 	}
 
 
+# ---- Phoenix (the ultimate): climb, hang at the top, head-first dive
+
+func _rise(k: float) -> Dictionary:
+	# launched out of a tight wrap, she opens like a curtain call on the way up
+	var o := smoothstep(0.05, 0.75, k)
+	var fl := sin(t * 9.0)
+	var out := {}
+	_add(out, {   # wrapped: arms crossed on the chest, chin down, knees together
+		"tor": Vector3(-10, 0, 0), "hd": Vector3(-14, 0, 0),
+		"uaR": Vector3(46, 0, -16), "faR": Vector3(118, 0, 0), "haR": Vector3(0, 0, 10),
+		"uaL": Vector3(46, 0, 16), "faL": Vector3(118, 0, 0), "haL": Vector3(0, 0, -10),
+		"thR": Vector3(34, 0, 2), "shR": Vector3(-62, 0, 0), "ftR": Vector3(-50, 0, 0),
+		"thL": Vector3(22, 0, -2), "shL": Vector3(-44, 0, 0), "ftL": Vector3(-50, 0, 0),
+	}, 1.0 - o)
+	_add(out, {   # open: chest to the sky, arms thrown wide and high, one knee drawn up
+		"tor": Vector3(20, 0, fl * 1.0), "hd": Vector3(26, 0, 0),
+		"uaR": Vector3(-18, 0, 118 + fl * 2.0), "faR": Vector3(16, 0, 0), "haR": Vector3(0, 0, -24),
+		"uaL": Vector3(-18, 0, -118 - fl * 2.0), "faL": Vector3(16, 0, 0), "haL": Vector3(0, 0, 24),
+		"thR": Vector3(48, 0, 4), "shR": Vector3(-82, 0, 0), "ftR": Vector3(-58, 0, 0),
+		"thL": Vector3(-12, 0, -3), "shL": Vector3(-10, 0, 0), "ftL": Vector3(-62, 0, 0),
+	}, o)
+	return out
+
+
+func _hang(k: float) -> Dictionary:
+	# the top of the arc: held wide for a beat, then she folds to go over the top
+	var c := smoothstep(0.35, 1.0, k)
+	var out := {}
+	_add(out, {
+		"tor": Vector3(24, 0, 0), "hd": Vector3(30, 0, 0),
+		"uaR": Vector3(-24, 0, 104), "faR": Vector3(10, 0, 0), "haR": Vector3(0, 0, -30),
+		"uaL": Vector3(-24, 0, -104), "faL": Vector3(10, 0, 0), "haL": Vector3(0, 0, 30),
+		"thR": Vector3(20, 0, 5), "shR": Vector3(-40, 0, 0), "ftR": Vector3(-60, 0, 0),
+		"thL": Vector3(-16, 0, -5), "shL": Vector3(-14, 0, 0), "ftL": Vector3(-60, 0, 0),
+	}, 1.0 - c)
+	_add(out, {
+		"tor": Vector3(-26, 0, 0), "hd": Vector3(-22, 0, 0),
+		"uaR": Vector3(30, 0, 40), "faR": Vector3(80, 0, 0), "haR": Vector3(0, 0, 0),
+		"uaL": Vector3(30, 0, -40), "faL": Vector3(80, 0, 0), "haL": Vector3(0, 0, 0),
+		"thR": Vector3(84, 0, 4), "shR": Vector3(-112, 0, 0), "ftR": Vector3(-40, 0, 0),
+		"thL": Vector3(70, 0, -4), "shL": Vector3(-100, 0, 0), "ftL": Vector3(-40, 0, 0),
+	}, c)
+	return out
+
+
+func _dive(k: float) -> Dictionary:
+	# a falcon's stoop: head leading, arms swept back as the wing roots, legs one long line
+	var fl := sin(t * 13.0)
+	var sweep := lerpf(46.0, 24.0, k)
+	return {
+		"tor": Vector3(12, 0, 0), "hd": Vector3(50, 0, 0),
+		"uaR": Vector3(-26 + fl, 0, sweep), "faR": Vector3(4, 0, 0), "haR": Vector3(0, 0, 30),
+		"uaL": Vector3(-26 - fl, 0, -sweep), "faL": Vector3(4, 0, 0), "haL": Vector3(0, 0, -30),
+		"thR": Vector3(-8 + fl * 1.5, 0, 2), "shR": Vector3(-6, 0, 0), "ftR": Vector3(-68, 0, 0),
+		"thL": Vector3(-2 - fl * 1.5, 0, -2), "shL": Vector3(-14, 0, 0), "ftL": Vector3(-68, 0, 0),
+	}
+
+
 # ------------------------------------------------------------------ per-frame
 
 func animate(delta: float, state: Dictionary) -> void:
-	if rig == null or joints.is_empty() or joints.get("pel") == null:
+	if not ok:
 		return
 	var dt := clampf(delta, 0.0001, 0.05)
 	t += dt
@@ -318,10 +501,30 @@ func animate(delta: float, state: Dictionary) -> void:
 	var lv: Vector3 = inv * vel
 	var hspeed := Vector2(vel.x, vel.z).length()
 
+	# ---- Phoenix: this machine's own ultimate reports through the state; another player's
+	# is read from the node their events create on the body (scripts/looks/ult_fire/remote.gd)
+	var ult_phase := str(state.get("ult_phase", ""))
+	if ult_phase != "":
+		var d = state.get("ult_dir", Vector3.UP)
+		if d is Vector3 and d.length() > 0.5:
+			ult_dir = d.normalized()
+		ult_k = float(state.get("ult_k", 0.0))
+	elif player != null and is_instance_valid(player) and player.get("remote") == true:
+		var rn = player.get_node_or_null(ULT_REMOTE_NODE)
+		if rn != null and rn.get("phase") is String and rn.get("phase") != "":
+			ult_phase = rn.get("phase")
+			var d2 = rn.get("_dir")
+			ult_dir = d2.normalized() if (d2 is Vector3 and d2.length() > 0.5 and ult_phase == "dive") else Vector3.UP
+			var ph_t = rn.get("_phase_t")
+			var pt := float(ph_t) if ph_t is float else 0.5
+			ult_k = clampf(pt / (0.4 if ult_phase == "hang" else 1.0), 0.0, 1.0)
+
 	# ---- which state are we in
 	hover_hold = 0.45 if mode == "hover" else hover_hold - dt
 	var cur := "idle"
-	if mode == "burn":
+	if ult_phase == "rise" or ult_phase == "hang" or ult_phase == "dive":
+		cur = ult_phase
+	elif mode == "burn":
 		cur = "burn"
 	elif mode == "jet":
 		cur = "jet"
@@ -333,7 +536,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		cur = "slide"
 	elif hspeed > 0.8:
 		cur = "run"
-	var blend := 0.07 if cur in ["jet", "burn", "air"] else 0.1
+	var blend := 0.07 if cur in ["jet", "burn", "air", "dive"] else 0.1
 	var total := 0.0
 	for s in STATES:
 		weights[s] = lerpf(weights[s], 1.0 if s == cur else 0.0, _damp(dt, blend))
@@ -347,9 +550,11 @@ func animate(delta: float, state: Dictionary) -> void:
 	if on_floor:
 		phase = fmod(phase + hspeed * dt / stride * TAU, TAU)
 
-	# ---- events: landing and blast
+	# ---- events: take-off, landing and blast
 	if on_floor and not prev_on_floor:
 		land_v += clampf(-prev_vel.y / 9.0, 0.6, 1.7) * 21.0
+	elif prev_on_floor and not on_floor and vel.y > 2.0:
+		land_v -= 7.0                      # push off: a stretch up through the toes
 	if since < prev_since - 0.05 and since < 0.3:
 		recoil_v += 34.0
 		var tgt: Vector3 = state.get("target", Vector3.ZERO)
@@ -379,6 +584,14 @@ func animate(delta: float, state: Dictionary) -> void:
 	_add(pose, _hover(), weights["hover"])
 	_add(pose, _burn(), weights["burn"])
 	_add(pose, _slide(), weights["slide"])
+	_add(pose, _rise(ult_k), weights["rise"])
+	_add(pose, _hang(ult_k), weights["hang"])
+	_add(pose, _dive(ult_k), weights["dive"])
+	var curl := [0.0, 0.0]
+	for s in STATES:
+		curl[0] += CURL[s][0] * weights[s]
+		curl[1] += CURL[s][1] * weights[s]
+	curl[1] = lerpf(curl[1], 4.0, flourish)
 
 	# landing: deep showman's crouch with the arms flared, then a rebound up onto the toes
 	var cr := clampf(land, -0.35, 1.15)
@@ -390,6 +603,8 @@ func animate(delta: float, state: Dictionary) -> void:
 			"uaR": Vector3(-25, 0, 58), "faR": Vector3(-20, 0, 0), "haR": Vector3(0, 0, 30),
 			"uaL": Vector3(-25, 0, -58), "faL": Vector3(-20, 0, 0), "haL": Vector3(0, 0, -30),
 		}, cr)
+		curl[0] = lerpf(curl[0], 8.0, clampf(cr, 0.0, 1.0))
+		curl[1] = lerpf(curl[1], 8.0, clampf(cr, 0.0, 1.0))
 
 	# blast: the right arm is flung at the target and the body is thrown the other way
 	var rc := clampf(recoil, -0.3, 1.2)
@@ -402,12 +617,22 @@ func animate(delta: float, state: Dictionary) -> void:
 		pose["uaR"] = cur_ua.lerp(Vector3(90.0 + pitch, 0, 8), w)
 		pose["faR"] = cur_fa.lerp(Vector3(6, 0, 0), w)
 		pose["haR"] = cur_ha.lerp(Vector3(-70, 0, 0), w)
+		curl[0] = lerpf(curl[0], -6.0, w)
 		_add(pose, {"tor": Vector3(14, -22, 0), "hd": Vector3(-8, 14, 0), "uaL": Vector3(-30, 0, -40)}, rc)
 
 	for key in JOINTS:
-		var n: Node3D = joints[key]
-		if n:
-			n.quaternion = _q(pose.get(key, Vector3.ZERO))
+		q[joints[key]] = _q(pose.get(key, Vector3.ZERO))
+	# the torso's bend is shared between the waist and the chest, so it curves
+	var qt := _q(pose.get("tor", Vector3.ZERO))
+	q[b_spine] = Quaternion.IDENTITY.slerp(qt, 0.45)
+	q[b_chest] = q[b_spine].inverse() * qt
+	for s in 2:
+		var sgn := -1.0 if s == 0 else 1.0     # fingers close toward the palm, which faces the body
+		if b_fing[s][0] >= 0:
+			q[b_fing[s][0]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s] * 0.9))
+		if b_fing[s][1] >= 0:
+			q[b_fing[s][1]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s]))
+	_solve()
 
 	# ---- whole-body line: which way is "up" for the body
 	var acc := (vel - prev_vel) / dt
@@ -429,6 +654,13 @@ func animate(delta: float, state: Dictionary) -> void:
 			+ Vector3(sin(t * 1.9) * 0.05, 0, sin(t * 2.7 + 1.0) * 0.05)) * weights["hover"]
 	up += fly * weights["burn"]
 	up += Vector3(0, 0.84, 0.54) * weights["slide"]
+	up += Vector3(0, 1.0, 0.1) * weights["rise"]
+	# over the top: she tips forward out of the hang so the dive starts head first
+	up += Vector3(0, 1.0, -0.9 * smoothstep(0.4, 1.0, ult_k)).normalized() * weights["hang"]
+	var dive_up: Vector3 = inv * ult_dir
+	if dive_up.y > -0.2 and Vector2(dive_up.x, dive_up.z).length() < 0.05:
+		dive_up = Vector3(0, -1, -0.2).normalized()
+	up += dive_up * weights["dive"]
 	up -= Vector3(recoil_dir.x, recoil_dir.y * 0.3, recoil_dir.z) * rc * 0.45
 	if up.length() < 0.05:
 		up = Vector3.UP
@@ -438,7 +670,8 @@ func animate(delta: float, state: Dictionary) -> void:
 		goal = Quaternion(Vector3.RIGHT, -PI * 0.97)
 	else:
 		goal = Quaternion(Vector3.UP, up)
-	tilt = tilt.slerp(goal, _damp(dt, 0.085)).normalized()
+	var tilt_hl: float = lerpf(0.085, 0.05, weights["dive"])
+	tilt = tilt.slerp(goal, _damp(dt, tilt_hl)).normalized()
 
 	# bank into turns (roll about the body's long axis when flying, lean when upright)
 	var heading := atan2(-vel.x, -vel.z)
@@ -447,30 +680,27 @@ func animate(delta: float, state: Dictionary) -> void:
 		rate = clampf(angle_difference(prev_heading, heading) / dt, -4.0, 4.0)
 	prev_heading = heading
 	turn_rate = lerpf(turn_rate, rate, _damp(dt, 0.15))
-	var prone: float = weights["jet"] + weights["burn"]
+	var prone: float = weights["jet"] + weights["burn"] + weights["dive"]
 	roll = -turn_rate * 0.22 * prone
 	var side_lean := Quaternion(Vector3.BACK, turn_rate * 0.07 * (1.0 - prone) * clampf(hspeed / 10.0, 0.0, 1.0))
 	rig.quaternion = side_lean * tilt * Quaternion(Vector3.UP, roll)
 
 	# ---- keep the lower foot on the floor (hip-shot idle, crouches, leaning runs)
 	rig.position = Vector3.ZERO
+	var to_char := rig.transform * skel_rel
 	var low := 1e9
 	for key in ["ftR", "ftL"]:
-		var f: Node3D = joints[key]
-		if f == null:
-			continue
-		var rel: Transform3D = global_transform.affine_inverse() * f.global_transform
+		var rel: Transform3D = to_char * V[joints[key]]
 		for pt in [Vector3(0, -0.09, -0.21), Vector3(0, -0.09, 0.07), Vector3(0, -0.09, -0.05)]:
 			low = minf(low, (rel * pt).y)
-	var grounded := on_floor
-	ground_w = lerpf(ground_w, 1.0 if grounded else 0.0, _damp(dt, 0.06))
-	if low < 1e8:
-		var want := FEET_Y - low
-		ground_fix = lerpf(ground_fix, want, _damp(dt, 0.025))
+	ground_w = lerpf(ground_w, 1.0 if on_floor else 0.0, _damp(dt, 0.06))
+	ground_fix = lerpf(ground_fix, FEET_Y - low, _damp(dt, 0.025))
 	var hop: float = pose.get("_c", Vector3.ZERO).y * 0.05 * k
 	rig.position.y = ground_fix * ground_w + hop * ground_w
 
 	_cloth(dt, vel, pose)
+	_solve()
+	_write()
 
 
 func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
@@ -479,13 +709,12 @@ func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
 	if wl > 5.0:
 		wind *= 5.0 / wl
 		wl = 5.0
+	var wb := _world().basis.orthonormalized()
 	var th_back := maxf(0.0, maxf(-(pose.get("thR", Vector3.ZERO) as Vector3).x, -(pose.get("thL", Vector3.ZERO) as Vector3).x))
 	var arm_out := maxf(0.0, -(pose.get("uaL", Vector3.ZERO) as Vector3).z)
 	for c in chains:
-		var a: Node3D = c["a"]
-		var b: Node3D = c["b"]
-		var par: Node3D = a.get_parent()
-		var pb := par.global_basis.orthonormalized()
+		var bones: PackedInt32Array = c["bones"]
+		var pb: Basis = wb * V[c["parent"]].basis
 		var sd: float = c["seed"]
 		var flut := Vector3(sin(t * 6.1 + sd), sin(t * 4.3 + sd * 2.0) * 0.5, cos(t * 5.2 + sd * 1.3)) * (0.05 + 0.16 * wl)
 		var d: Vector3 = pb.inverse() * (Vector3.DOWN + wind + flut)
@@ -509,28 +738,47 @@ func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
 		go = clampf(go, mn, 2.7)
 		free = clampf(free, -0.35, 2.7)
 		var f: float = c["f"]
-		var sp := _spring(c["ao"], c["aov"], go, f, 0.45, dt)
-		c["ao"] = maxf(sp[0], mn - 0.05)
-		c["aov"] = sp[1]
-		sp = _spring(c["as"], c["asv"], gs, f, 0.45, dt)
-		c["as"] = sp[0]
-		c["asv"] = sp[1]
-		a.quaternion = Quaternion(ax, c["ao"]) * Quaternion(o, c["as"])
-		# second link trails the first and curls further
-		var gbo: float = (free - c["ao"]) * 1.0 + maxf(free, 0.0) * 0.25 + sin(t * 7.0 + sd) * 0.05 * (1.0 + wl)
-		var gbs: float = (gs - c["as"]) * 1.1 + cos(t * 6.0 + sd) * 0.05 * (1.0 + wl)
-		sp = _spring(c["bo"], c["bov"], gbo, f * 0.8, 0.38, dt)
-		c["bo"] = clampf(sp[0], -1.2, 1.6)
-		c["bov"] = sp[1]
-		sp = _spring(c["bs"], c["bsv"], gbs, f * 0.8, 0.38, dt)
-		c["bs"] = clampf(sp[0], -1.0, 1.0)
-		c["bsv"] = sp[1]
-		b.quaternion = Quaternion(ax, c["bo"]) * Quaternion(o, c["bs"])
+		var co: PackedFloat32Array = c["o"]
+		var cov: PackedFloat32Array = c["ov"]
+		var cs: PackedFloat32Array = c["s"]
+		var csv: PackedFloat32Array = c["sv"]
+		# first link: hangs from the body and may not pass through it
+		var sp := _spring(co[0], cov[0], go, f, 0.45, dt)
+		co[0] = maxf(sp[0], mn - 0.05)
+		cov[0] = sp[1]
+		sp = _spring(cs[0], csv[0], gs, f, 0.45, dt)
+		cs[0] = sp[0]
+		csv[0] = sp[1]
+		q[bones[0]] = Quaternion(ax, co[0]) * Quaternion(o, cs[0])
+		# later links trail the ones above, softer each time, and curl a little further
+		var sum_o := co[0]
+		var sum_s := cs[0]
+		var n := bones.size()
+		for i in range(1, n):
+			var fi := f * (0.86 - 0.14 * i)
+			var curl_i := 0.25 / float(n - 1)
+			# a wave runs down the cloth like a flame licking: bigger toward the tip and in wind
+			var wave := (0.06 + 0.12 * minf(wl, 1.6)) * i
+			var g_o: float = (free - sum_o) + maxf(free, 0.0) * curl_i + sin(t * 8.0 + sd - i * 1.3) * wave
+			var g_s: float = (gs - sum_s) * 1.1 + cos(t * 6.4 + sd - i * 1.3) * wave * 0.7
+			sp = _spring(co[i], cov[i], g_o, fi, 0.38, dt)
+			co[i] = clampf(sp[0], -1.2, 1.6)
+			cov[i] = sp[1]
+			sp = _spring(cs[i], csv[i], g_s, fi, 0.38, dt)
+			cs[i] = clampf(sp[0], -1.0, 1.0)
+			csv[i] = sp[1]
+			q[bones[i]] = Quaternion(ax, co[i]) * Quaternion(o, cs[i])
+			sum_o += co[i]
+			sum_s += cs[i]
+		c["o"] = co
+		c["ov"] = cov
+		c["s"] = cs
+		c["sv"] = csv
 
-	# plume: rests streaming back off the crown; wind and gravity bend it
-	if plume.size() == 2:
+	# plume: rests streaming back off the crown; wind and gravity bend it, each link later
+	if not plume.is_empty():
 		var rest := Vector3(0, -0.2, 1).normalized()
-		var hb: Basis = (plume[0]["n"] as Node3D).get_parent().global_basis.orthonormalized()
+		var hb: Basis = wb * V[joints["hd"]].basis
 		var pull: Vector3 = hb.inverse() * (wind * 0.9 + Vector3.DOWN * 0.3
 				+ Vector3(sin(t * 5.0), cos(t * 6.3), 0) * (0.06 + 0.12 * wl))
 		var d2 := (rest + pull * 0.6).normalized()
@@ -538,19 +786,20 @@ func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
 		var rv := Vector3.ZERO
 		if arc.get_angle() > 0.0001:
 			rv = arc.get_axis() * arc.get_angle()
-		for i in 2:
+		var share := 1.15 / float(plume.size())
+		for i in plume.size():
 			var e: Dictionary = plume[i]
-			var goal: Vector3 = rv * (0.6 if i == 0 else 0.55)
-			if i == 1:
-				goal += (rv * 0.6 - plume[0]["r"]) * 1.0
+			var goal: Vector3 = rv * share
+			if i > 0:
+				goal += rv * share - plume[i - 1]["r"]
 			var r: Vector3 = e["r"]
 			var v: Vector3 = e["v"]
 			for ax_i in 3:
-				var s2 := _spring(r[ax_i], v[ax_i], goal[ax_i], 3.0 - i * 0.6, 0.4, dt)
+				var s2 := _spring(r[ax_i], v[ax_i], goal[ax_i], 3.0 - i * 0.55, 0.4, dt)
 				r[ax_i] = s2[0]
 				v[ax_i] = s2[1]
-			if r.length() > 2.2:
-				r = r.normalized() * 2.2
+			if r.length() > 1.6:
+				r = r.normalized() * 1.6
 			e["r"] = r
 			e["v"] = v
-			(e["n"] as Node3D).quaternion = Quaternion(r.normalized(), r.length()) if r.length() > 0.0001 else Quaternion.IDENTITY
+			q[e["b"]] = Quaternion(r.normalized(), r.length()) if r.length() > 0.0001 else Quaternion.IDENTITY

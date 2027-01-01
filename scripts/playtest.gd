@@ -135,8 +135,11 @@ func _sample() -> void:
 		if resc != tr_rescues:
 			# the body's own safety code moved it (carried up / stepped out of a built piece)
 			tr_place = maxf(tr_place, moved - maxf(sp_now, tr_prev_speed) * DT)
+			if moved > 2.0:
+				dbg("placed %.1f m: %s -> %s" % [moved, _fmt(tr_prev), _fmt(gp)])
 		elif moved > allowed:
 			tr_shove = maxf(tr_shove, moved)
+			dbg("moved %.1f m in a tick: %s -> %s (rescues %d)" % [moved, _fmt(tr_prev), _fmt(gp), resc])
 		tr_rescues = resc
 	tr_prev = gp
 	tr_prev_ok = true
@@ -1892,6 +1895,7 @@ func _water_zip_top() -> void:
 		var v_exit: Vector3 = p.velocity
 		var e_exit: float = p.energy
 		release("ability_2")
+		release("move_forward")
 		if mode == "hold_then_geyser":
 			pulse("ability_3", 2)
 		if mode == "hold_then_jump":
@@ -1902,6 +1906,8 @@ func _water_zip_top() -> void:
 			await tick()
 			hm = maxf(hm, p.feet().y)
 			vy_max = maxf(vy_max, p.velocity.y)
+			if i % 6 == 0 and i < 90:
+				dbg("pos=%s v=%s floor=%s" % [_fmt(p.global_position), _fmt(p.velocity), p.is_on_floor()])
 		out({"attached": attached, "anchor": an, "anchor_below_top": top_y - an.y, "zip_time": n * DT,
 			"short_of_anchor": end_pos.distance_to(an), "end_feet_below_top": top_y - (end_pos.y - 0.9),
 			"exit_v": v_exit, "energy_at_exit": e_exit, "vy_max_after": vy_max,

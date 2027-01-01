@@ -510,12 +510,12 @@ def auto_w(name, P):
         c = sstep(z, 1.485, 0.05) * 0.5
         return {"arm_l" + sfx: 1 - e, "arm_u" + sfx: e * (1 - c), "chest": e * c}
     if base == "arm_l":
+        # no blend at the wrist: the hand twists a long way there and a blended ring would
+        # wring like a sweet wrapper; the glove simply turns inside the cuff
         e = sstep(z, J_ELBOW.z, 0.045)
-        h = sstep(z, J_WRIST.z, 0.022)
-        return {"hand" + sfx: 1 - h, "arm_l" + sfx: h * (1 - e), "arm_u" + sfx: h * e}
+        return {"arm_l" + sfx: 1 - e, "arm_u" + sfx: e}
     if base == "hand":
-        h = sstep(z, J_WRIST.z, 0.022)
-        return {"hand" + sfx: 1 - h, "arm_l" + sfx: h}
+        return {"hand" + sfx: 1.0}
     if base == "leg_u":
         k = sstep(z, J_KNEE.z, 0.055)
         p = sstep(z, 0.965, 0.06) * 0.65

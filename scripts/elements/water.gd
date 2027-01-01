@@ -52,6 +52,9 @@ var zip_blend := 4.5             # how fast velocity blends toward the anchor (1
 var zip_stop_dist := 3.5         # let go this close to the anchor (m)
 var zip_hop := 5.0               # upward pop when the zip ends (m/s)
 var zip_exit_keep := 0.5         # fraction of zip speed kept when you arrive
+var zip_ledge_reach := 3.0       # zip aimed at a wall this close under its top edge goes for the edge instead (m); 0 = off
+var zip_ledge_clear := 1.0       # the arrival pop carries your feet this far above that edge (m)
+var zip_ledge_push := 5.0        # speed onto the top once your feet are above the edge (m/s)
 
 # ---- geyser ----
 var geyser_speed := 19.0         # upward launch speed (m/s)
@@ -68,6 +71,9 @@ var rope_len := 0.0
 var rope_target := 0.0
 var mode_time := 0.0
 var since_fling := 99.0
+var ledge_y := NAN               # zip only: height of the top edge the zip is going for (NAN = a plain zip)
+var ledge_in := Vector3.ZERO     # zip only: horizontal direction from that edge onto the top
+var mantle_left := 0.0           # seconds left in which the arrival pop may still carry you onto the top
 var fx  # res://scripts/looks/water/kit_fx.gd: tendril, droplets, geyser, spray
 
 
@@ -161,6 +167,9 @@ func _attach(new_mode: int) -> void:
 	mode = new_mode
 	mode_time = 0.0
 	anchor = found.pos
+	ledge_y = NAN
+	if mode == 2 and zip_ledge_reach > 0.0:
+		_find_ledge()
 	if is_instance_valid(fx):
 		fx.cast(anchor, mode == 2)
 	if mode != 1:
@@ -178,6 +187,35 @@ func _attach(new_mode: int) -> void:
 		rope_target = clampf(room, rope_min, rope_target)
 	if p.is_on_floor():
 		p.velocity.y = maxf(p.velocity.y, attach_hop)
+
+
+## Zip aimed at a wall just under its top: move the anchor to the outer edge of that top, so
+## the rope pulls you to the lip (not under it) and the arrival pop can set you down on top.
+func _find_ledge() -> void:
+	var aim: Dictionary = p.aim_ray(tendril_range)
+	if aim.is_empty() or aim.position.distance_to(anchor) > 0.05 or absf(aim.normal.y) > 0.6:
+		return
+	var out := Vector3(aim.normal.x, 0, aim.normal.z).normalized()
+	var ap: Vector3 = aim.position
+	# a standable top within reach above the aim point, just inside the wall face?
+	var top: Dictionary = p.ray(ap - out * 0.5 + Vector3.UP * zip_ledge_reach, ap - out * 0.5)
+	if top.is_empty() or top.normal.y < 0.7:
+		return
+	var y: float = top.position.y
+	# headroom on top for a body
+	if not p.ray(top.position + Vector3.UP * 0.1, top.position + Vector3.UP * 2.2).is_empty():
+		return
+	# the top may stick out past the face (a lip): walk outward to its outer edge
+	var edge := 0.0
+	for i in range(1, 7):
+		var q: Vector3 = ap + out * (i * 0.4)
+		var h: Dictionary = p.ray(Vector3(q.x, y + 0.5, q.z), Vector3(q.x, y - 0.5, q.z))
+		if h.is_empty() or h.normal.y < 0.7:
+			break
+		edge = i * 0.4
+	anchor = Vector3(ap.x, y, ap.z) + out * (edge + 0.15)
+	ledge_y = y
+	ledge_in = -out
 
 
 func _release() -> void:
@@ -201,6 +239,18 @@ func _release() -> void:
 
 func physics(delta: float) -> void:
 	since_fling += delta
+	if mantle_left > 0.0:
+		mantle_left -= delta
+		if p.is_on_floor() or mode != 0 or is_nan(ledge_y):
+			mantle_left = 0.0
+		elif p.feet().y > ledge_y + 0.05:
+			# feet are above the edge: step onto the top
+			var on: float = p.velocity.dot(ledge_in)
+			if on < zip_ledge_push:
+				p.velocity += ledge_in * (zip_ledge_push - on)
+			mantle_left = 0.0
+			since_fling = 99.0    # a landing on the ledge grips: no fling slide off the far side
+			p.no_friction = 0.0
 	if Input.is_action_just_pressed("ability_1"):
 		_attach(1)
 	elif Input.is_action_just_pressed("ability_2"):
@@ -327,6 +377,15 @@ func _zip(delta: float) -> void:
 		if not blocked:
 			v *= zip_exit_keep
 		v.y = maxf(v.y, 0.0) + zip_hop
+		var rise: float = ledge_y - p.feet().y if not is_nan(ledge_y) else -99.0
+		if rise > -0.5 and rise < 8.0:
+			# Going for a top edge: leave the rope on an arc that puts your feet over the edge
+			# and about a metre onto the top, instead of popping up the wall and sliding back.
+			# The wall takes your speed toward it on the way up, so the push onto the top is
+			# given when your feet pass the edge (see physics()).
+			var g: float = maxf(p.gravity, 1.0)
+			v = Vector3(v.x * 0.3, sqrt(2.0 * g * (maxf(rise, 0.0) + zip_ledge_clear)), v.z * 0.3)
+			mantle_left = 1.2
 		p.velocity = v
 		_release()
 		return

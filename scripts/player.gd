@@ -31,7 +31,7 @@ var earth_speed := 15.0  # running on built earth (ramps, pillars) is faster tha
 var mouse_sens := 0.0025
 
 # ---- momentum and steering at speed ----
-var jump_cut := 0.5          # letting go of Space early on a ground jump keeps this share of the rise (tap = short hop)
+var jump_cut := 1.0          # share of the rise kept when Space is let go early on a ground jump. 1 = off (every jump is full height, as before); 0.5 makes a tap a 0.55 m hop
 var carry_friction := 1.4    # ground friction while you are faster than run speed and still pushing that way (normal is ground_friction)
 var carry_min_dot := 0.0     # how closely your input must match your travel for that (1 = exactly, 0 = up to sideways; pulling back always brakes)
 var land_grace := 0.1        # seconds of no ground friction after a fast landing: jump again inside it and lose nothing
@@ -749,26 +749,26 @@ func _safety_net(pos_before: Vector3) -> void:
 			if h.collider != null and not h.collider.is_in_group("structure"):
 				wedged = true
 		solid_ticks = solid_ticks + 2 if wedged else 0
-	if _below_surface(pos) or rock_hits >= 2:
+	var buried := _below_surface(pos) or rock_hits >= 2
+	if buried:
 		under_ticks += 1
 	elif solid_ticks < 10:
 		under_ticks = 0
 		return
 	if under_ticks < rescue_ticks and solid_ticks < 10:
 		return
-	if OS.has_environment("PT_DEBUG"):
-		var names := []
-		for h in _overlaps(pos):
-			names.append(str(h.collider.name) if h.collider else "?")
-		print("   NET pos=", pos, " below=", _below_surface(pos), " rock=", rock_hits, " solid=", solid_ticks, " overl=", names, " spot=", _safe_spot_above(pos), " floor=", is_on_floor())
 	solid_ticks = 0
 	var spot = _safe_spot_above(pos)
 	under_ticks = 0
 	rock_hits = 0
-	rescues += 1
 	if spot == null:
-		respawn()
+		# Buried with nothing to stand on above: back to the start. Merely touching a block
+		# with no way up is left alone.
+		if buried:
+			rescues += 1
+			respawn()
 		return
+	rescues += 1
 	global_position = spot
 	velocity.y = maxf(velocity.y, 0.0)
 	reset_physics_interpolation()

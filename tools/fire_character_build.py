@@ -1,9 +1,19 @@
 # Builds the FIRE hero ("Vesper Flint, the Encore") and exports assets/characters/fire/fire.glb
 #
-#   blender.exe --background --python tools/fire_character_build.py -- [preview_dir]
+#   blender.exe --background --python tools/fire_character_build.py -- [preview_dir] [--noexport]
 #
-# The figure is SEGMENTED: one object per body part, origin at the joint, parented in a
-# hierarchy, no armature. scripts/characters/fire_character.gd poses it in code.
+# ONE skinned mesh on ONE armature (the earlier version was a doll of rigid parts; that file is
+# kept next to the new one as fire_rigid_backup.glb). Geometry is authored per body region in
+# bind pose (arms hanging, feet together); every region has a weight function of position, so
+# layers that lie on top of each other (sleeve, arm band, skin) always move together.
+#   - elbows, knees, waist and chest are continuous tubes with a smooth blend across the joint
+#   - shoulders and hips are ball joints (the limb's rounded end sits inside the body), which
+#     keeps arms-overhead poses clean with plain linear blend skinning
+#   - hard costume pieces (bracers, boot cuffs, collar, shoulder cap, mask, horns) stay rigid
+#   - cape tongues, coat tails, sash ends and the plume are continuous sheets on 2-3 bone chains
+#   - each hand has two finger bones (fist / open palm)
+# All bones point straight up with zero roll, so a bone's rest orientation is the same as
+# armature space; scripts/characters/fire_character.gd poses them in code.
 # Authoring space (Blender): x = character's right, y = forward, z = up, feet at z = 0.
 # glTF export turns that into Godot's x right, y up, -z forward.
 import bpy, bmesh, math, os, sys
@@ -13,7 +23,8 @@ from mathutils import Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "assets", "characters", "fire", "fire.glb")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-PREVIEW = argv[0] if argv else ""
+NOEXPORT = "--noexport" in argv
+PREVIEW = next((a for a in argv if not a.startswith("--")), "")
 
 # ------------------------------------------------------------------ palette (sRGB hex)
 PAL = {
@@ -83,16 +94,86 @@ def catmull(vals, t):
                   + (-p0 + 3 * p1 - 3 * p2 + p3) * f * f * f)
 
 
+def smooth(a, b, x):
+    """0 at a, 1 at b (either order), smoothstep between."""
+    t = min(max((x - a) / (b - a), 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+# ------------------------------------------------------------------ skeleton
+BONES = []          # (name, head, parent)
+BONE_AT = {}
+
+
+def bone(name, head, parent):
+    BONES.append((name, head.copy(), parent))
+    BONE_AT[name] = head.copy()
+
+
+# joints (bind pose)
+J_PELVIS = V(0, 0, 0.98)
+J_SPINE = V(0, 0, 1.09)
+J_CHEST = V(0, 0, 1.25)
+J_HEAD = V(0, 0, 1.535)
+HEAD_SCALE = 1.1      # stylised proportions: slightly larger head and hands read better at
+HAND_SCALE = 1.15     # camera distance (baked into the mesh and the bone positions)
+
+
+def w_torso(co):
+    s1 = smooth(1.035, 1.145, co.z)
+    s2 = smooth(1.19, 1.31, co.z)
+    return {"pelvis": 1 - s1, "spine": s1 * (1 - s2), "torso": s1 * s2}
+
+
+def w_arm(tag):
+    def f(co):
+        e = smooth(1.245, 1.155, co.z)
+        return {"upper_arm_" + tag: 1 - e, "forearm_" + tag: e}
+    return f
+
+
+def w_fingers(tag):
+    def f(co):
+        a = smooth(0.872, 0.848, co.z)
+        b = smooth(0.827, 0.803, co.z)
+        return {"hand_" + tag: 1 - a, "fingers_a_" + tag: a * (1 - b), "fingers_b_" + tag: a * b}
+    return f
+
+
+def w_leg(tag):
+    def f(co):
+        k = smooth(0.58, 0.46, co.z)
+        return {"thigh_" + tag: 1 - k, "shin_" + tag: k}
+    return f
+
+
+def w_chain(names, cuts, param, soft=0.09):
+    """Weights along a cloth chain. param(co) -> 0..1 down the chain; cuts = where each next
+    bone takes over."""
+    def f(co):
+        v = param(co)
+        w = {}
+        rem = 1.0
+        for i, c in enumerate(cuts):
+            s = smooth(c - soft, c + soft, v)
+            w[names[i]] = rem * (1 - s)
+            rem *= s
+        w[names[len(cuts)]] = rem
+        return w
+    return f
+
+
 # ------------------------------------------------------------------ parts
 class Part:
-    """One rigid piece of the figure. Geometry is authored in world space; the object
-    origin ends up at `joint`."""
+    """A group of geometry that shares one weight function. `bone` is used when wfn is None.
+    scale = (pivot, factor) is applied after the weights are worked out."""
     all = []
 
-    def __init__(self, name, joint, parent=None):
+    def __init__(self, name, bone_name, wfn=None, scale=None):
         self.name = name
-        self.joint = joint.copy()
-        self.parent = parent
+        self.bone = bone_name
+        self.wfn = wfn
+        self.scale = scale
         self.bm = bmesh.new()
         Part.all.append(self)
 
@@ -107,9 +188,14 @@ class Part:
         self.bm.from_mesh(me)
         bpy.data.meshes.remove(me)
 
-    def finish(self, mats):
+    def finish(self, mats, bone_names):
+        self.bm.verts.ensure_lookup_table()
+        weights = []
         for v in self.bm.verts:
-            v.co -= self.joint
+            w = self.wfn(v.co) if self.wfn else {self.bone: 1.0}
+            weights.append(w)
+            if self.scale:
+                v.co = self.scale[0] + (v.co - self.scale[0]) * self.scale[1]
         me = bpy.data.meshes.new(self.name)
         self.bm.to_mesh(me)
         self.bm.free()
@@ -117,6 +203,19 @@ class Part:
             me.materials.append(m)
         ob = bpy.data.objects.new(self.name, me)
         bpy.context.scene.collection.objects.link(ob)
+        groups = {}
+        for vi, w in enumerate(weights):
+            items = sorted(w.items(), key=lambda kv: -kv[1])[:4]
+            tot = sum(x for _, x in items)
+            assert tot > 0, self.name
+            for bn, x in items:
+                assert bn in bone_names, "%s: unknown bone %s" % (self.name, bn)
+                if x / tot < 0.002:
+                    continue
+                g = groups.get(bn)
+                if g is None:
+                    g = groups[bn] = ob.vertex_groups.new(name=bn)
+                g.add([vi], x / tot, 'REPLACE')
         self.ob = ob
         return ob
 
@@ -184,16 +283,17 @@ class Loft:
         for i in range(nr):
             t = t0 + (t1 - t0) * i / (nr - 1)
             rings.append([bm.verts.new(self.point(t, 2 * pi * j / sides, off)) for j in range(sides)])
-        m = mi(mat)
+        # mat may be a function of the face centre (one tube, two colours)
+        pick = (lambda c: mi(mat(c))) if callable(mat) else (lambda c: mi(mat))
         for a, b in zip(rings, rings[1:]):
             for j in range(sides):
                 k = (j + 1) % sides
                 f = bm.faces.new((a[j], a[k], b[k], b[j]))
-                f.material_index = m
+                f.material_index = pick((a[j].co + a[k].co + b[k].co + b[j].co) / 4)
                 f.smooth = smooth
         for ring, rev in ((rings[0], True), (rings[-1], False)):
             f = bm.faces.new(ring[::-1] if rev else ring)
-            f.material_index = m
+            f.material_index = pick(ring[0].co)
             f.smooth = False
         part.merge(bm)
 
@@ -284,17 +384,19 @@ def ball(part, c, r, mat, sides=10, squash=(1, 1, 1)):
     Loft(keys).build(part, mat, sides=sides, steps=1)
 
 
+
 # ------------------------------------------------------------------ the figure
 def build_figure():
-    P = {}
+    def part(name, bone_name, wfn=None, scale=None):
+        return Part(name, bone_name, wfn, scale)
 
-    def part(name, joint, parent=None):
-        p = Part(name, joint, P.get(parent))
-        P[name] = p
-        return p
+    bone("pelvis", J_PELVIS, None)
+    bone("spine", J_SPINE, "pelvis")
+    bone("torso", J_CHEST, "spine")
+    bone("head", J_HEAD, "torso")
 
-    # ============================ PELVIS
-    pelvis = part("pelvis", V(0, 0, 0.98))
+    # ============================ PELVIS + WAIST (one weight field from hips to collarbone)
+    pelvis = part("hips", "pelvis", w_torso)
     hips = Loft([vk(0.84, 0.03, 0.03), vk(0.87, 0.105, 0.08, 0.09), vk(0.94, 0.14, 0.095, 0.115),
                  vk(1.02, 0.132, 0.092, 0.10), vk(1.09, 0.118, 0.088, 0.088), vk(1.11, 0.06, 0.05)])
     hips.build(pelvis, "charcoal", sides=16, steps=2)
@@ -307,12 +409,12 @@ def build_figure():
     ball(pelvis, V(0.15, 0.03, 1.055), 0.042, "yellow", squash=(0.8, 1.0, 1.0))
 
     # ============================ TORSO
-    torso = part("torso", V(0, 0, 1.09), "pelvis")
+    torso = part("torso", "torso", w_torso)
     TL = Loft([vk(1.04, 0.10, 0.07, 0.07), vk(1.08, 0.122, 0.088, 0.086), vk(1.16, 0.135, 0.098, 0.09),
                vk(1.27, 0.178, 0.132, 0.105, y=0.005), vk(1.37, 0.212, 0.158, 0.118, y=0.012),
                vk(1.45, 0.215, 0.135, 0.115, y=0.008), vk(1.50, 0.15, 0.095, 0.10), vk(1.535, 0.062, 0.058, 0.062),
                vk(1.56, 0.05, 0.05)])
-    TL.build(torso, "charcoal", sides=18, steps=3)
+    TL.build(torso, "charcoal", sides=18, steps=4)
 
     # short stiff matador jacket, open in a deep V down the chest
     def gap(z):
@@ -327,7 +429,7 @@ def build_figure():
         a = pi / 2 + g + (2 * pi - 2 * g) * u
         return TL.point(TL.t_at_z(z), a, 0.016)
 
-    sheet(torso, vest_fn, 18, 6, "ember", "red", "yellow", 0.014, V(0, 0, 1.3))
+    sheet(torso, vest_fn, 18, 9, "ember", "red", "yellow", 0.014, V(0, 0, 1.3))
     for side in (1, -1):
         keys = []
         for i in range(9):
@@ -335,6 +437,7 @@ def build_figure():
             keys.append((TL.point(TL.t_at_z(z), pi / 2 + side * gap(z), 0.02), 0.013, 0.013))
         Loft(keys).build(torso, "yellow", sides=6, steps=2)
     gem(torso, TL.point(TL.t_at_z(1.20), pi / 2, 0.012), 0.03, 0.02, 0.045, "magenta")
+    chest = part("chest_hard", "torso")
 
     # flared high collar with flame-point top edge
     def collar_fn(u, v):
@@ -347,7 +450,7 @@ def build_figure():
         y = -0.012 + 0.10 * r * sin(a) - 0.05 * v * back
         return V(x, y, 1.485 + h * v)
 
-    sheet(torso, collar_fn, 20, 3, "red", "yellow", "yellow", 0.012, V(0, 0, 1.6))
+    sheet(chest, collar_fn, 20, 3, "red", "yellow", "yellow", 0.012, V(0, 0, 1.6))
 
     # right shoulder: stiff spiked cap (matador shoulder reinforcement pushed to a flame)
     S = V(0.215, 0.0, 1.47)
@@ -362,13 +465,14 @@ def build_figure():
         r = 0.09 + 0.125 * v ** 2 * (0.3 + 0.7 * spikes)
         return S + (A * cos(ph) + (Bv * cos(th) + Cv * sin(th)) * sin(ph)) * r
 
-    sheet(torso, pauldron_fn, 18, 4, "ember", "red", "yellow", 0.012, S)
+    sheet(chest, pauldron_fn, 18, 4, "ember", "red", "yellow", 0.012, S)
     # left shoulder: cape clasp
-    ball(torso, V(-0.15, 0.115, 1.455), 0.036, "yellow", squash=(1, 0.6, 1))
-    gem(torso, V(-0.15, 0.137, 1.455), 0.018, 0.012, 0.018, "magenta")
+    ball(chest, V(-0.15, 0.115, 1.455), 0.036, "yellow", squash=(1, 0.6, 1))
+    gem(chest, V(-0.15, 0.137, 1.455), 0.018, 0.012, 0.018, "magenta")
+
 
     # ============================ HEAD
-    head = part("head", V(0, 0, 1.535), "torso")
+    head = part("head", "head", scale=(J_HEAD, HEAD_SCALE))
     HC = V(0, 0.012, 1.668)
     ha, hb, hc = 0.098, 0.112, 0.125
     keys = [vk(1.50, 0.045, 0.045), vk(1.55, 0.05, 0.05)]
@@ -443,35 +547,54 @@ def build_figure():
         hl.build(head, "red", sides=7, steps=3, t1=2.2)
         hl.build(head, "yellow", sides=7, steps=3, t0=2.15, off=0.001)
 
-    # flame plume streaming from the crown (two links so it can whip)
-    plume_a = part("plume_a", V(0, -0.055, 1.775), "head")
-    plume_b = part("plume_b", V(0, -0.30, 1.80), "plume_a")
+
+    # flame plume streaming from the crown: one continuous shape on a three-bone chain
+    def hs(p):
+        return J_HEAD + (p - J_HEAD) * HEAD_SCALE
+
+    PJ = [V(0, -0.055, 1.775), V(0, -0.22, 1.848), V(0, -0.38, 1.745)]
+    names = ["plume_a", "plume_b", "plume_c"]
+    for i, n in enumerate(names):
+        bone(n, hs(PJ[i]), "head" if i == 0 else names[i - 1])
+    plume = part("plume", "plume_a", w_chain(names, [0.38, 0.72], lambda co: min(max((-0.02 - co.y) / 0.5, 0.0), 1.0), soft=0.12),
+                 scale=(J_HEAD, HEAD_SCALE))
     main = Loft([(V(0, -0.02, 1.76), 0.02, 0.02), (V(0, -0.09, 1.835), 0.04, 0.055), (V(0, -0.20, 1.85), 0.05, 0.075),
                  (V(0, -0.31, 1.80), 0.045, 0.07), (V(0, -0.43, 1.70), 0.032, 0.05), (V(0, -0.53, 1.60), 0.016, 0.028),
                  (V(0, -0.58, 1.50), 0.002, 0.003)], ref=V(1, 0, 0))
-    main.build(plume_a, "ember", sides=8, steps=3, t1=3.1)
-    main.build(plume_b, "ember", sides=8, steps=3, t0=2.9)
+    main.build(plume, "ember", sides=8, steps=4)
     top = Loft([(V(0, -0.05, 1.80), 0.015, 0.02), (V(0, -0.13, 1.895), 0.03, 0.045), (V(0, -0.23, 1.935), 0.028, 0.04),
                 (V(0, -0.33, 1.94), 0.012, 0.018), (V(0, -0.38, 1.97), 0.002, 0.003)], ref=V(1, 0, 0))
-    top.build(plume_a, "yellow", sides=7, steps=3)
+    top.build(plume, "yellow", sides=7, steps=3)
     low = Loft([(V(0, -0.30, 1.78), 0.02, 0.02), (V(0, -0.36, 1.70), 0.03, 0.04), (V(0, -0.40, 1.60), 0.02, 0.03),
                 (V(0, -0.40, 1.50), 0.002, 0.003)], ref=V(1, 0, 0))
-    low.build(plume_b, "magenta", sides=7, steps=3)
+    low.build(plume, "magenta", sides=7, steps=3)
 
     # ============================ ARMS
     for sx, tag in ((1, "R"), (-1, "L")):
         X = sx * 0.222
-        ua = part("upper_arm_" + tag, V(X, 0, 1.455), "torso")
-        Loft([vk(1.52, 0.02, 0.02, x=X), vk(1.50, 0.058, 0.058, x=X), vk(1.455, 0.068, 0.07, x=X),
-              vk(1.36, 0.058, 0.062, x=X + sx * 0.004), vk(1.26, 0.046, 0.048, x=X), vk(1.20, 0.042, 0.042, x=X),
-              vk(1.165, 0.02, 0.02, x=X)]).build(ua, "charcoal", sides=10, steps=2)
-        Loft([vk(1.295, 0.04, 0.04, x=X), vk(1.29, 0.058, 0.06, x=X), vk(1.262, 0.056, 0.058, x=X),
-              vk(1.257, 0.04, 0.04, x=X)]).build(ua, "yellow", sides=10, steps=1)
+        SH = V(X, 0, 1.455)
+        EL = V(X, 0, 1.20)
+        WR = V(X, 0, 0.95)
 
-        fa = part("forearm_" + tag, V(X, 0, 1.20), "upper_arm_" + tag)
-        Loft([vk(1.245, 0.018, 0.018, x=X), vk(1.225, 0.04, 0.04, x=X), vk(1.19, 0.046, 0.047, x=X),
+        def hsc(p, WR=WR):
+            return WR + (p - WR) * HAND_SCALE
+
+        bone("upper_arm_" + tag, SH, "torso")
+        bone("forearm_" + tag, EL, "upper_arm_" + tag)
+        bone("hand_" + tag, WR, "forearm_" + tag)
+        bone("fingers_a_" + tag, hsc(V(X - sx * 0.006, 0, 0.86)), "hand_" + tag)
+        bone("fingers_b_" + tag, hsc(V(X - sx * 0.014, 0, 0.815)), "fingers_a_" + tag)
+
+        # sleeve and bare forearm are one tube through the elbow
+        arm = part("arm_" + tag, "upper_arm_" + tag, w_arm(tag))
+        Loft([vk(1.52, 0.02, 0.02, x=X), vk(1.50, 0.058, 0.058, x=X), vk(1.455, 0.068, 0.07, x=X),
+              vk(1.36, 0.058, 0.062, x=X + sx * 0.004), vk(1.26, 0.047, 0.049, x=X), vk(1.20, 0.046, 0.048, x=X),
               vk(1.13, 0.05, 0.052, x=X), vk(1.03, 0.04, 0.04, x=X), vk(0.955, 0.03, 0.033, x=X),
-              vk(0.94, 0.02, 0.02, x=X)]).build(fa, "skin", sides=10, steps=2)
+              vk(0.94, 0.02, 0.02, x=X)]).build(arm, lambda c: "charcoal" if c.z > 1.222 else "skin", sides=10, steps=4)
+        Loft([vk(1.295, 0.04, 0.04, x=X), vk(1.29, 0.058, 0.06, x=X), vk(1.262, 0.056, 0.058, x=X),
+              vk(1.257, 0.04, 0.04, x=X)]).build(arm, "yellow", sides=10, steps=1)
+
+        fa = part("bracer_" + tag, "forearm_" + tag)
         # bracer: heavy flared cuff, cracked through with ember light
         BR = Loft([vk(1.115, 0.035, 0.035, x=X), vk(1.11, 0.066, 0.068, x=X), vk(1.07, 0.058, 0.06, x=X),
                    vk(1.00, 0.048, 0.05, x=X), vk(0.962, 0.046, 0.048, x=X), vk(0.957, 0.03, 0.03, x=X)])
@@ -486,19 +609,20 @@ def build_figure():
                 keys.append((BR.point(t, a, 0.004), 0.009 if 0 < i < 5 else 0.003, 0.009 if 0 < i < 5 else 0.003))
             Loft(keys).build(fa, m, sides=4, steps=1, smooth=False)
 
-        hand = part("hand_" + tag, V(X, 0, 0.95), "forearm_" + tag)
+        hand = part("hand_" + tag, "hand_" + tag, scale=(WR, HAND_SCALE))
+        fingers = part("fingers_" + tag, "hand_" + tag, w_fingers(tag), scale=(WR, HAND_SCALE))
         # palm faces the body; thumb forward
         Loft([vk(0.965, 0.02, 0.025, x=X), vk(0.94, 0.022, 0.034, x=X), vk(0.90, 0.024, 0.05, x=X - sx * 0.004),
               vk(0.86, 0.022, 0.052, x=X - sx * 0.006), vk(0.845, 0.014, 0.04, x=X - sx * 0.006)]
              ).build(hand, "skin", sides=10, steps=2)
         for y, ln in ((0.036, 0.085), (0.012, 0.095), (-0.012, 0.088), (-0.036, 0.07)):
-            keys = []
+            keys = [(V(X - sx * 0.006, y * 0.98, 0.872), 0.011, 0.011)]
             for i in range(4):
                 f = i / 3.0
                 keys.append((V(X - sx * (0.006 + 0.03 * f * f), y * (1 + 0.5 * f), 0.86 - ln * f),
                              0.0125 - 0.004 * f, 0.0125 - 0.004 * f))
             keys.append((keys[-1][0] + V(0, 0, -0.006), 0.003, 0.003))
-            Loft(keys).build(hand, "soot", sides=6, steps=2)
+            Loft(keys).build(fingers, "soot", sides=6, steps=3)
         Loft([(V(X - sx * 0.004, 0.035, 0.925), 0.016, 0.016), (V(X - sx * 0.012, 0.066, 0.905), 0.015, 0.015),
               (V(X - sx * 0.024, 0.09, 0.87), 0.012, 0.012), (V(X - sx * 0.03, 0.098, 0.845), 0.004, 0.004)],
              ref=V(1, 0, 0)).build(hand, "soot", sides=6, steps=2)
@@ -509,19 +633,21 @@ def build_figure():
     # ============================ LEGS
     for sx, tag in ((1, "R"), (-1, "L")):
         X = sx * 0.092
-        th = part("thigh_" + tag, V(X, 0, 0.955), "pelvis")
+        bone("thigh_" + tag, V(X, 0, 0.955), "pelvis")
+        bone("shin_" + tag, V(X, 0, 0.52), "thigh_" + tag)
+        bone("foot_" + tag, V(X, 0, 0.09), "shin_" + tag)
+        # thigh and shin are one tube through the knee
+        leg = part("leg_" + tag, "thigh_" + tag, w_leg(tag))
         Loft([vk(1.02, 0.03, 0.03, x=X), vk(0.99, 0.078, 0.085, x=X), vk(0.92, 0.09, 0.10, 0.098, x=X),
-              vk(0.78, 0.08, 0.088, 0.084, x=X), vk(0.62, 0.062, 0.066, x=X), vk(0.52, 0.052, 0.056, x=X),
-              vk(0.485, 0.025, 0.025, x=X)]).build(th, "charcoal", sides=12, steps=2)
+              vk(0.78, 0.08, 0.088, 0.084, x=X), vk(0.62, 0.062, 0.066, x=X), vk(0.52, 0.055, 0.06, 0.06, x=X),
+              vk(0.40, 0.055, 0.052, 0.07, x=X), vk(0.24, 0.042, 0.042, 0.046, x=X), vk(0.11, 0.036, 0.038, x=X),
+              vk(0.07, 0.03, 0.03, x=X)]).build(leg, "charcoal", sides=12, steps=4)
         # one garter of magenta on the left thigh, for asymmetry
         if sx < 0:
             Loft([vk(0.775, 0.06, 0.06, x=X), vk(0.77, 0.087, 0.094, x=X), vk(0.735, 0.082, 0.089, x=X),
-                  vk(0.73, 0.06, 0.06, x=X)]).build(th, "magenta", sides=12, steps=1)
+                  vk(0.73, 0.06, 0.06, x=X)]).build(leg, "magenta", sides=12, steps=1)
 
-        sh = part("shin_" + tag, V(X, 0, 0.52), "thigh_" + tag)
-        Loft([vk(0.565, 0.025, 0.025, x=X), vk(0.545, 0.052, 0.058, x=X), vk(0.50, 0.056, 0.06, 0.062, x=X),
-              vk(0.40, 0.055, 0.052, 0.07, x=X), vk(0.24, 0.042, 0.042, 0.046, x=X), vk(0.11, 0.036, 0.038, x=X),
-              vk(0.07, 0.03, 0.03, x=X)]).build(sh, "charcoal", sides=12, steps=2)
+        sh = part("cuff_" + tag, "shin_" + tag)
 
         # cavalier boot cuff: flares hard, cut into flame points, rises to guard the knee
         def cuff_fn(u, v, X=X, sx=sx):
@@ -536,7 +662,7 @@ def build_figure():
         Loft([vk(0.345, 0.03, 0.03, x=X), vk(0.34, 0.064, 0.064, 0.068, x=X), vk(0.315, 0.062, 0.062, 0.066, x=X),
               vk(0.31, 0.03, 0.03, x=X)]).build(sh, "yellow", sides=12, steps=1)
 
-        ft = part("foot_" + tag, V(X, 0, 0.09), "shin_" + tag)
+        ft = part("foot_" + tag, "foot_" + tag)
         Loft([(V(X, -0.085, 0.045), 0.012, 0.012), (V(X, -0.07, 0.05), 0.04, 0.05, 0.05),
               (V(X, -0.01, 0.065), 0.052, 0.075, 0.065), (V(X, 0.07, 0.048), 0.058, 0.05, 0.048),
               (V(X, 0.15, 0.036), 0.05, 0.036, 0.036), (V(X, 0.215, 0.04), 0.03, 0.026, 0.026),
@@ -547,7 +673,7 @@ def build_figure():
              ref=V(0, 0, 1)).build(ft, "ember", sides=10, steps=2)
 
     # ============================ CLOTH: half-cape (left shoulder), coat tails, sash ends
-    def tongue(prefix, parent, a0, a1, ztop, ztip, cx, cy, ex, ey, flare, lean, mats, th=0.02, vs=0.42, split=0.5,
+    def tongue(prefix, parent, a0, a1, ztop, ztip, cx, cy, ex, ey, flare, lean, mats, th=0.02, vs=0.42,
                ripple=0.05, back_shift=0.0, top_in=0.0, pw=1.35, cup=0.14):
         L = ztop - ztip
         amid = (a0 + a1) / 2
@@ -564,13 +690,14 @@ def build_figure():
             sc *= 1.0 + cup * (1 - (2 * u - 1) ** 2) * min(v * 2.5, 1.0) * (0.4 + 0.6 * w)
             return V(cx + ex * sc * cos(a), cy + ey * sc * sin(a) - back_shift * v, ztop - v * L)
 
-        ja = fn(0.5, 0.0)
-        jb = fn(0.5, split)
-        pa = part(prefix + "a", ja, parent)
-        pb = part(prefix + "b", jb, prefix + "a")
+        cuts = [0.34, 0.67]
+        names = [prefix + s for s in "abc"]
+        bone(names[0], fn(0.5, 0.0), parent)
+        bone(names[1], fn(0.5, cuts[0]), names[0])
+        bone(names[2], fn(0.5, cuts[1]), names[1])
+        p = part(prefix, names[0], w_chain(names, cuts, lambda co: min(max((ztop - co.z) / L, 0.0), 1.0), soft=0.13))
         ctr = V(cx, cy, (ztop + ztip) / 2)
-        sheet(pa, lambda u, v: fn(u, v * split), 5, 4, mats[0], mats[1], mats[2], th, ctr)
-        sheet(pb, lambda u, v: fn(u, split + v * (1 - split)), 5, 5, mats[0], mats[1], mats[2], th, ctr)
+        sheet(p, fn, 6, 12, mats[0], mats[1], mats[2], th, ctr)
 
     cape_m = ("red", "magenta", "yellow")
     # four big flame tongues from the left collarbone round the back
@@ -593,46 +720,98 @@ def build_figure():
             return V(K.x + 0.03 + 0.05 * v + 0.012 * sin(u * pi * 2 + v * 5), K.y + (u - 0.5) * wd * (1 + 0.3 * v) + yoff * v,
                      K.z - ln * v)
 
-        sa = part("sash_%da" % (k + 1), sfn(0.5, 0), "pelvis")
-        sb = part("sash_%db" % (k + 1), sfn(0.5, 0.5), "sash_%da" % (k + 1))
+        names = ["sash_%da" % (k + 1), "sash_%db" % (k + 1)]
+        bone(names[0], sfn(0.5, 0), "pelvis")
+        bone(names[1], sfn(0.5, 0.5), names[0])
+        sp = part("sash_%d" % (k + 1), names[0],
+                  w_chain(names, [0.5], lambda co, K=K, ln=ln: min(max((K.z - co.z) / ln, 0.0), 1.0), soft=0.2))
         ctr = V(0, 0, 0.8)
-        sheet(sa, lambda u, v, f=sfn: f(u, v * 0.5), 3, 4, m, m, m, 0.01, ctr)
-        sheet(sb, lambda u, v, f=sfn: f(u, 0.5 + v * 0.5), 3, 4, m, m, m, 0.01, ctr)
+        sheet(sp, sfn, 3, 8, m, m, m, 0.01, ctr)
         e = sfn(0.5, 1.0)
         Loft([(e + V(0, 0, 0.02), 0.012, 0.012), (e, 0.03, 0.03), (e + V(0, 0, -0.03), 0.034, 0.034),
-              (e + V(0, 0, -0.10), 0.02, 0.02), (e + V(0, 0, -0.13), 0.003, 0.003)]).build(sb, "ember" if m == "yellow" else "yellow", sides=7, steps=2)
-
-    return P
+              (e + V(0, 0, -0.10), 0.02, 0.02), (e + V(0, 0, -0.13), 0.003, 0.003)]).build(sp, "ember" if m == "yellow" else "yellow", sides=7, steps=2)
 
 
 def assemble():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mats = make_materials()
-    P = build_figure()
-    root = bpy.data.objects.new("fire_root", None)
-    bpy.context.scene.collection.objects.link(root)
-    tris = 0
-    for p in Part.all:
-        ob = p.finish(mats)
-        ob.data.calc_loop_triangles()
-        tris += len(ob.data.loop_triangles)
-    for p in Part.all:
-        if p.parent:
-            p.ob.parent = p.parent.ob
-            p.ob.location = p.joint - p.parent.joint
-        else:
-            p.ob.parent = root
-            p.ob.location = p.joint
-    print("FIRE parts:", len(Part.all), "triangles:", tris)
-    return root
+    build_figure()
+    col = bpy.context.scene.collection
+
+    arm_data = bpy.data.armatures.new("FireRig")
+    arm_obj = bpy.data.objects.new("FireRig", arm_data)
+    col.objects.link(arm_obj)
+    bpy.context.view_layer.objects.active = arm_obj
+    arm_obj.select_set(True)
+    bpy.ops.object.mode_set(mode='EDIT')
+    eb = {}
+    for name, head, parent in BONES:
+        b = arm_data.edit_bones.new(name)
+        b.head = head
+        b.tail = head + V(0, 0, 0.06)
+        b.roll = 0.0
+        if parent:
+            b.parent = eb[parent]
+            b.use_connect = False
+        eb[name] = b
+    bpy.ops.object.mode_set(mode='OBJECT')
+    arm_obj.select_set(False)
+    bone_names = set(n for n, _, _ in BONES)
+
+    objs = [p.finish(mats, bone_names) for p in Part.all]
+    for ob in objs:
+        ob.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.join()
+    mesh_obj = bpy.context.view_layer.objects.active
+    mesh_obj.name = "FireBody"
+    mesh_obj.data.name = "FireBody"
+    me = mesh_obj.data
+    md = mesh_obj.modifiers.new("Armature", 'ARMATURE')
+    md.object = arm_obj
+    mesh_obj.parent = arm_obj
+    unw = sum(1 for v in me.vertices if len(v.groups) == 0)
+    tris = sum(len(p.vertices) - 2 for p in me.polygons)
+    print("FIRE BUILD: %d verts, %d tris, %d bones, %d unweighted" % (len(me.vertices), tris, len(BONES), unw))
+    assert unw == 0
+    return arm_obj, mesh_obj
 
 
 def export():
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=os.path.abspath(OUT), export_format='GLB', export_apply=True, export_yup=True,
-                              export_animations=False, export_skins=False, export_morph=False,
-                              export_vertex_color='NONE', export_cameras=False, export_lights=False)
-    print("EXPORTED", os.path.abspath(OUT))
+    out = os.path.abspath(OUT)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    bpy.ops.export_scene.gltf(filepath=out, export_format='GLB', use_selection=False, export_apply=False,
+                              export_skins=True, export_def_bones=False, export_animations=False, export_yup=True,
+                              export_materials='EXPORT', export_influence_nb=4, export_all_influences=False,
+                              export_morph=False, export_cameras=False, export_lights=False)
+    print("EXPORTED", os.path.relpath(out, HERE))
+
+
+def pose_test(arm_obj):
+    """A stress pose for the preview renders: deep knee and elbow bends, a twist, arm overhead."""
+    from mathutils import Quaternion
+    pb = arm_obj.pose.bones
+
+    def rot(name, axis, deg):
+        b = pb[name]
+        b.rotation_mode = 'QUATERNION'
+        # bones all share armature axes at rest except that a bone's own Y is armature Z
+        m = b.bone.matrix_local.to_3x3()
+        b.rotation_quaternion = (m.inverted() @ Quaternion(axis, radians(deg)).to_matrix() @ m).to_quaternion() @ b.rotation_quaternion
+
+    rot("thigh_R", (1, 0, 0), 70)
+    rot("shin_R", (1, 0, 0), -110)
+    rot("forearm_R", (1, 0, 0), 100)
+    rot("upper_arm_L", (0, 1, 0), 150)
+    rot("forearm_L", (1, 0, 0), 40)
+    rot("spine", (0, 0, 1), 15)
+    rot("torso", (0, 0, 1), 15)
+    rot("torso", (1, 0, 0), -12)
+    rot("fingers_a_R", (0, 1, 0), 70)
+    rot("fingers_b_R", (0, 1, 0), 80)
+    for n in ("cape_3a", "cape_3b", "cape_3c", "tail_2a", "tail_2b", "tail_2c"):
+        rot(n, (1, 0, 0), -22)
+    bpy.context.view_layer.update()
 
 
 def render_previews(folder, tag="fire"):
@@ -691,9 +870,13 @@ def render_previews(folder, tag="fire"):
         print("contact sheet failed:", e)
 
 
+
 if __name__ == "__main__":
-    assemble()
-    export()
+    arm_obj, mesh_obj = assemble()
+    if not NOEXPORT:
+        export()
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)
-        render_previews(PREVIEW)
+        render_previews(PREVIEW, "fire")
+        pose_test(arm_obj)
+        render_previews(PREVIEW, "fire_posed")

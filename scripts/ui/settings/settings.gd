@@ -1,0 +1,374 @@
+extends RefCounted
+## The player's settings: one static store, saved to user://settings.cfg, applied at startup.
+##
+##     const Settings = preload("res://scripts/ui/settings/settings.gd")
+##     Settings.boot(dev)            load once (does nothing the second time)
+##     Settings.val("fov")           read
+##     Settings.put("fov", 90.0)     write + apply + save
+##     Settings.apply_startup()      window, vsync, frame cap, scale, quality, volumes
+##     Settings.apply_player(p)      mouse sensitivity and field of view on the local player
+##
+## Key bindings: the game's actions are created in code (scripts/main.gd _setup_input, plus
+## hud.gd, time_trial.gd and ult_system.gd for their own keys). The first time an action is
+## seen its events are remembered as its defaults; the player's changes are kept as an
+## override per action and written back to the InputMap by apply_binds().
+##
+## Automated runs (dev: --run, --selftest, --playtest) never read or write the file and never
+## touch the window, so tools behave exactly as without this file. `--settings=user://x.cfg`
+## (after `--`) turns loading and saving back on for a dev run, on that file.
+
+const PATH := "user://settings.cfg"
+const BASE_SENS := 0.0025          # player.gd's mouse_sens at 1.0x
+
+const DEFAULTS := {
+	"sens": 1.0, "invert_y": false, "fov": 78.0, "show_fps": false,
+	"vol_master": 1.0, "vol_sfx": 1.0, "vol_music": 1.0,
+	"window": "windowed", "res_scale": 1.0, "vsync": true, "fps_cap": 0, "quality": "medium",
+	"home_theme": "a", "element": "earth", "map": "sunwash", "skins": {},
+}
+const WINDOW_MODES := ["windowed", "borderless", "fullscreen"]
+const QUALITIES := ["low", "medium", "high"]
+const FPS_CAPS := [0, 30, 60, 120, 144, 165, 240]
+const BUSES := ["SFX", "Music", "UI"]      # Master always exists
+
+## Rebindable actions, in menu order: [action, label]. Actions not in this list keep their keys.
+const ACTIONS := [
+	["move_forward", "Move forward"], ["move_back", "Move back"],
+	["move_left", "Move left"], ["move_right", "Move right"],
+	["jump", "Jump"], ["slide", "Slide"],
+	["ability_1", "Ability 1"], ["ability_2", "Ability 2"],
+	["ability_3", "Ability 3"], ["ability_4", "Ability 4"],
+	["ultimate", "Ultimate"], ["ult_guard", "Ultimate: guard"],
+	["respawn", "Respawn"], ["restart_run", "Restart run"],
+	["clear_builds", "Clear builds"], ["toggle_energy", "Infinite energy"],
+	["toggle_help", "Show controls"],
+	["el_1", "Switch to Earth"], ["el_2", "Switch to Ice"], ["el_3", "Switch to Air"],
+	["el_4", "Switch to Fire"], ["el_5", "Switch to Water"],
+]
+## Shown on the home screen for actions whose owner has not created them yet (they are made
+## when the game starts). Display only: the real default is read from the InputMap.
+const LATE_DEFAULTS := {
+	"ultimate": ["k:%d" % KEY_X], "ult_guard": ["k:%d" % KEY_V],
+	"restart_run": ["k:%d" % KEY_BACKSPACE, "k:%d" % KEY_DELETE], "toggle_help": ["k:%d" % KEY_H],
+}
+
+static var values := {}
+static var binds := {}            # action -> [token, token]: the player's overrides
+static var _defaults := {}        # action -> [token, ...] as first seen in the InputMap
+static var _booted := false
+static var _persist := false
+static var _path := PATH
+static var _blocked := {}         # action -> events taken away while a menu is open
+static var _stale := false        # bindings changed while a menu held the keys
+
+
+# ------------------------------------------------------------------ store
+
+static func boot(dev: bool) -> void:
+	if _booted:
+		return
+	_booted = true
+	values = DEFAULTS.duplicate(true)
+	_persist = not dev
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--settings="):
+			_path = a.substr(11)
+			_persist = true
+	if not _persist:
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load(_path) != OK:
+		return
+	for k in DEFAULTS:
+		var v = cfg.get_value("settings", k, DEFAULTS[k])
+		if typeof(v) == typeof(DEFAULTS[k]):
+			values[k] = v
+	values["sens"] = clampf(values["sens"], 0.2, 3.0)
+	values["fov"] = clampf(values["fov"], 60.0, 110.0)
+	values["res_scale"] = clampf(values["res_scale"], 0.5, 1.0)
+	for k in ["vol_master", "vol_sfx", "vol_music"]:
+		values[k] = clampf(values[k], 0.0, 1.0)
+	if not values["window"] in WINDOW_MODES:
+		values["window"] = DEFAULTS["window"]
+	if not values["quality"] in QUALITIES:
+		values["quality"] = DEFAULTS["quality"]
+	if not values["fps_cap"] in FPS_CAPS:
+		values["fps_cap"] = 0
+	if cfg.has_section("keys"):
+		for act in cfg.get_section_keys("keys"):
+			var list = cfg.get_value("keys", act)
+			if list is Array:
+				var clean := []
+				for t in list:
+					if t is String and (t == "" or _event(t) != null):
+						clean.append(t)
+				binds[act] = clean
+
+
+static func save() -> void:
+	if not _persist:
+		return
+	var cfg := ConfigFile.new()
+	for k in values:
+		cfg.set_value("settings", k, values[k])
+	for act in binds:
+		cfg.set_value("keys", act, binds[act])
+	cfg.save(_path)
+
+
+static func val(key: String):
+	return values.get(key, DEFAULTS.get(key))
+
+
+static func put(key: String, v) -> void:
+	values[key] = v
+	apply(key)
+	save()
+
+
+static func skin_of(element: String) -> String:
+	return String(values["skins"].get(element, "default"))
+
+
+static func set_skin(element: String, id: String) -> void:
+	values["skins"][element] = id
+	save()
+
+
+# ------------------------------------------------------------------ applying
+
+static func _tree() -> SceneTree:
+	return Engine.get_main_loop() as SceneTree
+
+
+## Everything that is not tied to a player. Safe to call again (after a scene reload).
+static func apply_startup() -> void:
+	_ensure_buses()
+	for k in ["vol_master", "vol_sfx", "vol_music", "vsync", "fps_cap", "res_scale", "quality"]:
+		apply(k)
+	if values["window"] != DEFAULTS["window"]:
+		apply("window")
+
+
+static func apply(key: String) -> void:
+	var tree := _tree()
+	if tree == null:
+		return
+	match key:
+		"vol_master":
+			_volume("Master", values[key])
+		"vol_sfx":
+			_volume("SFX", values[key])
+			_volume("UI", values[key])
+		"vol_music":
+			_volume("Music", values[key])
+		"vsync":
+			DisplayServer.window_set_vsync_mode(
+				DisplayServer.VSYNC_ENABLED if values[key] else DisplayServer.VSYNC_DISABLED)
+		"fps_cap":
+			Engine.max_fps = int(values[key])
+		"res_scale":
+			tree.root.scaling_3d_scale = float(values[key])
+		"window":
+			match values[key]:
+				"borderless":
+					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+				"fullscreen":
+					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+				_:
+					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+		"quality":
+			_apply_quality(tree)
+		"sens", "fov":
+			var scene := tree.current_scene
+			if scene != null and scene.get("player") != null:
+				apply_player(scene.get("player"))
+
+
+static func apply_player(p) -> void:
+	if p == null or not is_instance_valid(p):
+		return
+	p.mouse_sens = BASE_SENS * float(values["sens"])
+	p.cam_fov = float(values["fov"])
+
+
+## Graphics preset: anti-aliasing and the sun's shadows. "medium" is the look the game ships
+## with (2x MSAA, soft shadows); "low" drops both for slow machines; "high" doubles them.
+static func _apply_quality(tree: SceneTree) -> void:
+	var q: String = values["quality"]
+	tree.root.msaa_3d = {"low": Viewport.MSAA_DISABLED, "medium": Viewport.MSAA_2X, "high": Viewport.MSAA_4X}[q]
+	RenderingServer.directional_shadow_atlas_set_size(8192 if q == "high" else 4096, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(
+		RenderingServer.SHADOW_QUALITY_SOFT_HIGH if q == "high" else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	if tree.current_scene == null:
+		return
+	for n in tree.current_scene.find_children("*", "DirectionalLight3D", true, false):
+		var sun: DirectionalLight3D = n
+		if not sun.has_meta("settings_shadow"):
+			sun.set_meta("settings_shadow", sun.shadow_enabled)
+		sun.shadow_enabled = bool(sun.get_meta("settings_shadow")) and q != "low"
+
+
+static func _ensure_buses() -> void:
+	for n in BUSES:
+		if AudioServer.get_bus_index(n) < 0:
+			AudioServer.add_bus()
+			var i := AudioServer.bus_count - 1
+			AudioServer.set_bus_name(i, n)
+			AudioServer.set_bus_send(i, "Master")
+
+
+static func _volume(bus: String, v: float) -> void:
+	var i := AudioServer.get_bus_index(bus)
+	if i < 0:
+		return
+	AudioServer.set_bus_mute(i, v <= 0.001)
+	AudioServer.set_bus_volume_db(i, linear_to_db(maxf(v, 0.001)))
+
+
+# ------------------------------------------------------------------ key bindings
+
+## "k:<physical keycode>" or "m:<mouse button>" for an event; "" for anything else.
+static func token(ev: InputEvent) -> String:
+	if ev is InputEventKey:
+		var code: int = ev.physical_keycode if ev.physical_keycode != 0 else ev.keycode
+		return "k:%d" % code
+	if ev is InputEventMouseButton:
+		return "m:%d" % ev.button_index
+	return ""
+
+
+static func _event(t: String) -> InputEvent:
+	var n := int(t.substr(2))
+	if n <= 0:
+		return null
+	if t.begins_with("k:"):
+		var k := InputEventKey.new()
+		k.physical_keycode = n as Key
+		return k
+	if t.begins_with("m:"):
+		var m := InputEventMouseButton.new()
+		m.button_index = n as MouseButton
+		return m
+	return null
+
+
+## What to print on a key cap.
+static func token_text(t: String) -> String:
+	if t.begins_with("m:"):
+		match int(t.substr(2)):
+			MOUSE_BUTTON_LEFT: return "Left mouse"
+			MOUSE_BUTTON_RIGHT: return "Right mouse"
+			MOUSE_BUTTON_MIDDLE: return "Middle mouse"
+			MOUSE_BUTTON_WHEEL_UP: return "Wheel up"
+			MOUSE_BUTTON_WHEEL_DOWN: return "Wheel down"
+			MOUSE_BUTTON_XBUTTON1: return "Mouse 4"
+			MOUSE_BUTTON_XBUTTON2: return "Mouse 5"
+		return "Mouse %s" % t.substr(2)
+	if t.begins_with("k:"):
+		var physical := int(t.substr(2)) as Key
+		var label := DisplayServer.keyboard_get_keycode_from_physical(physical)
+		var text := OS.get_keycode_string(label if label != 0 else physical)
+		return text if text != "" else "Key %d" % physical
+	return ""
+
+
+## Remember the untouched events of every listed action that exists and has not been seen.
+static func learn_defaults() -> void:
+	for row in ACTIONS:
+		var act: String = row[0]
+		if _defaults.has(act) or not InputMap.has_action(act):
+			continue
+		var list := []
+		for ev in InputMap.action_get_events(act):
+			var t := token(ev)
+			if t != "" and not t in list:
+				list.append(t)
+		_defaults[act] = list
+
+
+## The two slots shown for an action: the player's override, else its defaults.
+static func slots(act: String) -> Array:
+	var src: Array = binds.get(act, _defaults.get(act, LATE_DEFAULTS.get(act, [])))
+	var out := ["", ""]
+	for i in mini(2, src.size()):
+		out[i] = src[i]
+	return out
+
+
+## Put `t` in a slot of an action ("" clears it). A key can only do one thing: it is taken
+## away from any other listed action. Returns the label of the action that lost it, or "".
+static func rebind(act: String, slot: int, t: String) -> String:
+	var lost := ""
+	if t != "":
+		for row in ACTIONS:
+			var other: String = row[0]
+			var s := slots(other)
+			for i in 2:
+				if s[i] == t and not (other == act and i == slot):
+					s[i] = ""
+					binds[other] = s
+					if other != act:
+						lost = row[1]
+	var mine := slots(act)
+	mine[slot] = t
+	binds[act] = mine
+	apply_binds()
+	save()
+	return lost
+
+
+static func reset_binds() -> void:
+	binds.clear()
+	apply_binds()
+	save()
+
+
+static func has_overrides() -> bool:
+	return not binds.is_empty()
+
+
+## Write every known action's keys into the InputMap. Main re-adds its default keys on
+## every scene load, so this runs after each load whenever the player has overrides.
+static func apply_binds() -> void:
+	if not _blocked.is_empty():
+		_stale = true   # a menu holds the keys: release_input() writes them when it closes
+		return
+	learn_defaults()
+	for row in ACTIONS:
+		var act: String = row[0]
+		if not InputMap.has_action(act) or not _defaults.has(act):
+			continue
+		InputMap.action_erase_events(act)
+		for t in binds.get(act, _defaults[act]):
+			var ev := _event(t) if t != "" else null
+			if ev != null:
+				InputMap.action_add_event(act, ev)
+
+
+## While a menu is open over the running game, game actions lose their keys (typing must
+## not move the character), exactly like the Play Together menu does. ui_* actions stay.
+static func hold_input() -> void:
+	if not _blocked.is_empty():
+		return
+	for act in InputMap.get_actions():
+		if String(act).begins_with("ui_"):
+			continue
+		_blocked[act] = InputMap.action_get_events(act)
+		InputMap.action_erase_events(act)
+		if Input.is_action_pressed(act):
+			Input.action_release(act)
+
+
+static func release_input() -> void:
+	if _blocked.is_empty():
+		return
+	for act in _blocked:
+		if InputMap.has_action(act):
+			for ev in _blocked[act]:
+				if not InputMap.action_has_event(act, ev):
+					InputMap.action_add_event(act, ev)
+	_blocked.clear()
+	if has_overrides() or _stale:
+		_stale = false
+		apply_binds()

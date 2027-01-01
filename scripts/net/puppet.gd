@@ -275,7 +275,7 @@ func _physics_process(delta: float) -> void:
 	# update intervals (one may be lost) plus however unevenly they have been arriving lately.
 	# Changed slowly, so the copy never visibly speeds up or stalls to catch up.
 	var want := clampf(SEND_DT * 2.0 + 0.015 + _jitter * 1.5, DELAY_MIN, DELAY_MAX)
-	delay = move_toward(delay, want, delta * (0.5 if want > delay else 0.05))
+	delay = move_toward(delay, want, delta * (0.2 if want > delay else 0.04))
 	var t := Time.get_ticks_msec() / 1000.0 - delay
 	while _snaps.size() > 2 and _snaps[1][0] <= t:
 		_snaps.pop_front()

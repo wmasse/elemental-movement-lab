@@ -158,9 +158,14 @@ func _fallback() -> void:
 
 func _read_skeleton() -> bool:
 	var count := skel.get_bone_count()
+	# skeleton space -> rig space, from the local transforms in between (not from global
+	# transforms: a remote player's body may not be placed yet when its character is built)
 	var to_rig := Transform3D.IDENTITY
-	if skel.is_inside_tree() and rig.is_inside_tree():
-		to_rig = rig.global_transform.affine_inverse() * skel.global_transform
+	var nd: Node = skel
+	while nd != null and nd != rig:
+		if nd is Node3D:
+			to_rig = (nd as Node3D).transform * to_rig
+		nd = nd.get_parent()
 	skel_inv = to_rig.affine_inverse()
 	bparent.resize(count)
 	brest.resize(count)

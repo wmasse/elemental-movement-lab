@@ -376,6 +376,9 @@ func _emit(to: int, method: String, args: Array) -> void:
 		return
 	if to != 0 and not multiplayer.get_peers().has(to):
 		return
+	var mp := multiplayer.multiplayer_peer
+	if mp == null or mp.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+		return
 	var call := [to, method]
 	call.append_array(args)
 	callv("rpc_id", call)
@@ -553,8 +556,8 @@ func _version_leave(theirs: int) -> void:
 		return
 	_close_peer()
 	_go_offline()
-	var which := "newer" if theirs > protocol else "older"
-	notice.emit("Could not join: the host has a %s version of the game. Everyone needs the same version." % which)
+	var which := "a newer" if theirs > protocol else "an older"
+	notice.emit("Could not join: the host has %s version of the game. Everyone needs the same version." % which)
 	changed.emit()
 
 
