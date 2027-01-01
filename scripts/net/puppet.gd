@@ -16,6 +16,8 @@ extends Node
 ##
 ## pack() is the other half: it turns the local player into one update.
 
+const Worn = preload("res://scripts/skins/worn.gd")
+
 const ELS := ["earth", "ice", "air", "fire", "water"]
 const SURFACES := ["ground", "ice", "water", "earth"]
 ## Kit variables the visuals read, per element. Sent with every update, in this order.
@@ -73,7 +75,9 @@ static func pack(pl) -> Array:
 		flags |= 2
 	if pl.infinite_energy:
 		flags |= 4
-	flags |= (int(pl.get_meta("skin", 0)) & 0xFF) << 8   # chosen skin (scripts/skins/): bits 8-15
+	flags |= (int(pl.get_meta("skin", 0)) & 0xFF) << 8   # chosen skin (scripts/skins/): bits 8-15,
+	flags |= (int(pl.get_meta("skin_parts", 0)) & 0x1FF) << 16   # a mythic's parts and colourway: 16-24,
+	flags |= roundi(clampf(float(pl.get_meta("skin_charge", 0.0)), 0.0, 1.0) * 15.0) << 25   # its charge: 25-28
 	var a := [
 		Time.get_ticks_msec(), pl.global_position, pl.velocity, pl.model.rotation.y, pl.yaw, pl.pitch,
 		flags, maxi(0, SURFACES.find(pl.surface)), pl.air_time, pl.wish_dir,
@@ -142,8 +146,14 @@ func set_player_name(n: String) -> void:
 func push(a: Array) -> void:
 	updates += 1
 	var el_name: String = ELS[a[11]]
+	# scripts/skins/skin_keeper.gd puts the skin on the figure; known before the kit is made, so its
+	# effects are right from the start
+	p.set_meta("skin", (a[6] >> 8) & 0xFF)
+	p.set_meta("skin_parts", (a[6] >> 16) & 0x1FF)
+	p.set_meta("skin_charge_to", ((a[6] >> 25) & 15) / 15.0)
 	if p.el_name != el_name:
 		p.set_element(el_name)
+	Worn.act(p)
 
 	var now := Time.get_ticks_msec() / 1000.0
 	var sent: float = a[0] / 1000.0
@@ -173,7 +183,6 @@ func push(a: Array) -> void:
 	var flags: int = a[6]
 	p.sliding = flags & 2 != 0
 	p.infinite_energy = flags & 4 != 0
-	p.set_meta("skin", (flags >> 8) & 0xFF)   # scripts/skins/skin_keeper.gd puts it on the figure
 	p.surface = SURFACES[a[7]]
 	p.air_time = a[8]
 	p.wish_dir = a[9]
@@ -211,6 +220,7 @@ func fx(el_name: String, what: String, a: Array) -> void:
 		return
 	if p.el_name != el_name:
 		p.set_element(el_name)
+	Worn.act(p)
 	p.fx_fired.emit(what, a)   # sound hook (scripts/audio/)
 	# ULTIMATES / PICKUPS hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
 	if what.begins_with("ult_"):
@@ -331,6 +341,8 @@ func _physics_process(delta: float) -> void:
 func frame(delta: float) -> void:
 	if not _placed:
 		return
+	Worn.act(p)
+	p.set_meta("skin_charge", lerpf(float(p.get_meta("skin_charge", 0.0)), float(p.get_meta("skin_charge_to", 0.0)), 1.0 - exp(-6.0 * delta)))
 	p.el.frame(delta)
 	if p.character:
 		p.character.animate(delta, p.anim_state())

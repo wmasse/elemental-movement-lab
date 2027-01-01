@@ -8,6 +8,7 @@ const Tendril = preload("res://scripts/looks/water/tendril.gd")
 const Drops = preload("res://scripts/looks/water/drops.gd")
 const Geyser = preload("res://scripts/looks/water/geyser.gd")
 const Wake = preload("res://scripts/looks/water/wake.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 
 const SPRAY_FROM := 13.0       # speed (m/s) where the spray trail starts
 
@@ -30,6 +31,7 @@ func setup(player) -> void:
 	add_child(tendril)
 	wake = Wake.new()
 	add_child(wake)
+	Worn.made("water:kit", self, Worn.of(p))
 
 
 func _ready() -> void:
@@ -62,6 +64,7 @@ func geyser(base: Vector3, grounded: bool) -> void:
 	g.grounded = grounded
 	root.add_child(g)
 	g.global_position = base
+	Worn.made("water:geyser", g, Worn.of(p))
 	if grounded:
 		WaterFx.ring(root, base, Vector3.UP, 3.4, 0.5)
 		WaterFx.ring(root, base, Vector3.UP, 2.2, 0.45, 0.12)

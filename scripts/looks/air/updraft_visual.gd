@@ -10,6 +10,7 @@ extends Node3D
 ## the screen with strokes.
 
 const AirFx = preload("res://scripts/looks/air/air_fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const COLUMN := preload("res://scripts/looks/air/column.gdshader")
 
 const FADE_IN := 0.7
@@ -86,7 +87,7 @@ func setup(s: Node3D, size: Vector3) -> void:
 	cyl.cap_top = false
 	cyl.cap_bottom = false
 	_col_mat = ShaderMaterial.new()
-	_col_mat.shader = COLUMN
+	_col_mat.shader = Worn.shader(COLUMN)
 	_col_mat.set_shader_parameter("time_off", randf() * 20.0)
 	add_child(AirFx.mesh_node(cyl, _col_mat))
 

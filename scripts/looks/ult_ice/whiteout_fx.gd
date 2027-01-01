@@ -8,6 +8,7 @@ extends Node3D
 ## No lights, nothing per piece.
 
 const IceFx = preload("res://scripts/looks/ice/ice_fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 
 const FLAKES := 240
 const BOX := Vector3(11.0, 6.0, 11.0)
@@ -40,7 +41,7 @@ func setup(player) -> void:
 	var quad := QuadMesh.new()
 	quad.size = Vector2(1, 1)
 	_squall = ShaderMaterial.new()
-	_squall.shader = load("res://scripts/looks/ult_ice/squall.gdshader")
+	_squall.shader = Worn.shader("res://scripts/looks/ult_ice/squall.gdshader", Worn.of(p))
 	_squall.render_priority = 3
 	_squall.set_shader_parameter("box", BOX)
 	quad.material = _squall
@@ -62,7 +63,7 @@ func setup(player) -> void:
 
 	_lane = ImmediateMesh.new()
 	_lane_mat = ShaderMaterial.new()
-	_lane_mat.shader = load("res://scripts/looks/ult_ice/lane.gdshader")
+	_lane_mat.shader = Worn.shader("res://scripts/looks/ult_ice/lane.gdshader", Worn.of(p))
 	_lane_mat.render_priority = 1
 	_lane_mat.set_shader_parameter("life", LANE_LIFE)
 	var lmi := MeshInstance3D.new()
@@ -71,6 +72,7 @@ func setup(player) -> void:
 	lmi.custom_aabb = AABB(Vector3(-1e5, -1e5, -1e5), Vector3(2e5, 2e5, 2e5))
 	_quiet(lmi)
 	add_child(lmi)
+	Worn.made("ice:ult", self, Worn.of(p))
 
 
 func _ready() -> void:
@@ -83,13 +85,19 @@ func _quiet(g: GeometryInstance3D) -> void:
 	g.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 
 
+func _kit():
+	return IceFx.get_inst()._for_skin(Worn.of(p))
+
+
 ## The ult begins: a frost shock on the ground, a ring of cold air, snow thrown outward.
 func burst() -> void:
 	_target = 1.0
 	_open = 0.0
-	var fx = IceFx.get_inst()
+	var fx = _kit()
 	var feet: Vector3 = p.feet()
 	var hv: Vector3 = p.hv()
+	if Worn.effect("ice:ult_start", fx, p, [self], fx.skin):
+		return
 	fx.emit(IceFx.RING, feet + Vector3.UP * 0.08, hv * 0.5, 0.5, 1.5, 10.0)
 	fx.emit(IceFx.RING, feet + Vector3.UP * 0.1, hv * 0.5, 0.34, 0.8, 5.5)
 	fx.emit(IceFx.RING, feet + Vector3.UP * 1.0, hv * 0.8 + Vector3.UP * 2.0, 0.45, 1.0, 5.0, 0.0, 0.0, 0.0, Vector3.UP, 1.0)
@@ -113,9 +121,11 @@ func finish() -> void:
 	if _target == 0.0:
 		return
 	_target = 0.0
-	var fx = IceFx.get_inst()
+	var fx = _kit()
 	var feet: Vector3 = p.feet()
 	var hv: Vector3 = p.hv()
+	if Worn.effect("ice:ult_end", fx, p, [self], fx.skin):
+		return
 	fx.emit(IceFx.RING, feet + Vector3.UP * 0.9, hv * 0.7, 0.4, 1.2, 6.0, 0.0, 0.0, 0.0,
 		hv.normalized() if hv.length() > 3.0 else Vector3.UP, 1.0)
 	for i in 16:
@@ -137,7 +147,7 @@ func bank_hit(pos: Vector3, along: Vector3) -> void:
 	if _hit_cd > 0.0:
 		return
 	_hit_cd = 0.07
-	var fx = IceFx.get_inst()
+	var fx = _kit()
 	var hv: Vector3 = p.hv()
 	for i in 3:
 		fx.emit(IceFx.PUFF, pos + Vector3.UP * randf_range(0.1, 0.7), hv * 0.35 + Vector3.UP * randf_range(2.0, 5.0) + IceFx._rv(1.5),

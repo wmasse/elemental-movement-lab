@@ -10,6 +10,7 @@ extends Node
 ## sounds are all placed at that player and a little quieter, and they get no wind.
 
 const Table = preload("res://scripts/audio/sound_table.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 
 # ---- tuning ----
 var step_min_speed := 2.0        # m/s: slower than this makes no footsteps
@@ -68,6 +69,7 @@ var _vy_slow := 0.0               # upward speed, following rises only slowly: s
 var _fx_at := {}                  # effect event -> audio clock when it last came
 var _ult_loop_name := ""
 var _guarding := false
+var _skin = null                  # scripts/skins/: the skin whose sounds this body makes
 
 
 func _ready() -> void:
@@ -99,6 +101,7 @@ func _gone() -> void:
 func _say(name: String, gain_db := 0.0, pitch_mul := 1.0) -> void:
 	if name == "":
 		return
+	name = Worn.sound(name, _skin)
 	if _remote:
 		audio.play(name, p.global_position, gain_db + Table.REMOTE_DB, pitch_mul)
 	else:
@@ -107,10 +110,11 @@ func _say(name: String, gain_db := 0.0, pitch_mul := 1.0) -> void:
 
 ## One-shot at a place in the world.
 func _say_at(name: String, at: Vector3, gain_db := 0.0) -> void:
-	audio.play(name, at, gain_db + (Table.REMOTE_DB if _remote else 0.0))
+	audio.play(Worn.sound(name, _skin), at, gain_db + (Table.REMOTE_DB if _remote else 0.0))
 
 
 func _loop(name: String):
+	name = Worn.sound(name, _skin)
 	if not _loops.has(name):
 		_loops[name] = audio.loop(name, p if _remote else null)
 	return _loops[name]
@@ -149,6 +153,7 @@ func _physics_process(delta: float) -> void:
 		if not _remote:
 			_say("el_switch", 0.0, Table.ELEMENT_PITCH.get(_el_name, 1.0))
 
+	_wear(speed)
 	_floor_sounds(delta, on_floor, hspeed)
 	_launch(delta, vel.y)
 	_wind(delta, speed, on_floor)
@@ -160,6 +165,30 @@ func _physics_process(delta: float) -> void:
 
 
 ## Standing in water that is part of the map, not in a built puddle (that one is p.surface "water").
+## The sounds of the skin this player wears, and its own loop that follows their speed (skin.motion).
+func _wear(speed: float) -> void:
+	var skin = Worn.of(p)
+	if skin != _skin:
+		for l in _loops.values():       # the old skin's loops fade out
+			if l != null:
+				l.level = 0.0
+		_mode_loop = null
+		_mode_key = ""
+		_skin = skin
+		if skin != null:
+			for k in skin.sounds:       # read the files now, not at the first blast
+				audio._sound_streams(Worn.sound(k, skin))
+	if skin == null or skin.motion.is_empty():
+		return
+	var m: Dictionary = skin.motion
+	var lo: float = m.get("from", 4.0)
+	var k := clampf((speed - lo) / maxf(float(m.get("full", 30.0)) - lo, 0.1), 0.0, 1.0)
+	var pitch: float = lerpf(m.get("slow", 0.8), m.get("fast", 1.3), k)
+	if _ult_on:
+		pitch = m.get("ult", pitch)
+	_level("motion", 0.0 if speed < lo else clampf(0.45 + k, 0.0, 1.0), pitch)
+
+
 func _in_map_water() -> bool:
 	if _water.is_empty() or p.surface != "ground":
 		return false

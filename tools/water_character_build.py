@@ -53,6 +53,7 @@ PAL = {
     "skin": hx(0.560, 0.365, 0.265),
     "face_shadow": hx(0.030, 0.045, 0.120),
     "pearl_hot": hx(1.0, 0.97, 0.9),      # the lantern's light
+    "eye_tide": hx(0.30, 0.86, 1.0),      # the light behind the mask's eyes, when they open
 }
 
 # (name, parent, joint position) as the game's skeleton has them: front is -y, his left is +x
@@ -303,7 +304,8 @@ def build():
         g = gap(z)
         a = pi / 2 + g + (2 * pi - 2 * g) * u
         return TS.hit(a, z, 0.015 + 0.004 * sin(pi * v))
-    robe = Part("robe", w_torso(), line=0.6)
+    robe = Part("robe", w_torso(), line=0.6, paint=H.paint_add(
+        H.paint_folds(7, 0.2, ztop=1.42, zbot=0.98, phase=0.9), lambda co: 0.18 * smooth(1.16, 1.08, co.z) * smooth(1.0, 1.08, co.z)))
     sheet(robe, robe_fn, 34, 12, "robe_cobalt", "lining_navy", "trim_foam", 0.014, V(0, 0, 1.3), relax=1)
     for side in (0.0, 1.0):
         pts = [robe_fn(side, v / 10.0) + V(0, 0.004, 0) for v in range(11)]
@@ -384,6 +386,13 @@ def build():
         # closed eyes: two calm downward crescents, a lash flick at the outer end
         eye = [(0.018, 0.02), (0.034, 0.008), (0.054, 0.006), (0.072, 0.018), (0.082, 0.034), (0.07, 0.024), (0.054, 0.016), (0.034, 0.017)]
         plate(marks, [(sx * x, z) for x, z in (eye if sx > 0 else eye[::-1])], on_face(0.0125), 0.003, "mask_line", cuts=0)
+        # ...and behind each lid an eye of light (scripts/characters/face.gd): shut to nothing at rest,
+        # it opens when he works the water and stands wide in the ultimate
+        etag = "R" if sx > 0 else "L"
+        Rig.bone("eye_" + etag, J_HEAD + (on_face(0.0118)(sx * 0.05, 0.013, 0.0) - J_HEAD) * HEAD_SCALE, "head")
+        ep = Part("mask_eye_" + etag, "eye_" + etag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
+        iris = [(0.02, 0.013), (0.036, 0.032), (0.056, 0.036), (0.076, 0.026), (0.058, 0.012), (0.036, 0.010)]
+        plate(ep, [(sx * x, z) for x, z in (iris if sx > 0 else iris[::-1])], on_face(0.0118), 0.003, "eye_tide", cuts=0)
         # a wave painted on each cheek
         wv = [(0.03, -0.05), (0.05, -0.04), (0.066, -0.048), (0.078, -0.036), (0.07, -0.056), (0.05, -0.052)]
         plate(marks, [(sx * x, z) for x, z in (wv if sx > 0 else wv[::-1])], on_face(0.0125), 0.003, "sash_tide", cuts=0)
@@ -426,7 +435,8 @@ def build():
         def sleeve_w(co, tag=tag, EL=EL):
             up = smooth(EL.z - 0.02, EL.z + 0.06, co.z)
             return {"upperarm_" + tag: up, "forearm_" + tag: 1 - up}
-        sl = Part("sleeve_" + tag, sleeve_w, line=0.6, ao=0.6)
+        sl = Part("sleeve_" + tag, sleeve_w, line=0.6, ao=0.6, paint=H.paint_add(
+            H.paint_folds(5, 0.22, ztop=1.28, zbot=0.95, centre=V(ax(1.12), 0, 0), phase=0.5), lambda co: 0.14 * smooth(1.16, 1.28, co.z)))
         sheet(sl, sleeve_fn, 18, 7, "robe_cobalt", "lining_navy", "trim_foam", 0.014, V(ax(1.12), 0, 1.12), closed_u=True,
               mat_fn=lambda u, v: "trim_foam" if v > 0.86 else None)
         # sleeve tail: a long falling drop of cloth from the sleeve's back corner
@@ -439,10 +449,7 @@ def build():
         Loft([(top + V(-sx * 0.07, 0.07, 0.12), 0.03, 0.02), (top + V(-sx * 0.02, 0.02, 0.05), 0.06, 0.02), (top + V(0, 0, -0.02), 0.07, 0.016)],
              ref=V(sx * 0.4, -1, 0).normalized()).build(jn, "robe_cobalt", sides=8, steps=2)
 
-        hcl = Clay(voxel=0.0045, smooth_iters=3, tris=2000)
-        hj = H.hand(hcl, WR, sx, "wrap_foam", "skin", scale=HAND_SCALE, curl=0.25, thick=0.95)
-        hand_p = Part("hand_" + tag, "hand_" + tag, line=0.4)
-        hcl.into(hand_p)
+        hj, hand_p = H.hand2(tag, WR, sx, "wrap_foam", "skin", scale=HAND_SCALE, curl=0.1, thick=0.9, line=0.4, length=1.1)
         bd2 = Part("wrist_bead_" + tag, "forearm_" + tag, line=0.3, ao=0.3)
         pts = [V(ax(0.985) + 0.04 * cos(a), 0.042 * sin(a), 0.985) for a in [i * 2 * pi / 10 for i in range(11)]]
         tube(bd2, pts, [0.009] * 11, "pearl", sides=6, steps=1)

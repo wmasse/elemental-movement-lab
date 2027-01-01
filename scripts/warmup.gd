@@ -17,7 +17,7 @@ extends Node
 
 const Figure = preload("res://scripts/characters/figure.gd")
 const DIRS := ["res://scripts/characters", "res://scripts/elements", "res://scripts/looks",
-	"res://scripts/ultimates", "res://scripts/pickups"]
+	"res://scripts/ultimates", "res://scripts/pickups", "res://scripts/skins"]
 const SHADERS_PER_FRAME := 4
 static var _keep := {}      # path -> Script or Shader
 static var _done := false
@@ -145,6 +145,10 @@ func _took(path: String, res: Resource) -> void:
 		var glb = res.get_script_constant_map().get("GLB")
 		if glb is String:
 			_models.append(glb)
+	elif path.begins_with("res://scripts/skins/") and path.get_base_dir() != "res://scripts/skins" and path.ends_with("/skin.gd"):
+		var body: String = res.new().glb      # a legendary or mythic skin's own model (80 ms the first time)
+		if body != "":
+			_models.append(body)
 	elif path.begins_with("res://scripts/looks/"):
 		for m in res.get_script_method_list():
 			if m["name"] == "warm_up" and m["flags"] & METHOD_FLAG_STATIC and m["args"].is_empty():

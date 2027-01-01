@@ -18,6 +18,12 @@ const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.4, "sat": 1.3, "val": 0.95}
 const Figure = preload("res://scripts/characters/figure.gd")
+const Face = preload("res://scripts/characters/face.gd")
+# The carved mask moves (scripts/characters/face.gd). A patient man: small, slow, heavy-browed.
+const FACE := {"eye_tilt": 7.0, "brow_tilt": 12.0, "brow_raise": 0.011, "eye_look": Vector2(0.008, 0.003),
+	"mouth_open": Vector2(1.0, 3.2), "eye_wide": 0.9, "eye_min": 0.16,
+	"expr": {"effort": {"mouth": 0.55, "open": 0.7, "raise": -1.0}, "joy": {"mouth": 0.5, "open": 1.5, "raise": 0.8},
+		"ult": {"mouth": 1.0, "open": 1.7, "raise": -0.8}, "focus": {"open": 0.85}}}
 # Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
 # material's name in the model (Figure.dress); ACCENT is the lit teal of the stone inlays.
 const ACCENT := Color(0.35, 0.95, 0.86)
@@ -84,6 +90,9 @@ var leg_pts := PackedVector3Array()   # knees and raised feet in pelvis space: t
 var l1 := 0.39
 var l2 := 0.39
 var grounded := true          # feet on the ground this frame (not the surf wave, not the air)
+var face: Face
+var squash := 1.0
+var w_cast := 0.0
 
 
 static func load_glb(path: String) -> Node3D:
@@ -141,6 +150,7 @@ func setup(p) -> void:
 	_cloth("c_tabb", 60.0, 3.6, 0.040, 0.165)
 	_cloth("c_sash", 42.0, 2.6, 0.055, 0.185)
 	_cloth("c_scarf", 46.0, 2.8, 0.050, -1.0)
+	face = Face.new(skel, FACE)
 	ok = true
 	animate(0.0, {})
 
@@ -510,6 +520,23 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	grounded = on_floor and not surf
 	_apply(P, dt, vel)
+
+	# squash and stretch: a heavy man compresses into a landing and a stomp
+	var sq_goal := 1.0 - 0.07 * clampf(land, -0.3, 1.4) + 0.035 * clampf(vel.y / 12.0, -0.6, 1.0) * wa
+	squash = _approach(squash, sq_goal, 26.0, dt)
+	rig.scale = Vector3(1.0 / sqrt(squash), squash, 1.0 / sqrt(squash))
+
+	# hands and face (scripts/characters/face.gd)
+	if face != null:
+		var casting := since_cast < 0.75
+		w_cast = _approach(w_cast, 1.0 if casting else 0.0, 14.0, dt)
+		var fist := clampf(amp * 0.9 + ws + wl * 0.5, 0.0, 1.0) * (1.0 - w_cast)
+		var open := clampf(wa * 0.7 + wu, 0.0, 1.0) * (1.0 - w_cast)
+		var mix := {"fist": fist + 0.001, "splay": open, "claw": w_cast * 1.2,
+				"grip": maxf(0.0, 1.0 - fist - open - w_cast)}
+		face.hands(mix, mix)
+		face.update(dt, state, {"effort": clampf(ws + w_cast * (1.0 - clampf(since_cast / 0.75, 0.0, 1.0)) + slam_land, 0.0, 1.0),
+				"ult": wu})
 
 
 static func _approach(a: float, b: float, rate: float, dt: float) -> float:

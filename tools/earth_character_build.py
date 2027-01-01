@@ -121,7 +121,8 @@ def build():
             return "under"
         return "robe"
 
-    trunk = Part("trunk", w_trunk(), line=0.6)
+    trunk = Part("trunk", w_trunk(), line=0.6, paint=H.paint_add(
+        H.paint_folds(7, 0.24, ztop=1.36, zbot=0.86, phase=0.4), lambda co: 0.2 * smooth(1.10, 1.03, co.z) * smooth(0.96, 1.03, co.z)))
     body.into(trunk, body_mat)
     TS = Surf(body)
 
@@ -207,21 +208,35 @@ def build():
     sheet(mask_p, mask_fn, 16, 16, "stone_light", "stone_dark", "stone_light", 0.022, HC)
     marks = Part("mask_marks", "head", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
     glow = Part("mask_glow", "head", line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
-    for sx in (1, -1):
+
+    def hs(p):
+        return J_HEAD + (p - J_HEAD) * HEAD_SCALE
+
+    # The carved face moves (scripts/characters/face.gd): the light behind each eye, a heavy
+    # brow slab over each, and the mouth slit are rigid pieces on their own bones.
+    for sx, tag in ((1, "R"), (-1, "L")):
         def flip(pts):
             return [(sx * x, z) for x, z in (pts if sx > 0 else pts[::-1])]
         # eyes: nearly closed, the light of the stone behind them
         plate(marks, flip([(0.02, 0.006), (0.024, 0.026), (0.058, 0.03), (0.09, 0.016), (0.082, 0.0), (0.05, -0.004)]),
               on_face(0.0125), 0.003, "dark", cuts=1)
-        plate(glow, flip([(0.03, 0.008), (0.034, 0.018), (0.06, 0.02), (0.078, 0.012), (0.056, 0.005)]),
+        Rig.bone("eye_" + tag, hs(on_face(0.0155)(sx * 0.053, 0.013, 0.0)), "head")
+        eg = Part("mask_eye_" + tag, "eye_" + tag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
+        plate(eg, flip([(0.03, 0.008), (0.034, 0.018), (0.06, 0.02), (0.078, 0.012), (0.056, 0.005)]),
               on_face(0.0155), 0.003, "teal_hot", cuts=0)
+        Rig.bone("brow_" + tag, hs(on_face(0.014)(sx * 0.056, 0.046, 0.0)), "head")
+        bw = Part("mask_brow_" + tag, "brow_" + tag, line=0.4, hard=0.002, scale=(J_HEAD, HEAD_SCALE))
+        plate(bw, flip([(0.012, 0.037), (0.014, 0.060), (0.100, 0.054), (0.106, 0.036), (0.06, 0.034)]),
+              on_face(0.016), 0.014, "stone_dark", cuts=1)
         # carved cheek hexes
         plate(marks, flip(hexagon(0.024, pi / 6, 0.9, 0.07, -0.04)), on_face(0.0125), 0.003, "stone_dark", cuts=1)
         plate(marks, flip(hexagon(0.012, pi / 6, 0.9, 0.07, -0.04)), on_face(0.0155), 0.003, "stone_light", cuts=0)
         # jaw grooves
         plate(marks, flip([(0.036, -0.148), (0.046, -0.148), (0.05, -0.105), (0.04, -0.105)]), on_face(0.0125), 0.003,
               "stone_dark", cuts=0)
-    plate(marks, [(-0.046, -0.09), (0.046, -0.09), (0.052, -0.078), (-0.052, -0.078)], on_face(0.0125), 0.003, "dark", cuts=1)
+    Rig.bone("mouth", hs(on_face(0.0125)(0.0, -0.078, 0.0)), "head")      # the slit opens downward from its upper edge
+    mo = Part("mask_mouth", "mouth", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
+    plate(mo, [(-0.046, -0.09), (0.046, -0.09), (0.052, -0.078), (-0.052, -0.078)], on_face(0.0125), 0.003, "dark", cuts=1)
     # the old crack, from the brow up the left side
     plate(marks, [(-0.058, 0.138), (-0.05, 0.138), (-0.064, 0.108), (-0.052, 0.09), (-0.068, 0.062), (-0.06, 0.092),
                   (-0.074, 0.11)], on_face(0.0125), 0.003, "dark", cuts=0)
@@ -253,7 +268,8 @@ def build():
         # short heavy sleeve
         arm.loft([vk(1.455, 0.04, 0.04, x=X), vk(1.42, 0.112, 0.116, x=X), vk(1.33, 0.126, 0.132, x=X + sx * 0.008),
                   vk(1.262, 0.13, 0.136, x=X + sx * 0.008), vk(1.245, 0.07, 0.07, x=X)], "robe", sides=14, steps=3)
-        arm_p = Part("arm_" + tag, w_arm, line=0.6)
+        arm_p = Part("arm_" + tag, w_arm, line=0.6, paint=lambda co: 0.26 * exp(-((co.z - 1.31) / 0.03) ** 2)
+                     + 0.22 * exp(-((co.z - 1.085) / 0.03) ** 2) * smooth(-0.02, 0.04, co.y))
         arm.into(arm_p, lambda c: "wrap" if c.z < 1.055 else None)
         SL = Loft([vk(1.30, 0.128, 0.134, x=X + sx * 0.008), vk(1.25, 0.13, 0.136, x=X + sx * 0.008)])
         H.loft_band(arm_p, SL, 1.252, 1.292, "robe_trim", th=0.012, sides=18, off=0.001)
@@ -294,10 +310,8 @@ def build():
         prism(fg, V(X + sx * 0.114, 0, 0.93), out, 0.036, 0.03, 0.008, "teal_hot", rot=pi / 6, ref=V(0, 0, 1))
 
         # the fist: huge, wrapped to the knuckles
-        hcl = Clay(voxel=0.005, smooth_iters=3, tris=2400)
-        hj = H.hand(hcl, V(X, 0, WRI_Z), sx, "wrap", "skin", scale=HAND_SCALE, curl=0.62, thick=1.3)
-        hand_p = Part("hand_" + tag, "hand_" + tag, line=0.45)
-        hcl.into(hand_p)
+        hj, hand_p = H.hand2(tag, V(X, 0, WRI_Z), sx, "wrap", "skin", scale=HAND_SCALE, curl=0.16, thick=1.22,
+                             line=0.45, length=0.92)
 
     # ======================================================== LEGS
     H.group("legs")
@@ -315,7 +329,8 @@ def build():
         leg.loft([vk(0.38, 0.04, 0.04, x=X), vk(0.335, 0.078, 0.082, x=X), vk(0.23, 0.074, 0.076, 0.086, x=X),
                   vk(0.13, 0.062, 0.064, x=X), vk(0.07, 0.058, 0.06, x=X), vk(0.04, 0.03, 0.03, x=X)],
                  "wrap", sides=16, steps=4)
-        leg_p = Part("leg_" + tag, w_leg, line=0.6)
+        leg_p = Part("leg_" + tag, w_leg, line=0.6, paint=lambda co: 0.28 * exp(-((co.z - 0.40) / 0.035) ** 2)
+                     + 0.2 * exp(-((co.z - 0.47) / 0.04) ** 2) * smooth(0.02, -0.04, co.y) + 0.16 * smooth(0.62, 0.42, co.z))
         leg.into(leg_p)
         SH = Loft([vk(0.335, 0.078, 0.082, x=X), vk(0.23, 0.074, 0.076, 0.086, x=X), vk(0.13, 0.062, 0.064, x=X),
                    vk(0.07, 0.058, 0.06, x=X)])

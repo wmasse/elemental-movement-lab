@@ -19,7 +19,13 @@ extends RefCounted
 ## looks at surfaces it has not handled yet, so calling it on a timer picks up meshes a
 ## character creates later (ribbons, trails) at almost no cost.
 ##
-## To add a skin: add an entry to SKINS[element]. The first entry is always the default.
+## The first entry is always the default. SKINS holds only these free recolours ("dyes").
+## Legendary and mythic skins come after them in list(): they are declared in registry.gd, each
+## lives in its own folder, and apply() hands them to dress.gd (see tools/SKIN_PRODUCTION.md).
+
+const Registry = preload("res://scripts/skins/registry.gd")
+const Dress = preload("res://scripts/skins/dress.gd")
+const DYE := "dye"
 
 const KEEP := ["skin", "eye", "visor", "face", "mask"]
 
@@ -138,14 +144,46 @@ const SKINS := {
 }
 
 
+static var _lists := {}        # element -> SKINS + the registry, in network order
+static var _made := {}         # "element|index|colourway" -> skin.gd object, or null
+
+
+## Every skin of an element, the unfinished ones too (their place is taken): see ready_list().
 static func list(element: String) -> Array:
-	return SKINS.get(element, [])
+	if not _lists.has(element):
+		var all: Array = []
+		for e in SKINS.get(element, []):
+			var d: Dictionary = e.duplicate()
+			d["tier"] = DYE
+			d["ready"] = true
+			all.append(d)
+		for e in Registry.LIST.get(element, []):
+			var d: Dictionary = e.duplicate()
+			d["ready"] = Registry.exists(element, e["id"])
+			d["note"] = ""
+			d["swatch"] = [Color.GRAY, Color.DIM_GRAY, Color.WHITE]
+			all.append(d)
+		_lists[element] = all
+		for i in all.size():
+			if all[i]["ready"] and all[i]["tier"] != DYE:
+				var k = skin_at(element, i)
+				if k == null:
+					all[i]["ready"] = false
+				else:
+					all[i]["note"] = k.note
+					all[i]["swatch"] = k.swatch
+	return _lists[element]
+
+
+## The skins that can be worn now, for menus.
+static func ready_list(element: String) -> Array:
+	return list(element).filter(func(e): return e["ready"])
 
 
 static func index_of(element: String, id: String) -> int:
 	var all := list(element)
 	for i in all.size():
-		if all[i]["id"] == id:
+		if all[i]["id"] == id and all[i]["ready"]:
 			return i
 	return 0
 
@@ -154,7 +192,7 @@ static func id_at(element: String, index: int) -> String:
 	var all := list(element)
 	if all.is_empty():
 		return "default"
-	return all[index if index >= 0 and index < all.size() else 0]["id"]
+	return all[index if index >= 0 and index < all.size() and all[index]["ready"] else 0]["id"]
 
 
 static func entry(element: String, id: String) -> Dictionary:
@@ -164,10 +202,62 @@ static func entry(element: String, id: String) -> Dictionary:
 	return all[index_of(element, id)]
 
 
-## Recolour a built character. Safe on any node, any number of times.
-static func apply(character: Node, element: String, id: String) -> void:
+## The legendary or mythic skin at a place of list(), in one of its colourways; null for the
+## default, the dyes, and anything that is not there.
+static func skin_at(element: String, index: int, colourway := 0):
+	var first: int = SKINS.get(element, []).size()
+	var more: Array = Registry.LIST.get(element, [])
+	if index < first or index >= first + more.size():
+		return null
+	var k := "%s|%d|%d" % [element, index, colourway]
+	if not _made.has(k):
+		var e: Dictionary = more[index - first]
+		var script = load(Registry.script_path(element, e["id"])) if Registry.exists(element, e["id"]) else null
+		var skin = null
+		if script != null and script.can_instantiate():
+			skin = script.new()
+			skin.id = e["id"]
+			skin.element = element
+			skin.title = e["name"]
+			skin.tier = e["tier"]
+			skin.index = index
+			skin.colourway = colourway if colourway < skin.colourways.size() else 0
+			skin.key = "%s/%s" % [element, e["id"]] + ("#%d" % skin.colourway if skin.colourway > 0 else "")
+			if not skin.colourways.is_empty():
+				skin.set_colourway(skin.colourway)
+		_made[k] = skin
+	return _made[k]
+
+
+## Put a skin on a built character: the name it goes by in `id`, and for mythics the packed
+## choice of parts and colourway (worn.gd pack_parts). Any number of times, on any character.
+static func apply(character: Node, element: String, id: String, choice := 0) -> void:
 	if character == null or not is_instance_valid(character):
 		return
+	var skin = skin_at(element, index_of(element, id), (choice >> 6) & 7)
+	var wears: String = character.get_meta("skin_wears", "")
+	var want: String = skin.key if skin != null else ""
+	if wears != want:
+		if wears != "":
+			Dress.take_off(character)
+		_restore(character)
+		character.set_meta("skin_wears", want)
+		if skin != null:
+			Dress.put_on(character, skin)
+			character.set_meta("skin_choice", -1)
+	if skin == null:
+		_dye(character, element, id)
+		return
+	if not skin.slots.is_empty() and character.get_meta("skin_choice", -1) != choice:
+		character.set_meta("skin_choice", choice)
+		Dress.choose(character, skin, [choice & 3, (choice >> 2) & 3, (choice >> 4) & 3])
+	character.set_meta("skin_id", id)
+	if not skin.recolour.is_empty():
+		_paint(character, id, skin.recolour)
+
+
+## Recolour a built character. Safe on any node, any number of times.
+static func _dye(character: Node, element: String, id: String) -> void:
 	var skin := entry(element, id)
 	var plain: bool = skin.is_empty() or not skin.has("colors")
 	if character.get_meta("skin_id", "default") != id:
@@ -175,10 +265,17 @@ static func apply(character: Node, element: String, id: String) -> void:
 		character.set_meta("skin_id", id)
 	if plain:
 		return
+	_paint(character, id, skin)
+
+
+static func _paint(character: Node, id: String, skin: Dictionary) -> void:
+	var worn: Array = character.get_meta("skin_extra", [])
 	var cache: Dictionary = character.get_meta("skin_cache", {})
 	var nodes := character.find_children("*", "MeshInstance3D", true, false)
 	for n in nodes:
 		var mi: MeshInstance3D = n
+		if mi in worn:
+			continue
 		var done: Dictionary = mi.get_meta("skin_done", {})
 		if mi.material_override != null:
 			_slot(mi, -1, mi.material_override, done, skin, id, cache)

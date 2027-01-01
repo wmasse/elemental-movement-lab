@@ -4,6 +4,7 @@ extends "res://scripts/elements/base.gd"
 
 const FireFx = preload("res://scripts/looks/fire/fire_fx.gd")
 const Gusts = preload("res://scripts/gusts.gd")
+const Waters = preload("res://scripts/waters.gd")
 
 var jet_thrust_min := 30.0   # thrust the moment you ignite
 var jet_thrust := 72.0       # thrust once the jet has spooled up
@@ -38,7 +39,12 @@ const AIR_STRENGTH := {"fan": 1.3, "dim": 0.62}
 var air_mode := AIR_ON_FIRE  # (a variable only so that the test tool can show both)
 var air_linger := 0.5        # s a fanned flame keeps burning high after the gust
 var wind_left := 0.0         # ...of which this much is left
-var draught := 1.0           # the multiplier right now: 1 out of the wind
+# What water does to fire (waters.gd says what counts): it multiplies thrust and top speed.
+# In wind and water at once both apply.
+const WATER_ON_FIRE := 0.62
+var water_linger := 0.5      # s the flames stay low after you left the water
+var water_left := 0.0        # ...of which this much is left
+var draught := 1.0           # the multiplier right now: 1 out of wind and water
 var fan_over := false        # still faster than the flames can push, from a gust just left: that bleeds off
 var heat_rate := {"jet": 5.0, "hover": 5.0, "burn": 9.0}   # melting per second in the flame (1 = that spot of ice is gone)
 var heat_reach := {"jet": 4.5, "hover": 6.0, "burn": 6.0}  # how far the flame reaches behind / below you (m)
@@ -204,7 +210,8 @@ func physics(delta: float) -> void:
 		p.steer_lock = 0.1   # the flames do the steering: no free air control while thrusting
 
 
-## In somebody's wind (gusts.gd) the flames push harder, or less (AIR_ON_FIRE). Fanned
+## In somebody's wind (gusts.gd) the flames push harder, or less (AIR_ON_FIRE); in water
+## (waters.gd) less. Fanned
 ## flames burn on for air_linger after it; speed above what the flames can hold by themselves then runs out
 ## over about a second.
 func _feel_wind(delta: float) -> void:
@@ -214,6 +221,9 @@ func _feel_wind(delta: float) -> void:
 	else:
 		draught = AIR_STRENGTH[air_mode] if wind_left > 0.0 else 1.0
 		wind_left -= delta
+	water_left = water_linger if Waters.on(p) != "" else water_left - delta
+	if water_left > 0.0:
+		draught *= WATER_ON_FIRE
 	var thrusting: bool = jet_time > 0.0 or burn_left > 0.0
 	if draught > 1.0:
 		fan_over = thrusting or fan_over

@@ -24,7 +24,11 @@ extends RefCounted
 const Style = preload("res://scripts/style/style.gd")
 const HULL_SHADER := "res://scripts/characters/hull.gdshader"
 
+const HULL_FAR := 42.0          # metres: beyond this the ink shell is not drawn (the screen-space
+                                # ink pass still outlines the figure, which is a few dozen pixels tall)
+
 static var _hull_mat: ShaderMaterial
+static var _shadow_mat: StandardMaterial3D
 static var _cache := {}
 static var _scenes := {}     # model path -> PackedScene of the parsed file
 
@@ -52,19 +56,38 @@ static func load_glb(path: String) -> Node3D:
 ## `table` maps a piece of the name to extra Style.wash_ex options (the longest piece found in
 ## the name wins), `base` are the options every surface gets. The mesh whose name ends in
 ## "Hull" is the outline: it gets the ink shell material and casts no shadow.
+## A mesh whose name ends in "_Shadow" is the figure's shadow caster (a small shrunken copy of
+## the whole figure): when the model has one, it alone casts the shadow and the visible meshes
+## cast none, which saves a draw per surface per shadow cascade.
 ## Call Figure.apply(scene, {...}) afterwards as before.
 static func dress(scene: Node, table := {}, base := {}) -> void:
-	for n in scene.find_children("*", "MeshInstance3D", true, false):
+	var meshes := scene.find_children("*", "MeshInstance3D", true, false)
+	var proxy := false
+	for n in meshes:
+		if String(n.name).ends_with("_Shadow") and (n as MeshInstance3D).mesh != null:
+			proxy = true
+	for n in meshes:
 		var mi: MeshInstance3D = n
 		mi.extra_cull_margin = 4.0      # skinned: the bind-pose bounds do not follow the pose
 		if mi.mesh == null:
 			continue
+		if String(mi.name).ends_with("_Shadow"):
+			if _shadow_mat == null:
+				_shadow_mat = StandardMaterial3D.new()
+				_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mi.material_override = _shadow_mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			continue
+		if proxy:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if String(mi.name).ends_with("Hull"):
 			if _hull_mat == null:
 				_hull_mat = ShaderMaterial.new()
 				_hull_mat.shader = load(HULL_SHADER)
 			mi.material_override = _hull_mat
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.visibility_range_end = HULL_FAR
+			mi.visibility_range_end_margin = 3.0
 			continue
 		for i in mi.mesh.get_surface_count():
 			var src = mi.get_active_material(i)
@@ -99,6 +122,25 @@ static func cloth_carry(travel: Vector3, vel: Vector3, prev_vel: Vector3, dt: fl
 		return Vector3.ZERO
 	var seen := vel * dt
 	return travel - (seen if seen.is_finite() else Vector3.ZERO)
+
+
+## How far the ground is below a body's feet, in metres: 0 standing on it, `reach` when there is
+## nothing that close. The rigs use it to keep hands, cloth and props out of the floor while the
+## body hovers just above it (is_on_floor() is false there, so the old guards let go).
+static func floor_gap(body, feet_y := -0.9, reach := 1.5) -> float:
+	if body == null or not is_instance_valid(body) or not (body is Node3D) or not body.is_inside_tree():
+		return reach
+	var world: World3D = body.get_world_3d()
+	if world == null:
+		return reach
+	var from: Vector3 = body.global_position + Vector3(0.0, feet_y + 0.45, 0.0)
+	var query := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -(reach + 0.45), 0.0), 1)
+	if body is CollisionObject3D:
+		query.exclude = [body.get_rid()]
+	var hit := world.direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return reach
+	return maxf(0.0, from.y - 0.45 - float(hit.position.y))
 
 
 static func _is_wash(m) -> bool:

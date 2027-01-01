@@ -48,6 +48,10 @@ try {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
     Remove-Item "$Src\tools\*_capture.gd", "$Src\tools\AGENT_BRIEF.md" -Force -ErrorAction SilentlyContinue
 
+    # Old hero models kept in the project for reference never ship.
+    Get-ChildItem "$Src\assets\characters" -Recurse -Include *_v1.glb, *_rigid_backup* -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+
     # The character scripts read the .glb files themselves (GLTFDocument), so the raw files
     # must ship. "keep" stops Godot replacing them with an imported scene.
     $utf8 = New-Object System.Text.UTF8Encoding($false)

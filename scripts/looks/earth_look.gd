@@ -6,6 +6,8 @@ extends RefCounted
 const Mesher = preload("res://scripts/looks/earth/earth_mesh.gd")
 const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
 
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
+
 const BUILD_TIME := {"pillar": 0.46, "ramp": 0.5}
 const RISE := {"pillar": 2.2, "ramp": 1.1}
 const CRUMBLE_TIME := 0.75
@@ -34,8 +36,9 @@ static func structure_visual(visual: Node3D, structure: Node3D, kind: String, si
 	var sid := structure.get_instance_id()
 	var mid := mi.get_instance_id()
 	var vid := visual.get_instance_id()
-	(func(): _finish(sid, mid, kind, size, variant)).call_deferred()
-	structure.connect("destroyed", func(_melted): _crumble(vid, sid, mid, size), CONNECT_ONE_SHOT)
+	var skin = Worn.cur                     # (somebody else may be acting by then)
+	(func(): Worn.with(skin, func(): _finish(sid, mid, kind, size, variant))).call_deferred()
+	structure.connect("destroyed", func(_melted): Worn.with(skin, func(): _crumble(vid, sid, mid, size)), CONNECT_ONE_SHOT)
 	return true
 
 
@@ -44,6 +47,7 @@ static func _finish(sid: int, mid: int, kind: String, size: Vector3, variant: in
 	var mi := instance_from_id(mid) as MeshInstance3D
 	if mi == null or structure == null or not mi.is_inside_tree():
 		return
+	var skin = Worn.cur
 	var up_local: Vector3 = structure.global_transform.basis.orthonormalized().inverse() * Vector3.UP
 	if kind == "ramp":
 		# The piece is still below its resting place (it rises there); guess where it will
@@ -62,7 +66,10 @@ static func _finish(sid: int, mid: int, kind: String, size: Vector3, variant: in
 			var st := instance_from_id(sid) as Node3D    # gone if the ramp crumbled while assembling
 			if st == null or st.dying or not st.is_inside_tree():
 				return
+			var was = Worn.cur
+			Worn.cur = skin
 			var mesh := Mesher.ramp_mesh(size, up_local, variant, _ramp_base(st, size, st.global_position))
+			Worn.cur = was
 			if mesh != mi.mesh:
 				mi.mesh = mesh)
 

@@ -28,6 +28,7 @@ const DEFAULTS := {
 	"vol_master": 1.0, "vol_sfx": 1.0, "vol_music": 1.0,
 	"window": "windowed", "res_scale": 1.0, "vsync": true, "fps_cap": 0, "quality": "medium",
 	"home_theme": "b", "home_theme_chosen": false, "element": "earth", "map": "sunwash", "skins": {},
+	"skin_choices": {}, "skin_fx": "full",      # mythic parts per skin; other players' skin effects: full / simple
 	"pad_sens": 1.0, "pad_sens_y": 1.0, "pad_deadzone": 0.15, "pad_vibration": true,
 	"pad_rumble": 1.0, "pad_assist": "light",
 }
@@ -155,6 +156,18 @@ static func skin_of(element: String) -> String:
 
 static func set_skin(element: String, id: String) -> void:
 	values["skins"][element] = id
+	save()
+
+
+## A mythic's chosen parts and colourway, packed (scripts/skins/worn.gd pack_parts).
+static func skin_choice(element: String, id: String) -> int:
+	return int(val("skin_choices").get(element + "/" + id, 0))
+
+
+static func set_skin_choice(element: String, id: String, packed: int) -> void:
+	var all: Dictionary = val("skin_choices").duplicate()
+	all[element + "/" + id] = packed
+	values["skin_choices"] = all
 	save()
 
 

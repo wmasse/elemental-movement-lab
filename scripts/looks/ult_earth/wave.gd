@@ -9,6 +9,7 @@ extends Node3D
 
 const Mesher = preload("res://scripts/looks/earth/earth_mesh.gd")
 const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const SHADER := "res://scripts/looks/ult_earth/wave.gdshader"
 
 # ---- shape (metres) ----
@@ -52,7 +53,7 @@ func setup(player) -> void:
 	var dz := hex_radius * sqrt(3.0)
 	_period = rows * dz
 	_mat = ShaderMaterial.new()
-	_mat.shader = load(SHADER)
+	_mat.shader = Worn.shader(SHADER)
 	_mat.set_shader_parameter("wave_len", _period)
 	_mat.set_shader_parameter("f_min", rear)
 	_mat.set_shader_parameter("front_len", front_len)
@@ -65,10 +66,11 @@ func setup(player) -> void:
 	_mi.extra_cull_margin = 12.0
 	add_child(_mi)
 	visible = false
+	Worn.made("earth:ult", self)
 
 
 func _field_mesh() -> ArrayMesh:
-	var key := "%.3f_%.2f_%d_%.2f" % [hex_radius, half_width, rows, rear]
+	var key := "%s%.3f_%.2f_%d_%.2f" % [Worn.tag(), hex_radius, half_width, rows, rear]
 	if _mesh != null and _mesh_key == key:
 		return _mesh
 	var rng := RandomNumberGenerator.new()
@@ -83,9 +85,9 @@ func _field_mesh() -> ArrayMesh:
 		for j in rows:
 			var f := rear + (j + (0.5 if odd else 0.0)) * dz
 			var tint: Color = Mesher._pick(rng)
-			var cap: Color = tint.lerp(Mesher.CREAM, 0.16)
+			var cap: Color = tint.lerp(Worn.color("CREAM", Mesher.CREAM), 0.16)
 			if rng.randf() < 0.1:
-				cap = cap.lerp(Mesher.SAGE, 0.3)
+				cap = cap.lerp(Worn.color("SAGE", Mesher.SAGE), 0.3)
 			var side_c: Color = Mesher._lin(tint, 1.0)
 			var bevel_c: Color = Mesher._lin(tint.lerp(cap, 0.55) * 1.04, 1.0)
 			var cap_c: Color = Mesher._lin(cap, 1.0)

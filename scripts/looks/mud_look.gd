@@ -2,6 +2,7 @@ extends RefCounted
 ## Look of MUD: the dark wet ground round a puddle, and what the puddle leaves when it has dried.
 
 const Drape = preload("res://scripts/looks/drape.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const SHADER := "res://scripts/looks/earth/mud.gdshader"
 
 
@@ -23,7 +24,7 @@ static func add(parent: Node3D, structure: Node3D, size: Vector3) -> ShaderMater
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,
 		Drape.arrays(structure.ground, size.x * 0.5, "mud", sd, size.y * 0.5 + 0.03))
 	var m := ShaderMaterial.new()
-	m.shader = load(SHADER)
+	m.shader = Worn.shader(SHADER)
 	m.set_shader_parameter("seed", sd)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh

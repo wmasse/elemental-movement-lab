@@ -33,6 +33,7 @@ const DIR := "res://scripts/looks/ult_water/"
 enum { OFF, FREE, THROW, HOLD, GUARD, RETRACT }
 
 const N := 8
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const NP := 16                    # points per arm (must match arm.gdshader)
 const Q := 0.86                   # each gap between points is this much shorter than the one before
 const UNFURL_STEP := 0.05         # s between one arm appearing and the next
@@ -108,7 +109,7 @@ func setup(player) -> void:
 		SF.resize(NP)
 		for i in NP:
 			SF[i] = (1.0 - pow(Q, i)) / (1.0 - pow(Q, NP - 1))
-	var shader: Shader = load(DIR + "arm.gdshader")
+	var shader: Shader = Worn.shader(DIR + "arm.gdshader", Worn.of(p))
 	drops = Drops.new()
 	add_child(drops)
 	world = p.get_parent()
@@ -143,7 +144,7 @@ func setup(player) -> void:
 		a.nrm.resize(NP)
 		_arms.append(a)
 	_mantle_mat = ShaderMaterial.new()
-	_mantle_mat.shader = load(DIR + "mantle.gdshader")
+	_mantle_mat.shader = Worn.shader(DIR + "mantle.gdshader", Worn.of(p))
 	var mantle_ink := ShaderMaterial.new()
 	mantle_ink.shader = _mantle_mat.shader
 	mantle_ink.set_shader_parameter("outline", 1.0)
@@ -160,7 +161,7 @@ func setup(player) -> void:
 	_mantle.visible = false
 	add_child(_mantle)
 	_lens_mat = ShaderMaterial.new()
-	_lens_mat.shader = load(DIR + "shield.gdshader")
+	_lens_mat.shader = Worn.shader(DIR + "shield.gdshader", Worn.of(p))
 	_lens = MeshInstance3D.new()
 	var qm := QuadMesh.new()
 	qm.size = Vector2.ONE
@@ -169,6 +170,7 @@ func setup(player) -> void:
 	_lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_lens.visible = false
 	add_child(_lens)
+	Worn.made("water:ult", self, Worn.of(p))
 
 
 ## The tube lattice twice over: UV2.x = 0 the body, UV2.x = 1 the ink hull (see arm.gdshader).

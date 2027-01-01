@@ -13,6 +13,7 @@ extends Node3D
 ## normal end (then keeps calling follow() until done()), and frees the node on a hard end. Origin = centre of the hero.
 
 const AirFx = preload("res://scripts/looks/air/air_fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const WALL := preload("res://scripts/looks/ult_air/wall.gdshader")
 const STROKE := preload("res://scripts/looks/ult_air/stroke.gdshader")   # the air ribbon + the eye window
 
@@ -114,7 +115,7 @@ func _ready() -> void:
 	cyl.cap_top = false
 	cyl.cap_bottom = false
 	_wall_mat = ShaderMaterial.new()
-	_wall_mat.shader = WALL
+	_wall_mat.shader = Worn.shader(WALL)
 	_wall_mat.set_shader_parameter("near_fade", NEAR + 1.0)
 	_wall = AirFx.mesh_node(cyl, _wall_mat)
 	_wall.custom_aabb = AABB(Vector3(-16, -max_tail - 2.0, -16), Vector3(32, max_tail + top_height + 4.0, 32))
@@ -125,7 +126,7 @@ func _ready() -> void:
 		for i in table.size():
 			var d: Array = table[i]
 			var mat: ShaderMaterial = AirFx.ribbon_mat(d[3])
-			mat.shader = STROKE
+			mat.shader = Worn.shader(STROKE)
 			_eye_mats.append(mat)
 			_stroke_mats.append(mat)
 			mat.set_shader_parameter("soft_head", 0.05)
@@ -147,7 +148,7 @@ func _ready() -> void:
 	# The eye: two thin broken rings turning round her, the calm middle of the storm.
 	for i in HALOS:
 		var mat: ShaderMaterial = AirFx.ribbon_mat(0.09)
-		mat.shader = STROKE
+		mat.shader = Worn.shader(STROKE)
 		mat.set_shader_parameter("eye_inner", 0.9)
 		mat.set_shader_parameter("eye_outer", 1.7)
 		_eye_mats.append(mat)
@@ -185,6 +186,7 @@ func _ready() -> void:
 		_crown.append({"mi": mi, "mat": mat, "phase": float(i) / CROWN + randf() * 0.15,
 			"ang": TAU * i / CROWN + randf()})
 	_update(0.0)
+	Worn.made("air:ult", self)
 
 
 ## Every rendered frame while the ult runs and while it unravels (it stays round her to the

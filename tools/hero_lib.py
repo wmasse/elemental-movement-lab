@@ -19,9 +19,17 @@
 #                  build the outline hull (welded, smooth normals, flipped), export
 #
 # Vertex colour (COLOR_0) of the body mesh:  R = ambient occlusion (1 open, 0 buried)
-#                                            G = outline weight (0 none, 0.5 standard, 1 double)
-#                                            B = free (1)
+#                                            G = outline weight (0 none, 0.5 standard, 1 double);
+#                                                varied inside a part by finish(): heavier on the
+#                                                underside and in the shade, lighter on top
+#                                            B = painted wash (1 none, lower = a darker pooled wash:
+#                                                cloth folds, gradients; Part(paint=fn) or paint_*())
 # The hull mesh ("<Name>Hull", material "ink_hull") carries the same G.
+# "<Name>_Shadow" is a small shrunken copy of the whole figure that only casts the shadow
+# (one draw per shadow cascade instead of one per surface; scripts/characters/figure.gd).
+# Face bones (children of "head", driven by scripts/characters/face.gd; all optional):
+#   eye_L / eye_R, brow_L / brow_R, mouth, jaw  -- see face.gd for what each one does.
+# Hands (hand2): fingers_a/b_<tag> (middle, ring, little), index_a/b_<tag>, thumb_a/b_<tag>.
 #
 # Authoring space (Blender): x = character's right, y = forward, z = up, feet at z = 0.
 # glTF export turns that into Godot's x right, y up, -z forward.
@@ -211,7 +219,7 @@ class Part:
     scale = (pivot, factor) applied after the weights are worked out."""
     all = []
 
-    def __init__(self, name, wfn, line=0.5, ao=1.0, hard=0.0, scale=None, sharp=None):
+    def __init__(self, name, wfn, line=0.5, ao=1.0, hard=0.0, scale=None, sharp=None, paint=None, vary=1.0):
         self.name = name
         self.wfn = wfn if callable(wfn) else w_one(wfn)
         self.line = line
@@ -219,6 +227,8 @@ class Part:
         self.hard = hard
         self.scale = scale
         self.sharp = sharp      # auto-sharp angle in degrees (None: 180 for soft, 42 for hard)
+        self.paint = paint      # fn(co) -> 0..1: how dark the painted wash is there (0 = none)
+        self.vary = vary        # how much finish() varies the line weight inside this part
         self.group = _GROUP[0]
         self.bm = bmesh.new()
         Part.all.append(self)
@@ -272,6 +282,11 @@ class Part:
                     continue
                 g = ob.vertex_groups.get(bn) or ob.vertex_groups.new(name=bn)
                 g.add([v.index], x / tot, 'REPLACE')
+        dk = me.attributes.new("dark", 'FLOAT', 'POINT')
+        if self.paint is not None:
+            dk.data.foreach_set("value", [clamp01(self.paint(v.co)) for v in me.vertices])
+        vr = me.attributes.new("vary", 'FLOAT', 'POINT')
+        vr.data.foreach_set("value", [self.vary] * len(me.vertices))
         if self.scale:
             pv, k = self.scale
             for v in me.vertices:
@@ -287,6 +302,26 @@ class Part:
         return ob
 
 
+def paint_grad(z0, z1, amount=0.3, power=1.0):
+    """Painted gradient by height: `amount` dark at z0, none at z1 (either order)."""
+    return lambda co: amount * (1.0 - smooth(z0, z1, co.z)) ** power
+
+
+def paint_folds(n, amount=0.3, ztop=1.0, zbot=0.0, centre=(0.0, 0.0), phase=0.0, sharp=2.0, grad=0.0):
+    """Painted cloth folds for a garment hanging round the z axis: n soft dark stripes that
+    start at ztop and deepen toward zbot, plus an optional overall darkening toward the hem."""
+    def f(co):
+        a = atan2(co.y - centre[1], co.x - centre[0])
+        v = clamp01((ztop - co.z) / max(ztop - zbot, 1e-6))
+        st = (0.5 + 0.5 * sin(a * n + phase + 0.8 * sin(a * 2.0 + phase))) ** sharp
+        return amount * st * v ** 0.7 + grad * v
+    return f
+
+
+def paint_add(*fns):
+    return lambda co: sum(f(co) for f in fns)
+
+
 def turn_around():
     """Turn everything built so far half a turn about the vertical axis (for a skeleton whose
     front is -y). Call once, after building and before finish()."""
@@ -299,8 +334,22 @@ def turn_around():
         for v in p.bm.verts:
             v.co = flip(v.co)
         p.wfn = (lambda co, f=p.wfn: f(flip(co)))
+        if p.paint is not None:
+            p.paint = (lambda co, f=p.paint: f(flip(co)))
         if p.scale:
             p.scale = (flip(p.scale[0]), p.scale[1])
+
+
+def _apply_keep_groups(ob):
+    """Apply the modifiers of a skinned mesh and keep its vertex groups (weights survive a
+    decimate because the groups stay on the object)."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = ob.evaluated_get(dg)
+    me2 = bpy.data.meshes.new_from_object(ev, depsgraph=dg, preserve_all_data_layers=True)
+    old = ob.data
+    ob.modifiers.clear()
+    ob.data = me2
+    bpy.data.meshes.remove(old)
 
 
 def _apply(ob):
@@ -639,7 +688,7 @@ def sheet(part, fn, nu, nv, mat_out, mat_in=None, mat_rim=None, th=0.012, centre
 
 def drape(name, chains, parent, a0, a1, ztop, tips, radius, mats, th=0.016, notch=0.55, point=1.6,
           flare=0.3, back_shift=0.0, top_in=0.0, cuts=(0.34, 0.67), line=0.6, ao=0.45, per=8, nv=16,
-          bands=(0.70, 0.88), ripple=0.03, soft_u=0.35, suffix="abc", wave=0.0, make_bones=True):
+          bands=(0.70, 0.88), ripple=0.03, soft_u=0.35, suffix="abc", wave=0.0, make_bones=True, folds=0.34):
     """ONE continuous cloth (cape, coat skirt) hanging from a ring, its hem cut into flame points:
     one point per bone chain. chains = chain name prefixes, left to right over the angle range
     a0..a1 (radians round the z axis); tips = hem height of each point; between two points the
@@ -726,7 +775,20 @@ def drape(name, chains, parent, a0, a1, ztop, tips, radius, mats, th=0.016, notc
             return mats[4]
         return None
 
-    p = Part(name, wfn, line=line, ao=ao)
+    def paint(co):
+        # painted folds: a dark stripe down each notch between two points (where the cloth
+        # gathers), a fainter one between, deepening toward the hem
+        a = atan2((co.y - c0.y) / ry0, (co.x - c0.x) / rx0)
+        while a < a0 - 0.6:
+            a += 2 * pi
+        while a > a1 + 0.6:
+            a -= 2 * pi
+        u = clamp01((a - a0) / (a1 - a0))
+        v = clamp01((ztop - co.z) / max(ztop - min(tips), 1e-6))
+        st = (0.5 + 0.5 * cos(u * n * 2 * pi)) ** 3 + 0.45 * (0.5 + 0.5 * cos(u * n * 4 * pi + 2.1)) ** 4
+        return folds * (st * (0.25 + 0.75 * v) + 0.25 * (1 - smooth(0.0, 0.16, v)))
+
+    p = Part(name, wfn, line=line, ao=ao, paint=paint if folds > 0 else None)
     ctr = V(c0.x, c0.y, (ztop + min(tips)) / 2)
     sheet(p, fn, per * n, nv, mats[0], mats[1], mats[2], th, ctr, mat_fn=mat_fn)
     return p, fn
@@ -936,6 +998,105 @@ def w_hand(tag, j, sx, names=None):
     return f
 
 
+def hand2(tag, wrist, sx, mat_palm, mat_fing, scale=1.0, curl=0.25, spread=1.0, thick=1.0, mat_pad=None,
+          mat_nail=None, line=0.4, ao=1.0, voxel=0.0045, tris=1100, parent=None, length=1.0):
+    """An articulated hand: fused palm (with knuckles and the heel of the thumb) plus FIVE separate
+    digits, so the ink line falls between the fingers and each one reads. Bones (children of
+    hand_<tag>, or `parent`): index_a/b_<tag>, fingers_a/b_<tag> (middle, ring and little move
+    together), thumb_a/b_<tag>. Bind pose as hand(): arm hanging, fingers down, palm facing the
+    body, thumb forward. Returns (joints, palm_part): joints as hand() plus "index_tip".
+    length stretches the fingers (1 = chunky hero fingers)."""
+    s = scale
+    parent = parent or ("hand_" + tag)
+
+    def P(x, y, z):
+        return wrist + V(sx * x * s, y * s, z * s)
+
+    clay = Clay(voxel=voxel, smooth_iters=3, tris=tris)
+    clay.loft([(P(0, 0.0, 0.012), 0.020 * s * thick, 0.026 * s), (P(0, 0.002, -0.012), 0.022 * s * thick, 0.036 * s),
+               (P(-0.002, 0.004, -0.045), 0.023 * s * thick, 0.047 * s), (P(-0.004, 0.004, -0.078), 0.021 * s * thick, 0.049 * s),
+               (P(-0.006, 0.004, -0.098), 0.014 * s * thick, 0.043 * s)], mat_palm, sides=14, steps=3)
+    clay.ball(P(-0.012, 0.03, -0.04), 0.021 * s, mat_palm, squash=(0.8 * thick, 1.0, 1.35))      # thumb heel
+    if mat_pad:
+        clay.ball(P(-0.024, 0.004, -0.05), 0.018 * s, mat_pad, squash=(0.45, 1.25, 1.25))
+    fing = ((0.0345, 0.078, 0.0106), (0.0118, 0.088, 0.0110), (-0.0112, 0.082, 0.0106), (-0.0330, 0.066, 0.0098))
+    kz = -0.088
+    for k, (y, ln, r) in enumerate(fing):      # knuckles: part of the palm
+        base = P(-0.006, y, kz + 0.006 - 0.004 * abs(k - 1.2))
+        clay.ball(base + V(sx * 0.006 * s, 0, 0.006 * s), r * thick * s * 1.12, mat_palm)
+    nm = {"ia": "index_a_" + tag, "ib": "index_b_" + tag, "fa": "fingers_a_" + tag, "fb": "fingers_b_" + tag,
+          "ta": "thumb_a_" + tag, "tb": "thumb_b_" + tag}
+    j_kn = P(-0.006, -0.011, kz)
+    j_mid = P(-0.012, -0.011, kz - 0.036 * length)
+    i_kn = P(-0.006, 0.0345, kz)
+    i_mid = P(-0.012, 0.0345, kz - 0.034 * length)
+    t0 = P(-0.008, 0.036, -0.03)
+    t1 = P(-0.016, 0.066, -0.062)
+    t2 = P(-0.026, 0.080, -0.102)
+    Rig.bone(nm["fa"], j_kn, parent)
+    Rig.bone(nm["fb"], j_mid, nm["fa"])
+    Rig.bone(nm["ia"], i_kn, parent)
+    Rig.bone(nm["ib"], i_mid, nm["ia"])
+    Rig.bone(nm["ta"], t0, parent)
+    Rig.bone(nm["tb"], t1, nm["ta"])
+    palm = Part("palm_" + tag, parent, line=line, ao=ao)
+    clay.into(palm)
+
+    kzw = j_kn.z
+    for k, (y, ln, r) in enumerate(fing):
+        r *= thick * s
+        ln *= length
+        a0 = curl * (0.75 + 0.12 * k)
+        base = P(-0.006, y, kz + 0.006 - 0.004 * abs(k - 1.2))
+        pts = [base + V(0, 0, 0.022 * s), base]
+        ang = 0.0
+        p = base
+        seg = (0.42, 0.32, 0.26)
+        for j in range(3):
+            ang += a0 * (0.8 if j == 0 else 1.0)
+            d = V(-sx * sin(ang), (y / 0.034) * 0.10 * spread, -cos(ang))
+            d.normalize()
+            p = p + d * ln * seg[j] * s
+            pts.append(p)
+        tipd = (pts[-1] - pts[-2]).normalized()
+        keys = [(pts[0], r * 0.7, r * 0.7), (pts[1], r * 1.04, r * 1.04), (pts[2], r * 0.97, r * 0.97),
+                (pts[3], r * 0.95, r * 0.95), (pts[4] - tipd * r * 0.55, r * 1.03, r * 1.0),
+                (pts[4] + tipd * r * 0.28, r * 0.74, r * 0.7), (pts[4] + tipd * r * 0.62, r * 0.18, r * 0.18)]
+        a_b, b_b = (nm["ia"], nm["ib"]) if k == 0 else (nm["fa"], nm["fb"])
+        mz = pts[2].z      # first finger joint: the second bone takes over below it
+
+        def wf(co, a_b=a_b, b_b=b_b, mz=mz, parent=parent):
+            a = smooth(kzw + 0.016 * s, kzw - 0.008 * s, co.z)
+            b = smooth(mz + 0.009 * s, mz - 0.009 * s, co.z)
+            return {parent: 1 - a, a_b: a * (1 - b), b_b: a * b}
+
+        fp = Part("finger%d_%s" % (k, tag), wf, line=line, ao=ao, vary=0.5)
+        bmf = Loft(keys, ref=V(0, 1, 0)).bm(mat_fing, sides=8, steps=3)
+        if mat_nail:
+            for f in bmf.faces:
+                c = f.calc_center_median()
+                if (c - pts[4]).length < r * 1.5 and (c - pts[4]).dot(V(sx, 0, 0)) > r * 0.45:
+                    f.material_index = mi(mat_nail)
+        fp.merge(bmf)
+    tdir = (t1 - t0).normalized()
+    td2 = (t2 - t1).normalized()
+    rt = 0.0142 * s * thick
+    keys = [(t0 - tdir * 0.016 * s, rt * 0.7, rt * 0.7), (t0, rt * 1.08, rt * 1.08), (t1, rt * 0.95, rt * 0.95),
+            (t2 - td2 * rt * 0.5, rt * 0.98, rt * 0.95), (t2 + td2 * rt * 0.3, rt * 0.7, rt * 0.66),
+            (t2 + td2 * rt * 0.62, rt * 0.18, rt * 0.18)]
+
+    def wt(co):
+        a = smooth(-0.014 * s, 0.006 * s, (co - t0).dot(tdir))
+        b = smooth(-0.008 * s, 0.010 * s, (co - t1).dot(tdir))
+        return {parent: 1 - a, nm["ta"]: a * (1 - b), nm["tb"]: a * b}
+
+    tp = Part("thumb_" + tag, wt, line=line, ao=ao, vary=0.5)
+    tp.merge(Loft(keys, ref=V(sx, 0, 0)).bm(mat_fing, sides=8, steps=3))
+    joints = {"knuckle": P(-0.006, 0, kz), "mid": P(-0.012, 0, kz - 0.036), "thumb_a": t0, "thumb_b": t1,
+              "palm": P(-0.026, 0.004, -0.05), "tip": P(-0.03, 0, kz - 0.08 * length), "index_tip": P(-0.02, 0.0345, kz - 0.078 * length)}
+    return joints, palm
+
+
 # ------------------------------------------------------------------ finish: join, bake, hull, export
 def _hemi_dirs(n, seed=7):
     rnd = random.Random(seed)
@@ -986,15 +1147,37 @@ def bake_ao(me, rays=24, dist=0.3, power=1.7, passes=2):
     n = len(me.vertices)
     vals = [0.0] * (n * 4)
     col.data.foreach_get("color", vals)
+    dark = [0.0] * n
+    vary = [1.0] * n
+    if "dark" in me.attributes:
+        me.attributes["dark"].data.foreach_get("value", dark)
+    if "vary" in me.attributes:
+        me.attributes["vary"].data.foreach_get("value", vary)
+    nrm = [0.0] * (n * 3)
+    me.vertices.foreach_get("normal", nrm)
+    cos_ = [0.0] * (n * 3)
+    me.vertices.foreach_get("co", cos_)
     for i in range(n):
         k = vals[i * 4 + 2]
         vals[i * 4] = 1.0 - (1.0 - ao[i]) * k
-        vals[i * 4 + 2] = 1.0
+        vals[i * 4 + 2] = 1.0 - clamp01(dark[i])
+        # line weight, the way a brush presses: heavy under a form and in its shade, light on
+        # top where the sun is, with a slow wobble along the stroke
+        g = vals[i * 4 + 1]
+        if g > 0.02:
+            nz = nrm[i * 3 + 2]
+            x, y, z = cos_[i * 3], cos_[i * 3 + 1], cos_[i * 3 + 2]
+            wob = 0.5 * sin(x * 23.0 + z * 17.0) + 0.5 * sin(y * 29.0 - z * 13.0 + 1.7)
+            f = 1.0 + (0.42 * max(-nz, 0.0) - 0.30 * max(nz, 0.0) + 0.22 * (1.0 - ao[i]) + 0.10 * wob) * vary[i]
+            vals[i * 4 + 1] = min(max(g * f, 0.12), 1.0)
     col.data.foreach_set("color", vals)
+    for nm in ("dark", "vary"):
+        if nm in me.attributes:
+            me.attributes.remove(me.attributes[nm])
     return ao
 
 
-def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006):
+def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006, shadow=True, shadow_tris=2600):
     """Armature + joined skinned mesh (+ hull). Returns (arm_obj, mesh_obj, hull_obj)."""
     col = bpy.context.scene.collection
     arm_data = bpy.data.armatures.new(name + "Rig")
@@ -1043,6 +1226,45 @@ def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006):
     tris = sum(len(p.vertices) - 2 for p in me.polygons)
     used = sorted(set(p.material_index for p in me.polygons))
     nverts = len(me.vertices)
+
+    # ---- the shadow caster: the whole figure, decimated and pulled in under the real surface
+    shadow_obj = None
+    if shadow:
+        shadow_obj = mesh_obj.copy()
+        shadow_obj.data = me.copy()
+        col.objects.link(shadow_obj)
+        sme = shadow_obj.data
+        bm = bmesh.new()
+        bm.from_mesh(sme)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=0.004)
+        for f in bm.faces:
+            f.material_index = 0
+            f.smooth = True
+        bm.normal_update()
+        for v in bm.verts:
+            v.co = v.co - v.normal * 0.006
+        bm.to_mesh(sme)
+        bm.free()
+        now = sum(len(p.vertices) - 2 for p in sme.polygons)
+        if now > shadow_tris:
+            dm = shadow_obj.modifiers.new("dec", 'DECIMATE')
+            dm.decimate_type = 'COLLAPSE'
+            dm.ratio = shadow_tris / float(now)
+            bpy.context.view_layer.update()
+            _apply_keep_groups(shadow_obj)
+            sme = shadow_obj.data
+        for nm in ("grp",):
+            if nm in sme.attributes:
+                sme.attributes.remove(sme.attributes[nm])
+        while len(sme.color_attributes):
+            sme.color_attributes.remove(sme.color_attributes[0])
+        sme.materials.clear()
+        sme.materials.append(_MAT_OBJS[-1])
+        sme.validate()
+        shadow_obj.name = name + "_Shadow"
+        sme.name = shadow_obj.name
+        stris = sum(len(p.vertices) - 2 for p in sme.polygons)
+        print("%s shadow proxy: %d tris" % (name, stris))
 
     # ---- split into the named groups (after the bake, so parts still shade each other)
     gvals = [0] * len(me.polygons)
@@ -1108,7 +1330,7 @@ def finish(name, out_path=None, hull=True, ao=True, hull_weld=0.0006):
         hull_objs.append(hull_obj)
     hull_obj = hull_objs[0] if hull_objs else None
 
-    for ob in group_objs + hull_objs:
+    for ob in group_objs + hull_objs + ([shadow_obj] if shadow_obj else []):
         for md in list(ob.modifiers):
             ob.modifiers.remove(md)
         md = ob.modifiers.new("Armature", 'ARMATURE')

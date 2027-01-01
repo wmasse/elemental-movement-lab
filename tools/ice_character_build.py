@@ -120,7 +120,8 @@ def build():
         a = edge(z) + 2 * pi * u * 1.045                                            # overlaps itself a little
         return TS.hit(a, z, 0.015 + 0.012 * smooth(0.9, 1.0, u) + 0.004 * sin(pi * v))
 
-    coat = Part("coat", w_torso(), line=0.6)
+    coat = Part("coat", w_torso(), line=0.6, paint=H.paint_add(
+        H.paint_folds(5, 0.2, ztop=1.44, zbot=1.08, phase=1.1), lambda co: 0.2 * smooth(1.2, 1.10, co.z)))
     sheet(coat, jacket_fn, 40, 14, "navy", "violet", "cyan", 0.014, V(0, 0, 1.3), relax=1)
     trim = Part("coat_trim", w_torso(), line=0.3)
     pts = [jacket_fn(1.0, v / 12.0) for v in range(13)]
@@ -224,9 +225,14 @@ def build():
     vis = [(-0.092, 0.05), (-0.06, 0.012), (-0.02, 0.0), (0.02, 0.0), (0.06, 0.012), (0.092, 0.05), (0.07, 0.046),
            (0.03, 0.036), (-0.03, 0.036), (-0.07, 0.046)]
     plate(marks, vis, on_face(0.0105), 0.003, "visor", cuts=1)
+    # The lit slits are her eyes (scripts/characters/face.gd): each on its own bone, so they
+    # blink, narrow, widen and track inside the dark band.
     for sx in (1, -1):
         slit = [(0.012, 0.014), (0.05, 0.02), (0.08, 0.04), (0.046, 0.03), (0.012, 0.026)]
-        plate(glow, [(sx * x, z) for x, z in (slit if sx > 0 else slit[::-1])], on_face(0.0135), 0.003, "mint_hot", cuts=0)
+        etag = "R" if sx > 0 else "L"
+        Rig.bone("eye_" + etag, hs(on_face(0.0135)(sx * 0.044, 0.025, 0.0)), "head")
+        eg = Part("face_eye_" + etag, "eye_" + etag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
+        plate(eg, [(sx * x, z) for x, z in (slit if sx > 0 else slit[::-1])], on_face(0.0135), 0.003, "mint_hot", cuts=0)
         # cheek vents: two thin cuts
         for k in (0, 1):
             cut = [(0.04 + 0.012 * k, -0.05 - 0.022 * k), (0.066 + 0.006 * k, -0.034 - 0.022 * k),
@@ -305,11 +311,9 @@ def build():
                 return S0 + (A * cos(ph) + (Bv * cos(th) + V(0, 1, 0) * sin(th)) * sin(ph)) * r
             sheet(cap, cap_fn, 10, 4, "navy_lite", "violet", "cyan", 0.012, S0)
 
-        hcl = Clay(voxel=0.0045, smooth_iters=3, tris=2200)
         hm = "mint" if sx > 0 else "navy_deep"
-        hj = H.hand(hcl, V(X, 0, WR_Z), sx, hm, hm, scale=HAND_SCALE, curl=0.28, thick=0.95)
-        hand_p = Part("hand_" + tag, "hand_" + tag, line=0.4, ao=0.5 if sx > 0 else 1.0)
-        hcl.into(hand_p)
+        hj, hand_p = H.hand2(tag, V(X, 0, WR_Z), sx, hm, hm, scale=HAND_SCALE, curl=0.1, thick=0.9,
+                             line=0.4, ao=0.5 if sx > 0 else 1.0, length=1.12)
         if sx > 0:
             gp = Part("hand_glow", "hand_" + tag, line=0.0, ao=0.0)
             gp.merge(H.ball_bm(hj["palm"] - V(0.004, 0, 0), 0.03, "mint_hot", squash=(0.3, 1, 1)))
@@ -328,7 +332,8 @@ def build():
                   vk(0.78, 0.09, 0.098, 0.096, x=X + sx * 0.004), vk(0.64, 0.068, 0.074, x=X), vk(0.545, 0.056, 0.064, 0.058, x=X),
                   vk(0.46, 0.058, 0.056, 0.07, x=X), vk(0.34, 0.05, 0.05, 0.062, x=X), vk(0.22, 0.04, 0.042, 0.044, x=X),
                   vk(0.17, 0.04, 0.042, x=X), vk(0.14, 0.02, 0.02, x=X)], "navy_deep", sides=16, steps=4)
-        leg_p = Part("leg_" + tag, w_leg, line=0.6)
+        leg_p = Part("leg_" + tag, w_leg, line=0.6, paint=lambda co: 0.24 * exp(-((co.z - 0.555) / 0.035) ** 2) * smooth(0.02, -0.04, co.y)
+                     + 0.2 * exp(-((co.z - 0.94) / 0.03) ** 2))
         leg.into(leg_p)
         # racing stripe down the outside of the thigh
         LL = Loft([vk(0.92, 0.1, 0.106, 0.11, x=X + sx * 0.006), vk(0.78, 0.09, 0.098, 0.096, x=X + sx * 0.004), vk(0.64, 0.068, 0.074, x=X)])

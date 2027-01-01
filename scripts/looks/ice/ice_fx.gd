@@ -13,6 +13,7 @@ extends Node3D
 ## their peak in the first quarter of their life and then erode instead of fading. Snow
 ## shadows are blue-violet, never grey.
 
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const SELF := "res://scripts/looks/ice/ice_fx.gd"
 const MAXP := 380
 
@@ -27,6 +28,8 @@ const WISP := 6
 static var _inst: Node3D
 
 var clock := 0.0
+var skin = null                # a skin has its own particles: one more of these nodes, a child of the first
+var _of_skin := {}             # skin key -> that node
 
 var _mats: Array = []
 var _mm: MultiMesh
@@ -70,7 +73,29 @@ static func get_inst() -> Node3D:
 	return _inst
 
 
-func _init() -> void:
+## The effects of whoever is acting now (worn.gd).
+static func current() -> Node3D:
+	return get_inst()._for_skin(Worn.cur)
+
+
+func _for_skin(s):
+	if s == skin:
+		return self
+	if skin != null:
+		return get_inst()._for_skin(s)
+	if s == null:
+		return self
+	if not _of_skin.has(s.key):
+		var n = (load(SELF) as GDScript).new(s)
+		n.clock = clock
+		n.set_process(false)       # driven by this one, on the same clock
+		add_child(n)
+		_of_skin[s.key] = n
+	return _of_skin[s.key]
+
+
+func _init(of_skin = null) -> void:
+	skin = of_skin
 	top_level = true
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_pos.resize(MAXP)
@@ -92,7 +117,7 @@ func _init() -> void:
 	var quad := QuadMesh.new()
 	quad.size = Vector2(2, 2)
 	var pm := ShaderMaterial.new()
-	pm.shader = load("res://scripts/looks/ice/ice_particles.gdshader")
+	pm.shader = Worn.shader("res://scripts/looks/ice/ice_particles.gdshader", skin)
 	pm.render_priority = 2
 	quad.material = pm
 	_mm = MultiMesh.new()
@@ -120,7 +145,7 @@ func _skater(p) -> Dictionary:
 	var breath := []
 	for i in 2:
 		var bm := ShaderMaterial.new()
-		bm.shader = load("res://scripts/looks/ice/ice_breath.gdshader")
+		bm.shader = Worn.shader("res://scripts/looks/ice/ice_breath.gdshader", skin)
 		bm.render_priority = 1
 		bm.set_shader_parameter("noise_tex", (load("res://scripts/looks/ice_look.gd") as GDScript).noise_texture())
 		var mi := MeshInstance3D.new()
@@ -179,6 +204,12 @@ func _process(delta: float) -> void:
 	_budget = 110
 	_update_breath(delta)
 	_update_particles(delta)
+	for k in _of_skin:
+		var n = _of_skin[k]
+		n.clock = clock
+		n._budget = _budget
+		n._update_breath(delta)
+		n._update_particles(delta)
 
 
 # ------------------------------------------------------------------ particles
@@ -316,7 +347,7 @@ func _update_breath(delta: float) -> void:
 		if not is_instance_valid(pl):
 			_drop_skater(id)
 			continue
-		if pl.el_name != "ice" or not pl.visible:
+		if pl.el_name != "ice" or not pl.visible or Worn.of(pl) != skin:
 			st.breath_k = 0.0
 			st.shot_t = 9.0
 		# held stream
@@ -357,8 +388,13 @@ func _set_stream(mi: MeshInstance3D, a: Vector3, c: Vector3, k: float, w0: float
 ## Every rendered frame while ICE is the active kit.
 ##   head: where the path is forming.  flat: its heading.
 func kit_frame(p, trailing: bool, head: Vector3, flat: Vector3, delta: float) -> void:
+	if Worn.of(p) != skin:
+		_for_skin(Worn.of(p)).kit_frame(p, trailing, head, flat, delta)
+		return
 	var st := _skater(p)
 	st.hand = p.hand_position()
+	if Worn.effect("ice:frame", self, p, [st, trailing, flat, delta], skin):
+		return
 	var hv: Vector3 = p.hv()
 	var speed := hv.length()
 	var feet: Vector3 = p.visual_position() - Vector3(0, 0.9, 0)
@@ -432,13 +468,21 @@ func kit_stop(p = null) -> void:
 	for id in _skaters:
 		if p == null or _skaters[id].p == p:
 			_skaters[id].breath_k = 0.0
+	for k in _of_skin:
+		_of_skin[k].kit_stop(p)
 
 
 ## Skate dash: an instant impulse, no wind-up. Everything fires on the first frame.
 func dash(p, d: Vector3) -> void:
+	if Worn.of(p) != skin:
+		_for_skin(Worn.of(p)).dash(p, d)
+		return
 	var feet: Vector3 = p.feet()
 	var side := d.cross(Vector3.UP)
 	_skater(p).dash_t = 0.5
+	if Worn.effect("ice:dash", self, p, [d], skin):
+		_lunge(p)
+		return
 	# frost shock on the ground, and a second, smaller one a moment behind
 	emit(RING, feet + Vector3.UP * 0.07, Vector3.ZERO, 0.38, 1.2, 4.4)
 	emit(RING, feet + Vector3.UP * 0.09 - d * 0.6, d * -2.0, 0.26, 0.6, 2.4)
@@ -474,15 +518,24 @@ func dash(p, d: Vector3) -> void:
 	for i in 8:
 		emit(SPARK, feet + Vector3.UP * randf_range(0.2, 1.4) + _rv(0.9), -d * randf_range(1.0, 4.0),
 			randf_range(0.2, 0.45), 0.14, 0.3)
-	# the camera lunges with you (the player's own smoothing brings it back)
+	_lunge(p)
+
+
+## The camera lunges with you (the player's own smoothing brings it back).
+func _lunge(p) -> void:
 	if p.cam != null and p.get("remote") != true:
 		p.cam.fov = minf(p.cam.fov + 10.0, 112.0)
 
 
 ## Wall: breath snaps to the base line, snow bursts along the foot, glints up the face.
 func cast_wall(p, center: Vector3, basis: Basis, width: float, height: float) -> void:
+	if Worn.of(p) != skin:
+		_for_skin(Worn.of(p)).cast_wall(p, center, basis, width, height)
+		return
 	var st := _skater(p)
 	st.hand = p.hand_position()
+	if Worn.effect("ice:wall", self, p, [center, basis, width, height], skin):
+		return
 	var foot := center - Vector3.UP * (height * 0.5 - 1.0)
 	st.shot_to = foot + Vector3.UP * 0.8
 	st.shot_t = 0.0
@@ -505,8 +558,13 @@ func cast_wall(p, center: Vector3, basis: Basis, width: float, height: float) ->
 
 ## Rink: breath snaps to the spot, a frost ring races out with the freeze.
 func cast_sheet(p, pos: Vector3, radius: float) -> void:
+	if Worn.of(p) != skin:
+		_for_skin(Worn.of(p)).cast_sheet(p, pos, radius)
+		return
 	var st := _skater(p)
 	st.hand = p.hand_position()
+	if Worn.effect("ice:sheet", self, p, [pos, radius], skin):
+		return
 	st.shot_to = pos + Vector3.UP * 0.1
 	st.shot_t = 0.0
 	emit(RING, pos + Vector3.UP * 0.14, Vector3.ZERO, 0.42, radius * 0.2, radius * 1.12)
@@ -560,6 +618,8 @@ func piece_destroyed(melted: bool, s, mi, kind: String) -> void:
 	var n := mini(want, _budget)
 	_budget -= n
 	if n <= 0:
+		return
+	if Worn.effect("ice:broken", self, null, [melted, xf, sz, kind, n], skin):
 		return
 	var up := xf.basis.y
 	for i in n:

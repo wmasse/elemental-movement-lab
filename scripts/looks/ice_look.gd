@@ -9,6 +9,7 @@ extends RefCounted
 const IceFx = preload("res://scripts/looks/ice/ice_fx.gd")
 const Style = preload("res://scripts/style/style.gd")
 const Drape = preload("res://scripts/looks/drape.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 
 const PATH_SHADER := "res://scripts/looks/ice/ice_path.gdshader"
 const WALL_SHADER := "res://scripts/looks/ice/ice_wall.gdshader"
@@ -149,13 +150,14 @@ static func _crack(d: PackedByteArray, n: int, rng: RandomNumberGenerator, pos: 
 
 
 static func _material(shader_path: String) -> ShaderMaterial:
-	var m: ShaderMaterial = _mats.get(shader_path)
+	var key := Worn.tag() + "|" + shader_path
+	var m: ShaderMaterial = _mats.get(key)
 	if m == null:
 		Style._ensure_globals()
 		m = ShaderMaterial.new()
-		m.shader = load(shader_path)
+		m.shader = Worn.shader(shader_path)
 		m.set_shader_parameter("noise_tex", noise_texture())
-		_mats[shader_path] = m
+		_mats[key] = m
 	IceFx.get_inst().track_material(m)
 	return m
 
@@ -233,7 +235,7 @@ static func path_done() -> void:
 
 
 static func _path_visual(visual: Node3D, structure: Node3D, size: Vector3) -> void:
-	var fx = IceFx.get_inst()
+	var fx = IceFx.current()
 	var c: float = fx.clock
 	var e_front := _expire_time(structure, c)
 	var pd = _pending
@@ -451,7 +453,7 @@ static func _build_path_mesh(back: Transform3D, front: Transform3D, taper: bool,
 # ------------------------------------------------------------------ wall
 
 static func _wall_visual(visual: Node3D, structure: Node3D, size: Vector3) -> void:
-	var fx = IceFx.get_inst()
+	var fx = IceFx.current()
 	var c: float = fx.clock
 	var mesh := _wall_mesh(size, randi() % 3)
 	var mi := _instance(visual, mesh, _material(WALL_SHADER), true)
@@ -461,10 +463,12 @@ static func _wall_visual(visual: Node3D, structure: Node3D, size: Vector3) -> vo
 
 
 static func _wall_mesh(size: Vector3, variant: int) -> ArrayMesh:
-	var key := "%d|%.1f|%.1f|%.1f" % [variant, size.x, size.y, size.z]
+	var key := "%s%d|%.1f|%.1f|%.1f" % [Worn.tag(), variant, size.x, size.y, size.z]
 	var m: ArrayMesh = _wall_meshes.get(key)
 	if m == null:
-		m = _build_wall_mesh(size, 1000 + variant * 77)
+		m = Worn.mesh("ice_wall", size, variant)
+		if m == null:
+			m = _build_wall_mesh(size, 1000 + variant * 77)
 		_wall_meshes[key] = m
 	return m
 
@@ -585,7 +589,7 @@ static func _tri(st: Dictionary, base_y: float, a: Vector3, b: Vector3, c: Vecto
 # ------------------------------------------------------------------ sheet
 
 static func _sheet_visual(visual: Node3D, structure: Node3D, size: Vector3) -> void:
-	var fx = IceFx.get_inst()
+	var fx = IceFx.current()
 	var c: float = fx.clock
 	var mesh: ArrayMesh
 	if structure.mesh_data.is_empty():

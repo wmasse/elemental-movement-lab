@@ -27,6 +27,11 @@ extends Node3D
 
 const Style = preload("res://scripts/style/style.gd")
 const Figure = preload("res://scripts/characters/figure.gd")
+const Face = preload("res://scripts/characters/face.gd")
+# The mask acts (scripts/characters/face.gd): burning eyes, gold brow blades, the grin.
+const FACE := {"eye_tilt": 9.0, "brow_tilt": 20.0, "brow_raise": 0.017, "eye_look": Vector2(0.007, 0.004),
+	"mouth_open": Vector2(1.1, 1.65), "eye_wide": 0.42,
+	"expr": {"effort": {"mouth": 0.45, "open": 0.55}, "joy": {"mouth": 1.0, "open": 1.4}}}
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.25, "sat": 1.05, "lift": 0.22, "rim": 0.4, "rim_color": Color(1.0, 0.62, 0.3)}
 const GLB := "res://assets/characters/fire/fire.glb"
@@ -35,7 +40,7 @@ const GLB := "res://assets/characters/fire/fire.glb"
 const SHADE_BASE := {"ao": 1.0, "cam_rim": 0.3, "cam_rim_color": Color(1.0, 0.5, 0.22)}
 const SHADE := {
 	"yellow_hot": {"glow": 0.9, "ao": 0.0},
-	"yellow": {"glow": 0.2, "gloss": 0.5, "gloss_size": 0.1, "gloss_color": Color(1.0, 0.95, 0.75)},
+	"yellow": {"glow": 0.2, "gloss": 0.5, "gloss_size": 0.1, "gloss_color": Color(1.0, 0.95, 0.75), "metal": 0.8},
 	"magenta": {"glow": 0.28},
 	"ember": {"glow": 0.06},
 	"ivory": {"gloss": 0.3, "gloss_size": 0.07, "glow": 0.3},
@@ -109,6 +114,8 @@ var flourish := 0.0
 var hover_hold := 0.0
 var ult_dir := Vector3.UP
 var ult_k := 0.0
+var face: Face
+var squash := 1.0
 
 
 static func load_glb(path: String) -> Node3D:
@@ -148,6 +155,7 @@ func setup(p) -> void:
 		push_warning("fire_character: skeleton in " + GLB + " is missing bones")
 		return
 	_build_chains()
+	face = Face.new(skel, FACE)
 	_solve()
 	_write()
 
@@ -620,23 +628,22 @@ func animate(delta: float, state: Dictionary) -> void:
 		curl[0] = lerpf(curl[0], -6.0, w)
 		_add(pose, {"tor": Vector3(14, -22, 0), "hd": Vector3(-8, 14, 0), "uaL": Vector3(-30, 0, -40)}, rc)
 
+	# the head leads a turn, the chest follows it
+	var lead: float = clampf(turn_rate * 7.0, -20.0, 20.0) * (1.0 - weights["idle"])
+	pose["hd"] = (pose.get("hd", Vector3.ZERO) as Vector3) + Vector3(0, lead, 0)
+	pose["tor"] = (pose.get("tor", Vector3.ZERO) as Vector3) + Vector3(0, lead * 0.35, 0)
 	for key in JOINTS:
 		q[joints[key]] = _q(pose.get(key, Vector3.ZERO))
 	# the torso's bend is shared between the waist and the chest, so it curves
 	var qt := _q(pose.get("tor", Vector3.ZERO))
 	q[b_spine] = Quaternion.IDENTITY.slerp(qt, 0.45)
 	q[b_chest] = q[b_spine].inverse() * qt
-	for s in 2:
-		var sgn := -1.0 if s == 0 else 1.0     # fingers close toward the palm, which faces the body
-		if b_fing[s][0] >= 0:
-			q[b_fing[s][0]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s] * 0.9))
-		if b_fing[s][1] >= 0:
-			q[b_fing[s][1]] = Quaternion(Vector3.BACK, deg_to_rad(sgn * curl[s]))
-		# the thumb folds across the fingers as the fist closes
-		if b_thumb[s][0] >= 0:
-			q[b_thumb[s][0]] = Quaternion(Vector3.UP, deg_to_rad(-sgn * curl[s] * 0.5))
-		if b_thumb[s][1] >= 0:
-			q[b_thumb[s][1]] = Quaternion(Vector3.UP, deg_to_rad(-sgn * curl[s] * 0.45))
+	# hands (face.gd writes the finger bones): fists when she runs, palms thrown open when they
+	# are nozzles, the index lifted a little whenever a hand is showing off
+	if face != null:
+		var show: float = weights["idle"] * flourish + weights["air"] * 0.6
+		face.hands([curl[0] - 4.0, curl[0] + 2.0, curl[0] * 0.5],
+				[curl[1] - 4.0 - 14.0 * show, curl[1] + 2.0 + 10.0 * show, curl[1] * 0.5])
 	_solve()
 
 	# ---- whole-body line: which way is "up" for the body
@@ -725,12 +732,24 @@ func animate(delta: float, state: Dictionary) -> void:
 	ground_fix = lerpf(ground_fix, FEET_Y - low, _damp(dt, 0.025))
 	var hop: float = pose.get("_c", Vector3.ZERO).y * 0.05 * k
 	rig.position.y = ground_fix * ground_w + hop * ground_w
-	if on_floor:
-		rig.position.y = maxf(rig.position.y, FEET_Y - low_all)
+	# nothing goes into the floor, standing on it or hovering a hand's width above it
+	var gap := 0.0 if on_floor else Figure.floor_gap(player, FEET_Y)
+	if gap < 1.4:
+		rig.position.y = maxf(rig.position.y, FEET_Y - low_all - gap)
+	# squash and stretch: the whole figure compresses into a landing and stretches off the floor
+	var sq_goal: float = 1.0 - 0.09 * clampf(land, -0.5, 1.15) + 0.05 * clampf(vel.y / 14.0, -0.6, 1.0) * (1.0 - ground_w)
+	squash = lerpf(squash, sq_goal, _damp(dt, 0.03))
+	rig.scale = Vector3(1.0 / sqrt(squash), squash, 1.0 / sqrt(squash))
+	rig.position.y += FEET_Y * (1.0 - squash) * ground_w
 
 	_cloth(dt, vel, pose)
 	_solve()
 	_write()
+	if face != null:
+		# a performer: the afterburner and the Phoenix are her favourite parts
+		face.update(dt, state, {"joy": clampf(weights["burn"] * 0.75 + weights["hover"] * 0.3 + flourish * 0.5, 0.0, 1.0),
+				"effort": clampf(weights["jet"] * 0.5 + absf(rc), 0.0, 1.0),
+				"ult": weights["rise"] + weights["hang"] + weights["dive"]})
 
 
 func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:

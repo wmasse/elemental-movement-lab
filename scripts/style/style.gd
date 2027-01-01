@@ -44,6 +44,8 @@ extends RefCounted
 ##       "ao": float (0.6)                 how dark the occlusion pools,
 ##       "gloss": float (0.0)              a hard highlight for metal / lacquer / leather,
 ##       "gloss_size": float (0.12)        its width, "gloss_color": Color (white),
+##       "metal": float (0.0)              polished metal: dark reflection band + bright edge,
+##       "paint_depth": float (0.85)       how dark the painted wash in vertex colour B goes,
 ##       "cam_rim": float (0.0)            a rim on the upper edges as the camera sees them,
 ##       "cam_rim_color": Color (white)
 ##       "priority": int (0)             render_priority (transparent sorting)
@@ -218,7 +220,7 @@ static func _make(color: Color, opts: Dictionary) -> ShaderMaterial:
 	elif opts.get("figure", false):
 		m.set_shader_parameter("ink", 0.6)
 	if opts.get("fig", false):
-		for k in ["gloss", "gloss_size", "gloss_color", "cam_rim", "cam_rim_color"]:
+		for k in ["gloss", "gloss_size", "gloss_color", "cam_rim", "cam_rim_color", "metal", "paint_depth"]:
 			if opts.has(k):
 				m.set_shader_parameter(k, opts[k])
 		if opts.has("ao"):

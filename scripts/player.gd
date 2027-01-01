@@ -3,6 +3,7 @@ extends CharacterBody3D
 ## Each element is a separate kit in scripts/elements/ that plugs into this body.
 
 const Fx = preload("res://scripts/fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # whose skin the effects wear
 const NetHook = preload("res://scripts/net/hook.gd")   # multiplayer bridge; does nothing in solo play
 const ELEMENT_SCRIPTS := {
 	"earth": preload("res://scripts/elements/earth.gd"),
@@ -208,6 +209,7 @@ func set_element(n: String) -> void:
 	if el:
 		el.exit()
 	el_name = n
+	Worn.act(self)
 	el = ELEMENT_SCRIPTS[n].new()
 	el.p = self
 	el.enter()
@@ -266,6 +268,7 @@ func _process(delta: float) -> void:
 		if puppet:
 			puppet.frame(delta)
 		return
+	Worn.act(self)                     # effects made from here on wear this player's skin
 	_pad_look(delta)
 	# Camera: follows exactly sideways, a touch softer vertically; no roll, no bob, no shake.
 	var vp := visual_position() + Vector3(0, 0.7, 0)
@@ -287,6 +290,7 @@ func _process(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if remote:
 		return
+	Worn.act(self)
 	_hotkeys()
 	var on_floor := is_on_floor()
 

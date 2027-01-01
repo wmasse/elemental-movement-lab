@@ -17,6 +17,12 @@ extends Node3D
 
 const Style = preload("res://scripts/style/style.gd")
 const Figure = preload("res://scripts/characters/figure.gd")
+const Face = preload("res://scripts/characters/face.gd")
+# A sleeping mask (scripts/characters/face.gd): the eyes are shut at rest and open, lit, when
+# he works the water; in the Maelstrom they stand wide.
+const FACE := {"rest_open": 0.0, "eye_min": 0.03, "eye_wide": 0.25, "eye_tilt": 6.0, "eye_look": Vector2(0.004, 0.002),
+	"expr": {"effort": {"open": 0.75}, "joy": {"open": 1.0}, "focus": {"open": 0.0}, "impact": {"open": 0.0},
+		"ult": {"open": 1.5, "tilt": 0.8}}}
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.3, "sat": 1.05, "lift": 0.2}
 const GLB := "res://assets/characters/water/water.glb"
@@ -30,6 +36,7 @@ const SHADE := {
 	"accent": {"glow": 0.3, "gloss": 0.5, "gloss_size": 0.1},
 	"pearl": {"glow": 0.15, "gloss": 0.8, "gloss_size": 0.1},
 	"pearl_hot": {"glow": 0.95, "shade": 0.0},
+	"eye_tide": {"glow": 0.95, "shade": 0.0, "ao": 0.0},
 	"trim_foam": {"shade": 0.7},
 	"sash_tide": {"glow": 0.1},
 }
@@ -52,9 +59,11 @@ const KINDS := {
 	# stiff: spring toward the tailored shape per link (1/s^2). wind: drag from moving through air.
 	"skirt":  {"stiff": [1800.0, 650.0, 240.0], "wind": 1.3, "wind_max": 17.0, "damp": 5.0, "col": "lower", "grav": 1.0, "bend": 0.0, "flut": 0.0},
 	"tabard": {"stiff": [900.0, 300.0, 120.0], "wind": 1.0, "wind_max": 16.0, "damp": 4.0, "col": "lower", "grav": 1.0, "bend": 6.0, "flut": 0.15},
-	"tail":   {"stiff": [1200.0, 300.0, 90.0, 50.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "core", "grav": 1.0, "bend": 10.0, "flut": 0.3},
+	# (the tail keeps its cut only at the sleeve; below that it is weight on a string, so it hangs
+	# plumb from a bent arm instead of holding the arm's angle and wrapping the hand)
+	"tail":   {"stiff": [900.0, 70.0, 14.0, 6.0], "wind": 1.3, "wind_max": 24.0, "damp": 3.0, "col": "arms", "grav": 1.15, "bend": 8.0, "flut": 0.3},
 	"obi":    {"stiff": [900.0, 120.0, 30.0, 14.0, 8.0, 6.0], "wind": 1.2, "wind_max": 22.0, "damp": 3.0, "col": "back", "grav": 0.85, "bend": 14.0, "flut": 1.0},
-	"hood":   {"stiff": [700.0, 80.0, 20.0, 10.0, 6.0, 4.0], "wind": 1.5, "wind_max": 26.0, "damp": 2.6, "col": "upper", "grav": 0.7, "bend": 14.0, "flut": 1.0},
+	"hood":   {"stiff": [600.0, 40.0, 10.0, 5.0, 3.0, 2.0], "wind": 1.5, "wind_max": 26.0, "damp": 2.0, "col": "upper", "grav": 0.7, "bend": 7.0, "flut": 1.0},
 }
 
 var player
@@ -116,6 +125,8 @@ var aim_dir := Vector3.UP              # world direction the casting arm reaches
 var prev_mode := ""
 var hand_world := Vector3.ZERO
 var have_hand := false
+var face: Face
+var floor_gap := 0.0
 
 
 # ================================================================= setup
@@ -147,6 +158,7 @@ func setup(p) -> void:
 	Figure.apply(scene, FIGURE)
 	_read_skeleton()
 	_build_chains()
+	face = Face.new(skel, FACE)
 	ready_ok = b_pelvis >= 0
 	if ready_ok:
 		_pose_body(_pose_idle(), 0.0)
@@ -647,9 +659,20 @@ func animate(delta: float, state: Dictionary) -> void:
 	var aim_dir_s := (inv_b * aim_dir).normalized()
 
 	_pose_body(p, roll_pitch, tilt, aim_dir_s)
+	floor_gap = 0.0 if on_floor else Figure.floor_gap(player, -0.9, 2.0)
 	_cloth(dt, on_floor, vel, vel_before)
 	_write_bones()
 	_floor_guard(on_floor)
+	if face != null:
+		# hands: soft and cupped at rest, the casting hand thrown open, both closed on the rope
+		var hp := [null, null]
+		for s in 2:
+			var cast_k: float = aim_w[s]
+			var hold: float = w["swing"] * cast_k
+			hp[s] = {"grip": hold * 1.5, "splay": cast_k * (1.0 - w["swing"]) * 1.5 + w["geyser"], "fist": run_w * 0.35,
+					"cup": maxf(0.0, 1.0 - cast_k - run_w * 0.35) + 0.001}
+		face.hands(hp[1], hp[0])
+		face.update(dt, state, {"effort": clampf(maxf(aim_w[0], aim_w[1]) + w["geyser"], 0.0, 1.0)})
 	prev_xf = xf
 	hand_world = xf * (G[b_hand[cast_side]] * Vector3(0, 0.085, 0))
 	have_hand = true
@@ -767,7 +790,13 @@ func _spheres() -> void:
 	upper.append([c_head, 0.175])
 	upper.append([c_chest, 0.205])
 	upper.append([c_pel, 0.20])
-	col_sets = {"lower": lower, "core": core, "back": back, "upper": upper}
+	# sleeve tails keep clear of the body and of both hands and forearms
+	var arms := core.duplicate()
+	for s in 2:
+		var hw: Vector3 = xf * (G[b_hand[s]] * Vector3(0, 0.07, 0))
+		arms.append([hw, 0.085])
+		arms.append([(xf * G[b_fa[s]].origin).lerp(xf * G[b_hand[s]].origin, 0.6), 0.07])
+	col_sets = {"lower": lower, "core": core, "back": back, "upper": upper, "arms": arms}
 
 
 func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before := Vector3.ZERO) -> void:
@@ -803,7 +832,7 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 	_spheres()
 	var steps := clampi(ceili(dt / 0.011), 1, 4)
 	var h := dt / steps
-	var floor_y := xf.origin.y + 0.025
+	var floor_y := (xf.origin.y - floor_gap + 0.025) if floor_gap < 1.9 else -1e9
 	var body_v := (xf.origin - prev_xf.origin) / dt
 	var bsp := body_v.length()
 	flutter = _ease(flutter, clampf(bsp / 9.0, 0.0, 1.3), 0.2, dt)
@@ -836,7 +865,8 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 			var wmax: float = kd.wind_max
 			var damp: float = 1.0 - exp(-kd.damp * h)
 			var bend: float = 1.0 - exp(-kd.bend * h)
-			var flut: float = kd.flut * flutter
+			# ribbons are never quite still, even standing: the air round him moves
+			var flut: float = kd.flut * maxf(flutter, 0.32 if ch.ribbon else 0.0)
 			var cph: float = ch.phase
 			var cone: bool = ch.kind == "obi"
 			pos[0] = a * local[0]
@@ -883,7 +913,7 @@ func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before
 							lp.x *= lerpf(1.0, rmin / rr, 0.35)
 							lp.z *= rmin / rr
 							q = pel_xf * lp
-				if on_floor and q.y < floor_y:
+				if q.y < floor_y:
 					q.y = floor_y
 				v = (q - pos[j]) / h
 				v = v.lerp(body_v, damp)

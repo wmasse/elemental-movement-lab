@@ -3,6 +3,7 @@ extends RefCounted
 ## shock ring with cracks, and a dive shell. Every effect is one mesh and one node, no lights.
 ## Timing follows anticipation -> pop in the first quarter -> short dissipation.
 
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const BITS_SHADER := "res://scripts/looks/earth/earth_bits.gdshader"
 const SHOCK_SHADER := "res://scripts/looks/earth/earth_shock.gdshader"
 const DIVE_SHADER := "res://scripts/looks/earth/earth_dive.gdshader"
@@ -11,19 +12,23 @@ const DUST := [Color(0.96, 0.84, 0.66), Color(0.90, 0.72, 0.60), Color(0.93, 0.7
 const CHIP := [Color(0.80, 0.42, 0.27), Color(0.88, 0.63, 0.31), Color(0.83, 0.52, 0.49),
 	Color(0.64, 0.30, 0.22), Color(0.42, 0.62, 0.56)]
 
-static var _bits_mat: ShaderMaterial
-static var _shock_mat: ShaderMaterial
-static var _dive_mat: ShaderMaterial
+static var _mats := {}          # skin + shader -> ShaderMaterial
 static var _dive_mesh: ArrayMesh
 static var _plane: PlaneMesh
 
 
-static func _mat(current: ShaderMaterial, shader_path: String) -> ShaderMaterial:
-	if current != null:
-		return current
-	var m := ShaderMaterial.new()
-	m.shader = load(shader_path)
-	return m
+static func _mat(shader_path: String) -> ShaderMaterial:
+	var key := Worn.tag() + "|" + shader_path
+	if not _mats.has(key):
+		var m := ShaderMaterial.new()
+		m.shader = Worn.shader(shader_path)
+		_mats[key] = m
+	return _mats[key]
+
+
+static func _one_of(name: String, normal: Array) -> Color:
+	var a: Array = Worn.value(name, normal)
+	return a[randi() % a.size()]
 
 
 static func _tangents(n: Vector3) -> Array:
@@ -40,12 +45,12 @@ static func _basis_up(n: Vector3) -> Basis:
 # ------------------------------------------------------------------ burst pieces
 
 static func dust(o: Vector3, travel: Vector3, size: float, life: float, delay := 0.0, spin := 0.0) -> Dictionary:
-	return {"o": o, "v": travel, "size": size, "shape": 0.0, "col": DUST[randi() % DUST.size()],
+	return {"o": o, "v": travel, "size": size, "shape": 0.0, "col": _one_of("DUST", DUST),
 		"grav": -0.15 * size, "spin": spin if spin != 0.0 else randf_range(-0.5, 0.5), "life": life, "delay": delay}
 
 
 static func chip(o: Vector3, travel: Vector3, size: float, life: float, grav: float, delay := 0.0) -> Dictionary:
-	return {"o": o, "v": travel, "size": size, "shape": 1.0, "col": CHIP[randi() % CHIP.size()],
+	return {"o": o, "v": travel, "size": size, "shape": 1.0, "col": _one_of("CHIP", CHIP),
 		"grav": grav, "spin": randf_range(-9.0, 9.0), "life": life, "delay": delay}
 
 
@@ -88,10 +93,9 @@ static func bits(root: Node, origin: Vector3, parts: Array) -> void:
 		(Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 		| (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT))
 	mesh.custom_aabb = AABB(Vector3.ONE * -45.0, Vector3.ONE * 90.0)
-	_bits_mat = _mat(_bits_mat, BITS_SHADER)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = _bits_mat
+	mi.material_override = _mat(BITS_SHADER)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	mi.set_instance_shader_parameter("t", 0.0)
@@ -111,10 +115,9 @@ static func ground_mark(root: Node, pos: Vector3, n: Vector3, radius: float, lif
 	if _plane == null:
 		_plane = PlaneMesh.new()
 		_plane.size = Vector2(2.0, 2.0)
-	_shock_mat = _mat(_shock_mat, SHOCK_SHADER)
 	var mi := MeshInstance3D.new()
 	mi.mesh = _plane
-	mi.material_override = _shock_mat
+	mi.material_override = _mat(SHOCK_SHADER)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	mi.set_instance_shader_parameter("t", 0.0)
@@ -133,6 +136,8 @@ static func ground_mark(root: Node, pos: Vector3, n: Vector3, radius: float, lif
 
 ## The cast itself: hex chips whip from the hand to the spot, so the build reads as thrown.
 static func cast(root: Node, hand: Vector3, target: Vector3) -> void:
+	if Worn.effect("earth:cast", root, null, [hand, target]):
+		return
 	var d := target - hand
 	var parts := []
 	var count := 5
@@ -149,6 +154,8 @@ static func cast(root: Node, hand: Vector3, target: Vector3) -> void:
 ## Where a piece erupts from a surface: cracks first, then dust rolling out along the
 ## surface and chips thrown up along the normal. `spread` stretches it along `along` (ramps).
 static func build_burst(root: Node, pos: Vector3, n: Vector3, radius := 1.9, along := Vector3.ZERO, spread := 0.0) -> void:
+	if Worn.effect("earth:build", root, null, [pos, n, radius, along, spread]):
+		return
 	ground_mark(root, pos + along * spread * 0.5, n, radius * 1.5 + spread * 0.25, 0.55, 0.85)
 	var t := _tangents(n)
 	var parts := []
@@ -171,6 +178,8 @@ static func build_burst(root: Node, pos: Vector3, n: Vector3, radius := 1.9, alo
 ## Slam landing: the big ring (sized to the 7 m effect radius), dust thrown outward low
 ## along the ground, chips popping up.
 static func slam_land(root: Node, pos: Vector3, n: Vector3, radius := 7.0) -> void:
+	if Worn.effect("earth:slam", root, null, [pos, n, radius]):
+		return
 	ground_mark(root, pos, n, radius, 0.95, 1.0)
 	var t := _tangents(n)
 	var parts := []
@@ -194,6 +203,8 @@ static func slam_land(root: Node, pos: Vector3, n: Vector3, radius := 7.0) -> vo
 
 ## A piece breaking apart: dust and chips around its volume.
 static func crumble_burst(root: Node, xf: Transform3D, size: Vector3) -> void:
+	if Worn.effect("earth:crumble", root, null, [xf, size]):
+		return
 	var parts := []
 	var count := 8 if size.y > 2.0 else 12
 	for i in count:
@@ -216,11 +227,10 @@ static func dive_attach(p: Node3D) -> MeshInstance3D:
 			Vector2(1.32, -0.35), Vector2(1.28, 0.4), Vector2(1.2, 1.4), Vector2(1.1, 2.6),
 			Vector2(1.0, 4.0), Vector2(0.9, 5.6),
 		], 0.2, 4)
-	_dive_mat = _mat(_dive_mat, DIVE_SHADER)
 	var mi := MeshInstance3D.new()
 	mi.name = "EarthDive"
 	mi.mesh = _dive_mesh
-	mi.material_override = _dive_mat
+	mi.material_override = _mat(DIVE_SHADER)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.set_instance_shader_parameter("amount", 0.0)
 	mi.visible = false

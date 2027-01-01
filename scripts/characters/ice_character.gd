@@ -22,6 +22,12 @@ const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.2, "lift": 0.37, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
 const Figure = preload("res://scripts/characters/figure.gd")
+const Face = preload("res://scripts/characters/face.gd")
+# Her face is a visor: the two lit slits are the eyes (scripts/characters/face.gd). Cool and
+# exact: they narrow to lines at speed and flare in the Whiteout.
+const FACE := {"eye_tilt": 5.0, "eye_look": Vector2(0.007, 0.002), "eye_wide": 0.45, "eye_min": 0.14,
+	"expr": {"focus": {"open": 0.55, "tilt": 0.7}, "effort": {"open": 0.5, "tilt": 1.0}, "joy": {"open": 1.6},
+		"ult": {"open": 1.8, "tilt": 0.6}}}
 const GLB := "res://assets/characters/ice/ice.glb"
 # Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
 # material's name in the model (Figure.dress): the ice parts take a cold rim, the mint glows.
@@ -113,6 +119,7 @@ var blade := 0.0
 var head_yaw := 0.0
 var tail_a := {}         # per tail: [angle, velocity] per link, then [sway, sway velocity]
 var thigh_dir := {"R": Vector3.DOWN, "L": Vector3.DOWN}
+var face: Face
 
 
 static func _load_glb(path: String) -> Node3D:
@@ -148,6 +155,7 @@ func setup(p) -> void:
 		st.resize(TAIL_LINKS * 2 + 2)
 		st.fill(0.0)
 		tail_a[k] = st
+	face = Face.new(skel, FACE)
 	ok = true
 	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true, "surface": "ground", "mode": "",
 		"since_cast": 99.0, "target": Vector3.ZERO, "aim": Vector3.FORWARD, "wish_dir": Vector3.ZERO,
@@ -733,6 +741,15 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	_tails(dt, pb, lv)
 	_write(Transform3D(pb, ppos))
+	if face != null:
+		# a skater's hands: flat blades cutting the air at speed, the casting hand thrown open
+		var sk: float = clampf(w["skate"] + tuck, 0.0, 1.0)
+		var thrown: float = clampf(cast + guard, 0.0, 1.0)
+		var run: float = w["run"] * (1.0 - sk)
+		var rest: float = maxf(0.0, 1.0 - sk - run)
+		face.hands({"splay": thrown * 2.0, "blade": sk * (1.0 - thrown), "fist": (run * 0.8 + dash) * (1.0 - thrown), "relax": rest + 0.001},
+				{"blade": sk + guard, "fist": run * 0.8 + dash, "relax": rest + 0.001})
+		face.update(dt, state, {"effort": clampf(cast + guard + dash, 0.0, 1.0), "ult": clampf(tuck * 1.6, 0.0, 1.0)})
 	# floor guard: no blade tip, heel or hand below the ground while she stands on it (the rig
 	# leans and banks round the capsule's foot, which can push the low side under)
 	var lift := 0.0

@@ -28,6 +28,7 @@ extends Node
 ## import step, the raw .wav / .ogg is read instead.
 
 const Table = preload("res://scripts/audio/sound_table.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 const PlayerVoice = preload("res://scripts/audio/player_voice.gd")
 const WorldVoice = preload("res://scripts/audio/world_voice.gd")
 const Music = preload("res://scripts/audio/music.gd")
@@ -142,7 +143,7 @@ static func _ensure_buses() -> void:
 static func _stream(file: String, looped: bool) -> AudioStream:
 	if _streams.has(file):
 		return _streams[file]
-	var path: String = Table.DIR + file
+	var path: String = file if file.begins_with("res://") else Table.DIR + file      # (skins bring full paths)
 	var s: AudioStream = null
 	if ResourceLoader.exists(path):
 		s = load(path)                                   # imported: exported build, editor
@@ -164,9 +165,21 @@ static func _stream(file: String, looped: bool) -> AudioStream:
 	return s
 
 
+## What the table says about a sound. "ice/winding_down:ice_dash" is a skin's own version of one
+## (scripts/skins/worn.gd): its entry laid over the normal one.
+var _own := {}
+
+func _entry(name: String) -> Dictionary:
+	if not name.contains("/"):
+		return Table.SOUNDS.get(name, {})
+	if not _own.has(name):
+		_own[name] = Worn.sound_entry(name, Table.SOUNDS)
+	return _own[name]
+
+
 ## The streams behind a sound name (one per take); empty when the name or its files are missing.
 func _sound_streams(name: String) -> Array:
-	var d: Dictionary = Table.SOUNDS.get(name, {})
+	var d: Dictionary = _entry(name)
 	var out: Array = []
 	if d.is_empty():
 		return out
@@ -184,7 +197,7 @@ func _sound_streams(name: String) -> Array:
 ## Play a sound by name. `at` = a world position for a placed (3D) sound, or null.
 ## Returns false when it was not played (unknown name, too soon after itself, no free voice).
 func play(name: String, at = null, gain_db := 0.0, pitch_mul := 1.0) -> bool:
-	var d: Dictionary = Table.SOUNDS.get(name, {})
+	var d: Dictionary = _entry(name)
 	if d.is_empty():
 		return false
 	if _clock - float(_last.get(name, -100.0)) < float(d.get("gap", 0.04)):
@@ -258,7 +271,7 @@ func loop(name: String, parent: Node3D = null, offset := Vector3.ZERO) -> Loop:
 	var streams := _sound_streams(name)
 	if streams.is_empty():
 		return null
-	var d: Dictionary = Table.SOUNDS[name]
+	var d: Dictionary = _entry(name)
 	var l := Loop.new()
 	l.name = name
 	l.db = float(d.get("vol", 0.0)) + Table.TRIM_DB

@@ -31,8 +31,9 @@ const Hook = preload("res://scripts/net/hook.gd")
 const Fx = preload("res://scripts/fx.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 
-const PROTOCOL := 5               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 6               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
@@ -743,9 +744,10 @@ func _keep_cap() -> void:
 
 func _describe(s: Node, xf: Transform3D, extra) -> Array:
 	var shape := _shape_of(s)
+	var skin := int(s.get_meta("skin_code", 0))      # its builder's skin (scripts/skins/worn.gd)
 	if shape == 2:
-		return [_id_of(s), 2, xf, Vector3.ZERO, "air", 0.0, float(s.life), "updraft", null]
-	return [_id_of(s), shape, xf, s.size, s.element, float(s.hp), float(s.lifetime), s.kind, extra]
+		return [_id_of(s), 2, xf, Vector3.ZERO, "air", 0.0, float(s.life), "updraft", null, skin]
+	return [_id_of(s), shape, xf, s.size, s.element, float(s.hp), float(s.lifetime), s.kind, extra, skin]
 
 
 func on_rise(s: Node, to: Vector3, dur: float) -> void:
@@ -823,7 +825,7 @@ func _r_build(d: Array) -> void:
 
 
 func _build(d: Array) -> void:
-	if d.size() < 9 or typeof(d[0]) != TYPE_INT or typeof(d[1]) != TYPE_INT \
+	if d.size() < 10 or typeof(d[9]) != TYPE_INT or typeof(d[0]) != TYPE_INT or typeof(d[1]) != TYPE_INT \
 			or typeof(d[2]) != TYPE_TRANSFORM3D or typeof(d[3]) != TYPE_VECTOR3 \
 			or typeof(d[4]) != TYPE_STRING or typeof(d[5]) != TYPE_FLOAT \
 			or typeof(d[6]) != TYPE_FLOAT or typeof(d[7]) != TYPE_STRING:
@@ -838,6 +840,8 @@ func _build(d: Array) -> void:
 	var root: Node = player.structures_root
 	applying = true
 	_apply_id = id
+	var acting = Worn.cur
+	Worn.begin_far(d[9])
 	if d[1] == 2:
 		Fx.updraft(root, xf.origin)
 		var a := piece(id)
@@ -855,9 +859,10 @@ func _build(d: Array) -> void:
 			Fx.build_extra = null
 			if chained:
 				Fx.look_for("ice").path_done()
-		if d.size() > 9 and piece(id) != null:
-			piece(id).set_net_state(d[9])
+		if d.size() > 10 and piece(id) != null:
+			piece(id).set_net_state(d[10])
 			piece(id).set_meta("joined", true)     # (what had to give way to it did so long ago)
+	Worn.end_far(acting)
 	applying = false
 	_apply_id = 0
 

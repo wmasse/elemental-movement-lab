@@ -28,6 +28,7 @@ var turn := 0.35              # turntable angle of the chosen hero (0 = facing t
 var spin := 0.0               # turntable speed, radians per second
 var _slots := {}              # element -> {"slot", "turner", "character", "skin"}
 var _rescan := 0.0
+var _pose_for := 0.0          # s the turntable stands still, facing the camera, for a skin's intro
 
 
 ## Build (once) and return a hero's nodes. A missing or broken character script leaves an
@@ -102,15 +103,28 @@ func show_hero(el: String, as_lineup: bool) -> void:
 		e["slot"].position = Vector3((i - 2) * SPACING, 0, 0.5 if name_i == el else 0.0) if as_lineup else Vector3.ZERO
 
 
-func set_skin(el: String, id: String) -> void:
+func set_skin(el: String, id: String, choice := 0) -> void:
 	var e := _slot(el)
 	e["skin"] = id
+	e["choice"] = choice
 	if e["character"] != null:
-		Skins.apply(e["character"], el, id)
+		Skins.apply(e["character"], el, id, choice)
+
+
+## The skin's intro pose, to the camera (scripts/skins/rig.gd intro()).
+func play_intro(el: String, seconds: float) -> void:
+	var rig = _slot(el)["character"].get_node_or_null("SkinRig") if _slot(el)["character"] != null else null
+	if rig == null:
+		return
+	turn = 0.3
+	_pose_for = seconds
+	rig.intro()
 
 
 func _process(delta: float) -> void:
-	turn = wrapf(turn + spin * delta, -PI, PI)
+	_pose_for -= delta
+	if _pose_for <= 0.0:
+		turn = wrapf(turn + spin * delta, -PI, PI)
 	# Characters may add meshes after setup (ribbons, trails): keep them in the skin too.
 	_rescan += delta
 	var rescan := _rescan >= 0.5
@@ -128,4 +142,4 @@ func _process(delta: float) -> void:
 			st["aim"] = -e["turner"].global_transform.basis.z
 			e["character"].animate(delta, st)
 			if rescan and e["skin"] != "default":
-				Skins.apply(e["character"], el, e["skin"])
+				Skins.apply(e["character"], el, e["skin"], e.get("choice", 0))

@@ -12,6 +12,7 @@ extends Node3D
 ## dissolve instead of linger); BotW cloud puffs (erode apart rather than fade).
 
 const PATH := "res://scripts/looks/air/air_fx.gd"
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const RIBBON := preload("res://scripts/looks/air/ribbon.gdshader")
 const PUFF := preload("res://scripts/looks/air/puff.gdshader")
 
@@ -124,14 +125,14 @@ static func quad_mesh() -> QuadMesh:
 
 static func ribbon_mat(width := 0.14) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = RIBBON
+	m.shader = Worn.shader(RIBBON)
 	m.set_shader_parameter("width", width)
 	return m
 
 
 static func puff_mat(seed_v: float) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = PUFF
+	m.shader = Worn.shader(PUFF)
 	m.set_shader_parameter("seed", seed_v)
 	return m
 
@@ -250,6 +251,8 @@ func _process(delta: float) -> void:
 
 ## Double / triple jump: a ripple ring under the feet and a small burst of cloud puffs.
 static func jump(root: Node, feet: Vector3, vel: Vector3) -> void:
+	if Worn.effect("air:jump", root, null, [feet, vel]):
+		return
 	var fx = _spawn(root, Transform3D(Basis.IDENTITY, feet), 0.75)
 	fx.add_ring(0.4, 2.8, 0.2, 0.0, 0.55)
 	fx.add_ring(0.25, 1.6, 0.11, 0.07, 0.48, Vector3(0, -0.5, 0), 4.0, 0.9)
@@ -268,6 +271,9 @@ static func jump(root: Node, feet: Vector3, vel: Vector3) -> void:
 ## long sits on the axis itself, so the strokes pass down the sides of the screen and frame
 ## the character instead of the camera flying through its own wake.
 static func dash(root: Node, from: Vector3, dir: Vector3, speed: float) -> void:
+	# (a skin that draws its own dash must still call Gusts.mark: the wake is wind for everybody)
+	if Worn.effect("air:dash", root, null, [from, dir, speed]):
+		return
 	var b := facing(dir)
 	var fx = _spawn(root, Transform3D(b, from), 0.9)
 	# while it hangs there, the wake is wind for everybody else (see gusts.gd)

@@ -57,7 +57,7 @@ const BODY_TUNING := ["gravity", "run_speed", "jump_speed", "ground_accel", "gro
 # Kit variables that are state (timers, flags, counters), not tuning.
 const KIT_STATE := ["since_cast", "build_wait", "ride_wait", "dash_cd", "blast_cd", "jet_off", "mode_time",
 	"since_fling", "ledge_y", "rope_len", "rope_target", "jumps_left", "mantle_left",
-	"dash_wind", "wind_t", "draught", "fan_over", "wind_left", "storm_t"]
+	"dash_wind", "wind_t", "draught", "fan_over", "wind_left", "storm_t", "water_left"]
 
 var out_dir := "user://interaction_grid"
 var only_a: Array = []
@@ -1073,7 +1073,7 @@ func _ult_drive(u: String, act: String) -> void:
 
 # ---------------------------------------------------------------- the rules between elements
 
-const RULES := ["pillar", "ramp", "melt", "phoenix", "dry", "fan", "drape", "recast", "mud", "douse", "support"]
+const RULES := ["pillar", "ramp", "melt", "phoenix", "dry", "fan", "water", "drape", "recast", "mud", "douse", "support"]
 
 
 func _rules() -> void:
@@ -1607,6 +1607,170 @@ func _rule_support() -> void:
 	tg.node.queue_free()
 	await ticks(40)
 	_check("support", "the pillar is cleared", not is_instance_valid(rink) or rink.dying, _state(rink))
+
+
+## Water slows fire: every kind of water, what does not count, how long it lasts, what it costs.
+func _rule_water() -> void:
+	const Waters := preload("res://scripts/waters.gd")
+	const Gusts := preload("res://scripts/gusts.gd")
+	const Remote := preload("res://scripts/ultimates/remote.gd")
+	var w: float = p.el.WATER_ON_FIRE if p.el_name == "fire" else 0.62
+	p.set_element("fire")
+	# a dry place well above any sea, then a puddle on it
+	await _clear()
+	await _build(["earth", "pillar"])
+	p.set_element("fire")
+	var top: Vector3 = tg.on
+	_put(top, 0.0, 0.0)
+	await ticks(40)
+	var dry: float = p.el.draught
+	tg.node.soak(8.0)
+	await ticks(4)
+	var wet_rock: float = p.el.draught
+	_check("water", "dry rock and wet rock do not count", dry == 1.0 and wet_rock == 1.0, "dry %.2f, wet rock %.2f" % [dry, wet_rock])
+	tg.node.wet = 0.0
+	var pud = Fx.puddle(p.structures_root, top + Vector3.DOWN * 0.95)
+	await ticks(3)
+	var got := [p.el.draught]
+	for h in [1.0, 2.5]:
+		_put(top + Vector3.UP * h, 0.0, 0.0)
+		p.el.water_left = 0.0
+		await ticks(2)
+		got.append(p.el.draught)
+	_check("water", "puddle", is_equal_approx(got[0], w) and is_equal_approx(got[1], w) and got[2] == 1.0,
+		"standing in it %.2f, 1 m over it %.2f, 2.5 m over it %.2f" % got)
+	_put(top, 0.0, 0.0)
+	await ticks(3)
+	pud.turn_to_mud()
+	var n := 0
+	while n < 120 and p.el.draught < 1.0:
+		await ticks(1)
+		n += 1
+	_check("water", "lasts a moment; mud does not count", absf(n / 60.0 - 0.5) < 0.06, "%.2f s after the puddle became mud" % (n / 60.0))
+	# another player's geyser, arms and guard: a remote body, as in an online game
+	await _clear()
+	var other = main.net._peer(9001)["body"]
+	other.set_element("water")
+	other.visible = true
+	var high := site + Vector3.UP * 30.0
+	other.global_position = high + Vector3(0, 4, 0)
+	_put(high + Vector3(0.5, 2.0, 0), 0.0, 0.0)
+	await ticks(2)
+	dry = p.el.draught
+	other.el.fx.geyser(high, false)
+	n = 0
+	while n < 20 and p.el.draught == 1.0:        # (the spout takes a moment to rise)
+		p.velocity = Vector3.ZERO
+		await ticks(1)
+		n += 1
+	var what: String = Waters.on(p)
+	_check("water", "another player's geyser", dry == 1.0 and is_equal_approx(p.el.draught, w) and what == "geyser", "before %.2f, in it %.2f (%s)" % [dry, p.el.draught, what])
+	await ticks(90)
+	Remote.fx(other, "water", "ult_on", [6.0])
+	other.yaw = 0.0
+	other.pitch = 0.0
+	other.global_position = high + Vector3(0, 4, 0)
+	var seen := {}
+	var free_air := 0
+	for i in 90:
+		p.velocity = Vector3.ZERO
+		p.global_position = other.global_position + Vector3(1.6 if i % 2 == 0 else -1.6, 0.2, 1.6)
+		if i >= 60:
+			p.global_position = other.global_position + Vector3(0, 9.0, 0)
+		await ticks(1)
+		var t := Waters.on(p)
+		if i < 60:
+			seen[t] = true
+		elif t != "":
+			free_air += 1
+	_check("water", "arms of another player's Eight Arms", seen.has("arms") and free_air == 0, "touched %s, 9 m away %d ticks" % [seen.keys(), free_air])
+	Remote.fx(other, "water", "ult_guard", [true])
+	await ticks(20)
+	p.global_position = other.global_position + Vector3(0, 0.3, 0) + other.cam_forward() * 2.1
+	await ticks(1)
+	what = Waters.on(p)
+	_check("water", "guard of another player", what == "guard" and p.el.draught < 1.0, "%s, %.2f" % [what, p.el.draught])
+	Remote.fx(other, "water", "ult_off", [false])
+	main.net._remove_peer(9001)
+	# the map's own water
+	await _clear()
+	var id: String = Waters.Maps.current_id()
+	if Waters.Table.MAP_WATER.has(id):
+		var sea: Dictionary = Waters.Table.MAP_WATER[id]
+		var spot := Vector3.INF
+		for i in 400:
+			var c := Vector3(sea.at.x, 0, sea.at.y) if sea.has("at") else Vector3((i % 20) * 9.0 - 90.0, 0, (i / 20) * 9.0 - 90.0)
+			if sea.has("at"):
+				c += Vector3(i % 5 - 2, 0, (i / 5) % 5 - 2) * 2.0
+			var hit: Dictionary = p.ray(Vector3(c.x, 60, c.z), Vector3(c.x, -20, c.z))
+			if hit.is_empty() or hit.position.y <= sea.y + 0.05:
+				spot = Vector3(c.x, maxf(hit.position.y if not hit.is_empty() else sea.y, sea.y - 0.9), c.z)
+				break
+		_put(spot + Vector3.UP * 0.95, 0.0, 0.0)
+		await ticks(3)
+		got = [p.el.draught]
+		for h in [1.0, 3.0]:
+			_put(Vector3(spot.x, sea.y + 0.9 + h, spot.z), 0.0, 0.0)
+			p.el.water_left = 0.0
+			await ticks(2)
+			got.append(p.el.draught)
+		await _rule_shot("water", spot, Vector3(4, 2, 6))
+		var deck = Fx.box_structure(p.structures_root, Transform3D(Basis.IDENTITY, Vector3(spot.x, sea.y + 0.3, spot.z)), Vector3(4, 0.3, 4), "ice", 1.0, 20.0, "path")
+		_put(Vector3(spot.x, sea.y + 1.4, spot.z), 0.0, 0.0)
+		p.el.water_left = 0.0
+		await ticks(2)
+		got.append(p.el.draught)
+		deck.queue_free()
+		_check("water", "the map's own water", is_equal_approx(got[0], w) and is_equal_approx(got[1], w) and got[2] == 1.0 and got[3] == 1.0,
+			"in it %.2f, 1 m over it %.2f, 3 m over it %.2f, on ice over it %.2f" % got)
+	else:
+		_check("water", "the map has no water of its own", true, id)
+	# high and level: thrust and top speed, and what it adds up to with a gust
+	var fly := {}
+	high = site + Vector3.UP * 130.0
+	for mode in ["dry", "water", "both"]:
+		await _clear()
+		p.set_element("fire")
+		p.infinite_energy = true
+		var made := []
+		if mode != "dry":
+			var spout := Node3D.new()
+			main.add_child(spout)
+			Waters.mark(spout, high + Vector3(0, 0, 20), high + Vector3(0, 0, -400), 60.0)
+			made.append(spout)
+		if mode == "both":
+			var wind := Node3D.new()
+			main.add_child(wind)
+			Gusts.mark(wind, high + Vector3(0, 0, 20), high + Vector3(0, 0, -400), 60.0)
+			made.append(wind)
+		_put(high, 0.0, 0.06)
+		Input.action_press("ability_1")
+		await ticks(30)
+		var a: float = p.velocity.length()
+		if not headless:
+			free_camera(p.global_position + Vector3(4.2, 0.6, 1.6), p.global_position + Vector3(0, 0, 1.6), 55.0)
+			await get_tree().process_frame
+			free_camera(p.global_position + Vector3(4.2, 0.6, 1.6), p.global_position + Vector3(0, 0, 1.6), 55.0)
+			await _shot("%s/water_on_fire_%s.png" % [out_dir, mode])
+			player_camera()
+		await ticks(60)
+		if not headless:
+			for i in 3:
+				await _shot("%s/water_on_fire_%s_play%d.png" % [out_dir, mode, i])
+				await ticks(5)
+		await ticks(60)
+		var b: float = p.velocity.length()
+		var k: float = p.el.draught
+		made.map(func(x): x.queue_free())
+		await ticks(120)
+		fly[mode] = [a, b, p.velocity.length(), k]
+		release_all()
+	p.infinite_energy = false
+	var full: float = fly.dry[1]
+	_check("water", "flying through it", absf(fly.water[1] / full - w) < 0.08 and absf(fly.water[2] / full - 1.0) < 0.05,
+		"speed after 0.5 s / top / 2 s after it ends: dry %.1f %.1f %.1f, water %.1f %.1f %.1f" % (fly.dry.slice(0, 3) + fly.water.slice(0, 3)))
+	_check("water", "wind and water multiply", is_equal_approx(fly.both[3], w * 1.3) and absf(fly.both[1] / full - w * 1.3) < 0.08,
+		"x%.3f, top %.1f" % [fly.both[3], fly.both[1]])
 
 
 ## d2: wind feeds the flames (or blows them down): the real volumes, then a long placed gust to

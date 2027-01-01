@@ -2,6 +2,7 @@ extends RefCounted
 ## Shared pieces of the water kit's look: shader cache, one-shot splash rings, steam, geyser.
 
 const Fx = preload("res://scripts/fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const DIR := "res://scripts/looks/water/"
 
 static var _shaders := {}
@@ -11,7 +12,7 @@ static var _meshes := {}
 static func shader(name: String) -> Shader:
 	if not _shaders.has(name):
 		_shaders[name] = load(DIR + name + ".gdshader")
-	return _shaders[name]
+	return Worn.shader(_shaders[name])
 
 
 static func material(name: String, params := {}) -> ShaderMaterial:
@@ -72,6 +73,8 @@ static func _fx_node(root: Node, mesh: Mesh, mat: Material) -> MeshInstance3D:
 
 ## Drawn splash ring lying on a surface; grows to `radius` and breaks up.
 static func ring(root: Node, pos: Vector3, normal: Vector3, radius: float, life := 0.4, delay := 0.0) -> void:
+	if Worn.effect("water:ring", root, null, [pos, normal, radius, life, delay]):
+		return
 	var mat := material("ring", {"t": 0.0, "seed": randf() * 20.0})
 	var mi := _fx_node(root, flat_quad(), mat)
 	mi.global_transform = Transform3D(Fx.basis_from_up(normal).scaled(Vector3.ONE * radius * 2.0), pos + normal * 0.05)

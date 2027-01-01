@@ -6,6 +6,7 @@ const UpdraftScript = preload("res://scripts/updraft.gd")
 const NetHook = preload("res://scripts/net/hook.gd")   # multiplayer bridge; does nothing in solo play
 const Drape = preload("res://scripts/looks/drape.gd")
 const Gusts = preload("res://scripts/gusts.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 
 const COLORS := {
 	"earth": Color(0.56, 0.41, 0.26),
@@ -62,8 +63,15 @@ static func build_visual(s: Node3D, element: String, kind: String, size: Vector3
 	var v := Node3D.new()
 	v.name = "Visual"
 	s.add_child(v)
+	# A piece is drawn in its builder's skin, now and whenever it is redrawn.
+	var was = Worn.cur
+	Worn.cur = Worn.for_piece(s, element)
 	var look = look_for(element)
-	if look != null and look.has_method("structure_visual") and look.structure_visual(v, s, kind, size):
+	var drawn: bool = look != null and look.has_method("structure_visual") and look.structure_visual(v, s, kind, size)
+	if drawn:
+		Worn.made(element + ":" + kind, v)
+	Worn.cur = was
+	if drawn:
 		return
 	var mi := MeshInstance3D.new()
 	if kind in ["sheet", "puddle", "disc", "updraft"]:

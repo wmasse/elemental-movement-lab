@@ -172,7 +172,7 @@ def build():
         g = gap(z)
         a = pi / 2 + g + (2 * pi - 2 * g) * u
         return TS.hit(a, z, 0.014 + 0.004 * sin(pi * v))
-    tun = Part("tunic", w_torso(), line=0.6)
+    tun = Part("tunic", w_torso(), line=0.6, paint=H.paint_folds(6, 0.2, ztop=1.42, zbot=0.95, phase=0.3))
     sheet(tun, tunic_fn, 34, 12, "tunic", "cowl", "wrap", 0.014, V(0, 0, 1.3), relax=1)
     for side in (0.0, 1.0):
         pts = [tunic_fn(side, v / 10.0) + V(0, 0.004, 0) for v in range(11)]
@@ -251,12 +251,24 @@ def build():
     # flight goggles: big round lenses in leather rims, a glint on each
     gog = Part("goggles", "head", line=0.4, scale=(J_HEAD, HEAD_SCALE))
     marks = Part("face_marks", "head", line=0.0, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
+    def hs(p):
+        return J_HEAD + (p - J_HEAD) * HEAD_SCALE
+
+    # The face acts (scripts/characters/face.gd): each dark lens is on its own bone and closes
+    # like a shutter inside its rim, a small feather brow sits over each, the lower beak opens.
     for sx in (1, -1):
         c = on_face(0.012)(sx * 0.046, 0.022, 0.0)
         n = V(sx * 0.32, 1, 0.05).normalized()
+        etag = "R" if sx > 0 else "L"
         stud(gog, c, 0.042, "strap", fwd=n, h=0.018)
-        stud(marks, c + n * 0.012, 0.032, "eye", fwd=n, h=0.008)
-        stud(marks, c + n * 0.019 + V(sx * 0.008, 0, 0.012), 0.009, "scarf", fwd=n, h=0.003)
+        Rig.bone("eye_" + etag, hs(c + n * 0.012), "head")
+        ep = Part("face_eye_" + etag, "eye_" + etag, line=0.0, ao=0.2, scale=(J_HEAD, HEAD_SCALE))
+        stud(ep, c + n * 0.012, 0.032, "eye", fwd=n, h=0.008)
+        stud(ep, c + n * 0.019 + V(sx * 0.008, 0, 0.012), 0.009, "scarf", fwd=n, h=0.003)
+        Rig.bone("brow_" + etag, hs(on_face(0.02)(sx * 0.05, 0.07, 0.0)), "head")
+        bp = Part("face_brow_" + etag, "brow_" + etag, line=0.35, hard=0.002, scale=(J_HEAD, HEAD_SCALE))
+        bq = [(0.012, 0.060), (0.020, 0.076), (0.094, 0.082), (0.102, 0.066), (0.05, 0.062)]
+        plate(bp, [(sx * x, z) for x, z in (bq if sx > 0 else bq[::-1])], on_face(0.022), 0.011, "tunic", cuts=1)
         pts = [on_face(0.016)(sx * x, 0.022 - 0.02 * (x - 0.08) / 0.03, 0.0) for x in (0.08, 0.095, 0.108)]
         tube(gog, pts, [0.012, 0.012, 0.011], "strap", sides=6, steps=1, flat=0.5)
     # the beak: long, saffron, hooked down
@@ -266,6 +278,10 @@ def build():
     Loft([(B0 + V(0, -0.02, 0.0), 0.034, 0.03), (B0 + V(0, 0.02, -0.004), 0.03, 0.028), (B0 + V(0, 0.065 * bk, -0.022), 0.02, 0.02),
           (B0 + V(0, 0.105 * bk, -0.055), 0.01, 0.011), (B0 + V(0, 0.118 * bk, -0.085), 0.002, 0.002)],
          ref=V(0, 0, 1)).build(beak, "accent", sides=8, steps=3)
+    Rig.bone("jaw", hs(B0 + V(0, 0.0, -0.014)), "head")
+    jaw = Part("beak_lower", "jaw", line=0.45, scale=(J_HEAD, HEAD_SCALE), sharp=60.0)
+    Loft([(B0 + V(0, -0.015, -0.018), 0.024, 0.012), (B0 + V(0, 0.022, -0.022), 0.022, 0.012), (B0 + V(0, 0.06 * bk, -0.038), 0.013, 0.008),
+          (B0 + V(0, 0.09 * bk, -0.058), 0.002, 0.002)], ref=V(0, 0, 1)).build(jaw, "accent", sides=8, steps=3)
     # cheek feathers painted on the mask
     for sx in (1, -1):
         for k in range(2):
@@ -310,23 +326,21 @@ def build():
         def sleeve_fn(u, v, X=X, sx=sx):
             a = 2 * pi * u
             pk = abs(sin(a * 2.5 + 0.4)) ** 0.8
-            r = lerp(0.05, 0.128, v ** 1.3)
+            r = lerp(0.041, 0.128, v ** 1.15)            # starts inside the arm, under the band: no open mouth at the top
             back = 0.5 - 0.5 * sin(a)
-            z = lerp(1.25, 1.03 - 0.07 * back, v) + 0.045 * v * (1 - pk)
+            z = lerp(1.268, 1.03 - 0.07 * back, v) + 0.045 * v * (1 - pk)
             return V(X + r * cos(a), r * 1.1 * sin(a) - 0.02 * v, z)
         def sleeve_w(co, tag=tag):
-            up = smooth(1.15, 1.22, co.z)                 # the top of the bell rides the upper arm
+            up = smooth(1.15, 1.24, co.z)                 # the top of the bell rides the upper arm
             hem = 0.85 * smooth(1.16, 1.05, co.z)
             return {"upper_arm_" + tag: up, "forearm_" + tag: (1 - up) * (1 - hem), "sleeve_" + tag: (1 - up) * hem}
-        sl = Part("sleeve_" + tag, sleeve_w, line=0.6, ao=0.6)
-        sheet(sl, sleeve_fn, 20, 6, "tunic", "cowl", "wrap", 0.013, V(X, 0, 1.12), closed_u=True,
+        sl = Part("sleeve_" + tag, sleeve_w, line=0.6, ao=0.6, paint=H.paint_add(
+            H.paint_folds(5, 0.22, ztop=1.24, zbot=1.02, centre=V(X, 0, 0), phase=0.7), lambda co: 0.16 * smooth(1.12, 1.24, co.z)))
+        sheet(sl, sleeve_fn, 20, 8, "tunic", "cowl", "wrap", 0.013, V(X, 0, 1.12), closed_u=True,
               mat_fn=lambda u, v: "feather" if v > 0.8 else None)
         H.loft_band(arm_p, Loft([vk(1.27, 0.052, 0.056, x=X), vk(1.23, 0.05, 0.054, x=X)]), 1.238, 1.262, "accent", th=0.008, sides=14, off=0.002)
 
-        hcl = Clay(voxel=0.0045, smooth_iters=3, tris=2000)
-        hj = H.hand(hcl, WR, sx, "under", "under", scale=HAND_SCALE, curl=0.3, thick=0.95)
-        hand_p = Part("hand_" + tag, "hand_" + tag, line=0.4)
-        hcl.into(hand_p)
+        hj, hand_p = H.hand2(tag, WR, sx, "under", "under", scale=HAND_SCALE, curl=0.1, thick=0.9, line=0.4, length=1.1)
 
     # ======================================================== LEGS
     H.group("legs")

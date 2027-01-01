@@ -68,6 +68,7 @@ func _update(dt: float) -> void:
 		_param("height", _height * (1.0 - 0.3 * x * x))
 		_param("radius", 0.62)
 	_param("dissolve", dissolve)
+	load("res://scripts/waters.gd").mark(self, base, base + Vector3.UP * _height, 1.2)   # it dims a fire player's flames
 
 	if not is_instance_valid(drops):
 		return

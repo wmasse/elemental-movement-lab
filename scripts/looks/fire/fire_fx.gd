@@ -14,6 +14,7 @@ const AirFx = preload("res://scripts/looks/air/air_fx.gd")
 ## Otherwise the single hand_position() is mirrored across the body, and feet are estimated.
 
 const Fx = preload("res://scripts/fx.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const FlameShader = preload("res://scripts/looks/fire/flame.gdshader")
 const HaloShader = preload("res://scripts/looks/fire/halo.gdshader")
 const FireballShader = preload("res://scripts/looks/fire/fireball.gdshader")
@@ -23,19 +24,45 @@ const LinesShader = preload("res://scripts/looks/fire/speedlines.gdshader")
 const RippleShader = preload("res://scripts/looks/fire/ripple.gdshader")
 
 # ---- palette: classic ember with magenta plasma ----
-const CORE_A := Color(1.0, 0.97, 0.80)
-const CORE_B := Color(1.0, 0.84, 0.30)
-const BODY_A := Color(1.0, 0.60, 0.10)
-const BODY_B := Color(0.97, 0.30, 0.09)
-const PLASMA_A := Color(0.96, 0.17, 0.52)
-const PLASMA_B := Color(0.52, 0.10, 0.72)
-# Starved flame: everything slides toward a dull red.
-const LOW_CORE_A := Color(1.0, 0.62, 0.18)
-const LOW_CORE_B := Color(0.95, 0.36, 0.10)
-const LOW_BODY_A := Color(0.86, 0.20, 0.08)
-const LOW_BODY_B := Color(0.62, 0.08, 0.08)
-const LOW_PLASMA_A := Color(0.52, 0.07, 0.16)
-const LOW_PLASMA_B := Color(0.33, 0.05, 0.20)
+# (the constants are the normal look; setup() gives a skin's colours to the variables below)
+const COLORS := {
+	"CORE_A": Color(1.0, 0.97, 0.80), "CORE_B": Color(1.0, 0.84, 0.30),
+	"BODY_A": Color(1.0, 0.60, 0.10), "BODY_B": Color(0.97, 0.30, 0.09),
+	"PLASMA_A": Color(0.96, 0.17, 0.52), "PLASMA_B": Color(0.52, 0.10, 0.72),
+	# Starved flame: everything slides toward a dull red.
+	"LOW_CORE_A": Color(1.0, 0.62, 0.18), "LOW_CORE_B": Color(0.95, 0.36, 0.10),
+	"LOW_BODY_A": Color(0.86, 0.20, 0.08), "LOW_BODY_B": Color(0.62, 0.08, 0.08),
+	"LOW_PLASMA_A": Color(0.52, 0.07, 0.16), "LOW_PLASMA_B": Color(0.33, 0.05, 0.20),
+	"RING_A": Color(0.96, 0.17, 0.52), "RING_B": Color(0.974, 0.4605, 0.688),
+	"HOOP_A": Color(1.0, 0.60, 0.10), "HOOP_B": Color(1.0, 0.84, 0.30), "HOOP_C": Color(1.0, 0.97, 0.80),
+	"FAN_A": Color(1.0, 0.97, 0.80), "FAN_B": Color(1.0, 0.60, 0.10),      # what a fanned flame brightens towards
+	"HALO": Color(1.0, 0.42, 0.25), "HALO_LOW": Color(0.8, 0.12, 0.1),
+	"FLASH_IGNITE": Color(1.0, 0.78, 0.4), "FLASH_BURN": Color(1.0, 0.7, 0.45), "FLASH_BLAST": Color(1.0, 0.86, 0.6),
+}
+var CORE_A: Color
+var CORE_B: Color
+var BODY_A: Color
+var BODY_B: Color
+var PLASMA_A: Color
+var PLASMA_B: Color
+var LOW_CORE_A: Color
+var LOW_CORE_B: Color
+var LOW_BODY_A: Color
+var LOW_BODY_B: Color
+var LOW_PLASMA_A: Color
+var LOW_PLASMA_B: Color
+var RING_A: Color
+var RING_B: Color
+var HOOP_A: Color
+var HOOP_B: Color
+var HOOP_C: Color
+var FAN_A: Color
+var FAN_B: Color
+var HALO: Color
+var HALO_LOW: Color
+var FLASH_IGNITE: Color
+var FLASH_BURN: Color
+var FLASH_BLAST: Color
 
 const FLAME_LEN := 3.3
 const FLAME_RADIUS := 0.36
@@ -54,11 +81,15 @@ static var _plane: PlaneMesh
 
 var p
 var kit
+var skin = null               # its look (worn.gd), null = the normal flames
 var _em: Array = []
 var _wind := Vector3.ZERO     # the wind this player is in (gusts.gd); looked up here too, so copies of
 var _wind_t := 0.0            # other players show it without being told
 var _wisp_t := 0.0
 var _wind_hold := 0.0         # fanned flames burn on this long after the gust (fire.gd air_linger)
+var _wet_left := 0.0          # s the flames stay low after water (waters.gd, fire.gd water_linger)
+var _wet := 0.0               # 0..1: how far it has put them down
+var _steam_t := 0.0
 var _gust := 0.0              # 0..1: how far the flames have taken to it
 var _t := 0.0
 var _kick := 0.0
@@ -83,6 +114,8 @@ var _ripple_amt := 0.0
 func setup(player, k) -> void:
 	p = player
 	kit = k
+	skin = Worn.of(p)
+	Worn.recolour(self, COLORS, skin)
 	top_level = true
 	add_to_group("burning")
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -91,16 +124,17 @@ func setup(player, k) -> void:
 		_em.append(_make_emitter(i))
 
 	_trail_mesh = ImmediateMesh.new()
-	_trail_mi = _mesh_node(_trail_mesh, _mat(TrailShader, {}), 0)
+	_trail_mi = _mesh_node(_trail_mesh, _mat(_sh(TrailShader), {}), 0)
 	_trail_mi.extra_cull_margin = 1000.0
 
-	_lines_mat = _mat(LinesShader, {"amount": 0.0})
+	_lines_mat = _mat(_sh(LinesShader), {"amount": 0.0})
 	_lines_mi = _mesh_node(_tube, _lines_mat, 4)
 	_lines_mi.visible = false
 
-	_ripple_mat = _mat(RippleShader, {"amount": 0.0})
+	_ripple_mat = _mat(_sh(RippleShader), {"amount": 0.0})
 	_ripple_mi = _mesh_node(_plane, _ripple_mat, 0)
 	_ripple_mi.visible = false
+	Worn.made("fire:kit", self, skin)
 
 
 # ---------------------------------------------------------------- building blocks
@@ -160,6 +194,10 @@ static func _mat(shader: Shader, params: Dictionary, priority := 0) -> ShaderMat
 	return m
 
 
+func _sh(shader: Shader) -> Shader:
+	return Worn.shader(shader, skin)
+
+
 func _mesh_node(mesh: Mesh, mat: Material, priority := 0, parent: Node = null) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -179,14 +217,14 @@ func _make_emitter(i: int) -> Dictionary:
 	var mats := []
 	for li in LAYERS.size():
 		var L: Dictionary = LAYERS[li]
-		var m := _mat(FlameShader, {
+		var m := _mat(_sh(FlameShader), {
 			"seed": float(i) * 1.37 + float(li) * 0.61 + 0.3,
 			"lobes": L.lobes, "twist": L.twist if i % 2 == 0 else -L.twist, "base_len": L.base, "soft": L.soft,
 			"split": L.split, "alpha": L.alpha, "speed": L.speed, "licks": L.licks,
 		})
 		_mesh_node(_tube, m, li + 1, root)
 		mats.append(m)
-	var hm := _mat(HaloShader, {"col": Color(1.0, 0.42, 0.25), "intensity": 0.0})
+	var hm := _mat(_sh(HaloShader), {"col": HALO, "intensity": 0.0})
 	var halo := _mesh_node(_quad, hm, 0)
 	halo.visible = false
 	return {"root": root, "mats": mats, "halo": halo, "halo_mat": hm, "pw": 0.0,
@@ -269,10 +307,17 @@ func update(delta: float) -> void:
 			_wind_hold = kit.air_linger if kit.air_mode == "fan" else 0.0
 		elif _wind_hold <= 0.0:
 			_wind = Vector3.ZERO
+		if kit.Waters.on(p) != "":
+			if _wet_left <= 0.0:
+				_steam_t = 0.0          # the first touch always hisses
+				_hiss(true)
+			_wet_left = kit.water_linger
 	_wind_hold -= delta
+	_wet_left -= delta
+	_wet = lerpf(_wet, 1.0 if _wet_left > 0.0 else 0.0, 1.0 - exp(-14.0 * delta))
 	_gust = lerpf(_gust, 1.0 if _wind != Vector3.ZERO else 0.0, 1.0 - exp(-14.0 * delta))
 	var fan: float = _gust if kit.air_mode == "fan" else 0.0
-	var dim: float = _gust - fan
+	var dim: float = maxf(_gust - fan, _wet)
 	low = maxf(low, dim * 0.75)     # blown down: small, dark red
 
 	var jet_on: bool = kit.jet_time > 0.0
@@ -376,12 +421,17 @@ func update(delta: float) -> void:
 			m.set_shader_parameter("len", FLAME_LEN * esize * L.l * (1.0 + 0.28 * fan + 0.1 * fan * sin(_t * 31.0 + i * 2.0) - 0.45 * dim))
 			m.set_shader_parameter("radius", rad * L.r)
 			m.set_shader_parameter("bend", bend)
-			m.set_shader_parameter("col_a", cols[li][0].lerp(CORE_A, 0.3 * fan))
-			m.set_shader_parameter("col_b", cols[li][1].lerp(BODY_A, 0.3 * fan))
+			m.set_shader_parameter("col_a", cols[li][0].lerp(FAN_A, 0.3 * fan))
+			m.set_shader_parameter("col_b", cols[li][1].lerp(FAN_B, 0.3 * fan))
 		halo.visible = true
 		halo.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (1.5 + 1.3 * minf(pw, 1.6)) * esize * (1.0 + 0.3 * fan)), pts[i] + e.dir * 0.25)
 		e.halo_mat.set_shader_parameter("intensity", (0.22 + 0.2 * minf(pw, 1.5) + (_kick * 0.5 if i < 2 else 0.0)) * (1.0 - low * 0.6))
-		e.halo_mat.set_shader_parameter("col", Color(1.0, 0.42, 0.25).lerp(Color(0.8, 0.12, 0.1), low))
+		e.halo_mat.set_shader_parameter("col", HALO.lerp(HALO_LOW, low))
+
+	# water on the flames: they steam for as long as they burn in it
+	_steam_t -= delta
+	if _wet_left > 0.0 and any > 0.2 and _steam_t <= 0.0:
+		_hiss(false)
 
 	# streaming: strokes of the wind itself drawn in along the flames
 	_wisp_t -= delta
@@ -396,6 +446,22 @@ func update(delta: float) -> void:
 	_update_hoops(delta, burn_on, centre)
 	_update_lines(delta, burn_on, jet_on, centre)
 	_update_ripple(delta, hover_on and not burn_on, centre)
+
+
+## Steam off the flames. The puffs travel with the player and are gone before the chase camera
+## reaches them; only at walking pace there is a big cloud round the feet.
+func _hiss(first: bool) -> void:
+	_steam_t = 0.07
+	var v: Vector3 = p.velocity
+	if first and v.length() < 8.0:
+		load("res://scripts/looks/water/water_fx.gd").steam(get_parent(), p.visual_position() + Vector3.DOWN * 0.8, 0.9)
+	var puffs = load("res://scripts/looks/ice/ice_fx.gd").get_inst()
+	var pts := _points()
+	for i in (8 if first else 2):
+		var out := Vector3(randf_range(-1, 1), randf_range(-0.3, 1), randf_range(-1, 1))
+		puffs.emit(puffs.PUFF, pts[randi() % 4] + out * 0.15, v * 0.93 + out * 1.2 + Vector3.UP * 1.6,
+			randf_range(0.3, 0.5), 0.12, randf_range(0.4, 0.7), 0.0, 1.0, randf_range(-1.5, 1.5), Vector3.ZERO, 1.0)
+	load("res://scripts/looks/reactions.gd")._sound(get_parent(), "steam_hiss", p.global_position, 0.4, -8.0)
 
 
 ## Water lands at `pos`: the fire trailing there goes out, flames in it gutter for a moment.
@@ -426,7 +492,7 @@ func _update_trail(delta: float, any: float, centre: Vector3, burn_on: bool) -> 
 	if not _pts.is_empty() and _pts[-1].pos.distance_to(centre) > 5.0 + p.velocity.length() * 0.2:
 		_trail_on = false
 	var life := 1.7 if burn_on else 1.15
-	var width := (0.62 if burn_on else 0.34) * (1.0 + 0.9 * (_gust if kit.air_mode == "fan" else -0.6 * _gust))
+	var width := (0.62 if burn_on else 0.34) * (1.0 + 0.9 * (_gust if kit.air_mode == "fan" else -0.6 * _gust)) * (1.0 - 0.5 * _wet)
 	if on:
 		if not _trail_on or _pts.size() < 2:
 			_pts.append({"pos": centre, "age": 0.0, "life": life, "w": width, "brk": true})
@@ -515,7 +581,7 @@ func _update_hoops(delta: float, burn_on: bool, centre: Vector3) -> void:
 	if _hoop_t <= 0.0:
 		_hoop_t = 0.13
 		var axis: Vector3 = kit.burn_dir
-		_ring(centre - axis * 1.2, axis, 0.75, 2.5, 0.5, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.22, 0.03)
+		_ring(centre - axis * 1.2, axis, 0.75, 2.5, 0.5, RING_A, RING_B, 0.22, 0.03)
 
 
 func _update_lines(delta: float, burn_on: bool, jet_on: bool, centre: Vector3) -> void:
@@ -562,7 +628,7 @@ func _update_ripple(delta: float, hover_on: bool, centre: Vector3) -> void:
 ## Expanding hoop. `axis` is the direction it faces; radius grows r0 -> r1 over `dur`.
 func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: Color, col2: Color,
 		gaps := 0.0, thin_end := 0.03, priority := 4) -> void:
-	var m := _mat(RingShader, {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
+	var m := _mat(_sh(RingShader), {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
 	var mi := _mesh_node(_torus, m, priority)
 	var bs := Fx.basis_from_up(axis.normalized())
 	mi.global_transform = Transform3D(bs.scaled(Vector3.ONE * r0), pos)
@@ -577,7 +643,7 @@ func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: C
 
 ## Screen-facing flash with a drawn star. Brief on purpose.
 func _flash(pos: Vector3, size: float, dur: float, col: Color, star := 1.0) -> void:
-	var m := _mat(HaloShader, {"col": col, "intensity": 1.0, "star": star})
+	var m := _mat(_sh(HaloShader), {"col": col, "intensity": 1.0, "star": star})
 	var mi := _mesh_node(_quad, m, 6)
 	mi.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * size * 0.6), pos)
 	var tw := mi.create_tween()
@@ -597,7 +663,7 @@ func _dart(pos: Vector3, dir: Vector3, dist: float, dur: float, size: float) -> 
 	var shells := [[1.0, PLASMA_A, PLASMA_B, 0.05], [0.62, BODY_A, CORE_B, 0.0]]
 	for i in 2:
 		var sh: Array = shells[i]
-		var m := _mat(FlameShader, {"seed": randf() * 9.0, "lobes": 3.0, "twist": 0.5, "base_len": 0.5, "soft": sh[3],
+		var m := _mat(_sh(FlameShader), {"seed": randf() * 9.0, "lobes": 3.0, "twist": 0.5, "base_len": 0.5, "soft": sh[3],
 				"split": 0.55, "alpha": 1.0, "speed": 1.4, "licks": 0.0, "len": 1.9 * size * (1.0 if i == 0 else 0.8),
 				"radius": 0.24 * size * sh[0], "col_a": sh[1], "col_b": sh[2], "power": 1.0, "wobble": 0.2})
 		_mesh_node(_tube, m, 3 + i, root)
@@ -607,19 +673,25 @@ func _dart(pos: Vector3, dir: Vector3, dist: float, dur: float, size: float) -> 
 
 
 func _ignite(pos: Vector3, dir: Vector3) -> void:
-	_flash(pos, 2.6, 0.16, Color(1.0, 0.78, 0.4), 1.0)
-	_ring(pos - dir * 0.3, dir, 0.3, 1.5, 0.26, CORE_B, CORE_A, 0.0, 0.03)
+	if Worn.effect("fire:ignite", self, p, [pos, dir], skin):
+		return
+	_flash(pos, 2.6, 0.16, FLASH_IGNITE, 1.0)
+	_ring(pos - dir * 0.3, dir, 0.3, 1.5, 0.26, HOOP_B, HOOP_C, 0.0, 0.03)
 
 
 func _burn_start(pos: Vector3, dir: Vector3) -> void:
-	_flash(pos - dir * 0.6, 5.0, 0.2, Color(1.0, 0.7, 0.45), 1.0)
-	_ring(pos - dir * 0.8, dir, 0.6, 4.2, 0.42, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.035)
-	_ring(pos - dir * 1.6, dir, 0.4, 2.6, 0.5, BODY_A, CORE_B, 0.15, 0.03)
+	if Worn.effect("fire:burn", self, p, [pos, dir], skin):
+		return
+	_flash(pos - dir * 0.6, 5.0, 0.2, FLASH_BURN, 1.0)
+	_ring(pos - dir * 0.8, dir, 0.6, 4.2, 0.42, RING_A, RING_B, 0.0, 0.035)
+	_ring(pos - dir * 1.6, dir, 0.4, 2.6, 0.5, HOOP_A, HOOP_B, 0.15, 0.03)
 
 
 ## The Blast ability. `normal` is the surface it went off against, or ZERO in open air.
 func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 	_ensure_meshes()
+	if Worn.effect("fire:blast", self, p, [point, normal], skin):
+		return
 	_blast_n += 1
 	var seed := float(_blast_n) * 0.731 + randf()
 	var root := Node3D.new()
@@ -628,7 +700,7 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 	root.global_transform = Transform3D(Fx.basis_from_up(up).rotated(up, randf() * TAU), point + up * 0.25)
 
 	# Anticipation: one tight white-hot star, gone in a few frames.
-	_flash(point + up * 0.3, 7.0, 0.14, Color(1.0, 0.86, 0.6), 1.0)
+	_flash(point + up * 0.3, 7.0, 0.14, FLASH_BLAST, 1.0)
 
 	# Climax: three nested shells burst out fast and never quite stop; then each is eaten away,
 	# hottest first, so the magenta plasma is what lingers and curls.
@@ -642,7 +714,7 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 	tw.set_parallel(true)
 	for i in shells.size():
 		var s: Array = shells[i]
-		var m := _mat(FireballShader, {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
+		var m := _mat(_sh(FireballShader), {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
 				"erode": 0.0, "alpha": s[6], "rise": 0.0, "swirl": 0.0, "rim": s[7]})
 		var mi := _mesh_node(_sphere, m, 2 + i, root)
 		mi.scale = Vector3.ONE * s[0] * 0.25
@@ -665,5 +737,5 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 		_dart(point + up * 0.3 + d * 1.2, d, randf_range(4.2, 6.4), randf_range(0.62, 0.92), 0.75 + randf() * 0.5)
 
 	# Shock ring out to the 6 m edge of the blast, lying on the surface it hit.
-	_ring(point + up * 0.2, up, 1.0, 6.0, 0.42, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.04, 1)
-	_ring(point + up * 0.2, up, 0.6, 4.2, 0.5, BODY_A, CORE_B, 0.2, 0.03, 1)
+	_ring(point + up * 0.2, up, 1.0, 6.0, 0.42, RING_A, RING_B, 0.0, 0.04, 1)
+	_ring(point + up * 0.2, up, 0.6, 4.2, 0.5, HOOP_A, HOOP_B, 0.2, 0.03, 1)

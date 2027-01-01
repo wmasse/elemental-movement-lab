@@ -62,7 +62,7 @@ func _pct(v: float) -> String:
 
 func _row(title: String, kind: String, key: String, opts := {}) -> void:
 	var r = Row.new()
-	var tight := tab in [0, 3]
+	var tight := tab in [0, 1, 3]
 	var h := TIGHT_H if tight else ROW_H
 	r.position = Vector2(0, kit.px(_rows.size() * (h + (TIGHT_GAP if tight else ROW_GAP))))
 	r.size = Vector2(kit.px(width), kit.px(h))
@@ -121,6 +121,8 @@ func _fill(i: int) -> void:
 			_row("Frame rate limit", "choice", "fps_cap", {"values": Settings.FPS_CAPS, "names": caps})
 			_row("Graphics quality", "choice", "quality", {"values": Settings.QUALITIES,
 				"names": ["Low", "Medium", "High"]})
+			_row("Other players' skin effects", "choice", "skin_fx", {"values": ["full", "simple"],
+				"names": ["Full", "Simple"]})
 		2:
 			_row("Master volume", "slider", "vol_master", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})
 			_row("Effects volume", "slider", "vol_sfx", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})

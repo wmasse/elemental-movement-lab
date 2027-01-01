@@ -2,8 +2,9 @@
 // `shader_type spatial;`, the render_mode line and the #defines for each variant
 // (W_ALPHA, W_VCOL, W_GRAD, W_GRAD_WORLD, W_TEX, W_LOCAL, W_FIG).
 // W_FIG = hero figures (tools/hero_lib.py meshes): vertex colour R is baked ambient occlusion,
-// which pools a darker wash in the folds and pulls them into the shadow band; plus an optional
-// hard highlight for glossy materials and a rim that follows the camera.
+// which pools a darker wash in the folds and pulls them into the shadow band; vertex colour B is
+// a painted wash (cloth folds, gradients: 1 = none); plus an optional hard highlight for glossy
+// materials, a dark reflection band for metal, and a rim that follows the camera.
 
 global uniform vec4 style_shadow_tint;   // colour (linear) that unlit areas are multiplied by
 global uniform vec4 style_horizon;
@@ -30,6 +31,8 @@ uniform float ao_band = 0.55;      // how far occlusion pushes a surface toward 
 uniform float gloss = 0.0;         // strength of the hard highlight (0 = matte cloth)
 uniform float gloss_size = 0.12;   // how wide the highlight is
 uniform vec4 gloss_color : source_color = vec4(1.0);
+uniform float paint_depth = 0.85;  // how dark the painted wash (vertex colour B) goes
+uniform float metal = 0.0;         // polished metal: a dark band turning away from the eye, a bright edge
 uniform float cam_rim = 0.0;       // rim on the upper edges as seen from the camera
 uniform vec4 cam_rim_color : source_color = vec4(1.0);
 varying float v_ao;
@@ -88,6 +91,14 @@ void fragment() {
 #ifdef W_FIG
 	v_ao = COLOR.r;
 	col *= mix(vec3(1.0), style_shadow_tint.rgb * vec3(0.78, 0.74, 0.86), (1.0 - v_ao) * ao_depth);
+	// painted wash: a second, darker and slightly richer layer of the same pigment
+	float w_paint = (1.0 - COLOR.b) * paint_depth;
+	col *= mix(vec3(1.0), style_shadow_tint.rgb * vec3(0.92, 0.84, 0.9), w_paint);
+	float w_fr = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	if (metal > 0.0) {
+		float band = smoothstep(0.30, 0.36, w_fr) * (1.0 - smoothstep(0.60, 0.66, w_fr));
+		col *= 1.0 - 0.34 * metal * band;
+	}
 #endif
 
 	// Wash variation ("pigment turbulence"): broad pooled patches plus a finer mottle.
@@ -109,6 +120,7 @@ void fragment() {
 	float c_fr = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float c_up = smoothstep(-0.15, 0.55, NORMAL.y + NORMAL.x * 0.25);
 	em += cam_rim_color.rgb * (cam_rim * smoothstep(0.62, 0.76, c_fr) * c_up * v_ao);
+	em += col * (metal * 0.55 * smoothstep(0.74, 0.8, c_fr) * c_up);
 #endif
 	EMISSION = em;
 

@@ -6,6 +6,7 @@ extends Node
 ##   - menus:        every button that enters the scene tree
 
 const Table = preload("res://scripts/audio/sound_table.gd")
+const Worn = preload("res://scripts/skins/worn.gd")
 
 var split_delay := 0.12          # s after the gate chime before the ahead / behind cue
 var medal_delay := 0.9           # s after the finish before the medal
@@ -92,9 +93,14 @@ func _piece_built(s: Node) -> void:
 	if _is_ridge(s):
 		if audio.now() - _ridge_at >= ridge_gap:
 			_ridge_at = audio.now()
-			audio.play(Table.BUILT[key], s.global_position, ridge_db)
+			audio.play(_sound(Table.BUILT[key], s), s.global_position, ridge_db)
 	elif Table.BUILT.has(key):
-		audio.play(Table.BUILT[key], s.global_position)
+		audio.play(_sound(Table.BUILT[key], s), s.global_position)
+
+
+## A piece sounds like its builder's skin.
+func _sound(name: String, s: Node) -> String:
+	return Worn.sound(name, Worn.for_piece(s, String(s.get("element")) if s.get("element") != null else "air"))
 
 
 ## A piece of the wall Stone Tide leaves behind: the only built earth that has a lifetime.
@@ -126,10 +132,10 @@ func _piece_broken(melted: bool, s: Node) -> void:
 	if how == "fade" and _is_ridge(s):
 		if audio.now() - _ridge_gone_at >= ridge_gone_gap:
 			_ridge_gone_at = audio.now()
-			audio.play(Table.BROKEN[key], s.global_position, ridge_gone_db)
+			audio.play(_sound(Table.BROKEN[key], s), s.global_position, ridge_gone_db)
 		return
 	if Table.BROKEN.has(key):
-		audio.play(Table.BROKEN[key], s.global_position)
+		audio.play(_sound(Table.BROKEN[key], s), s.global_position)
 
 
 ## A puddle that freezes gets a new "Visual" child and becomes ice (structure.gd, freeze()).

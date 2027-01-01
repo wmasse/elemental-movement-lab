@@ -21,6 +21,7 @@ extends Node
 ## Everything here is checked (it comes from another machine), does nothing in solo play, and
 ## every node it makes is a child of the remote body, so it can never outlive that player.
 
+const Worn = preload("res://scripts/skins/worn.gd")
 const BASE_PATH := "res://scripts/ultimates/%s.gd"
 const NetHook = preload("res://scripts/net/hook.gd")
 const HOST_NAME := "UltMirror"
@@ -96,6 +97,7 @@ static func tick(delta: float) -> void:
 		if is_instance_valid(body) and body.el != null and body.visible:
 			var info := _info(body.el_name)
 			if info[2]:
+				Worn.act(body)
 				info[0].mirror(body, delta)
 
 
@@ -146,6 +148,7 @@ const JUMP_SPEED := 70.0           # m/s: faster than any ult moves a body (tele
 func begin(script, seconds: float) -> void:
 	_last = body.global_position
 	_last_usec = Time.get_ticks_usec()
+	Worn.act(body)
 	ult = script.new()
 	ult.p = body
 	ult.sys = null
@@ -172,6 +175,7 @@ func stop(clean: bool) -> void:
 func _physics_process(delta: float) -> void:
 	if ult == null or ending:
 		return
+	Worn.act(body)
 	ult.elapsed += delta
 	ult.time_left -= delta
 	ult.physics(delta)
@@ -195,6 +199,7 @@ func _process(delta: float) -> void:
 	if body.el_name != el_name or moved > 12.0 + maxf(vel.length(), JUMP_SPEED) * real * 2.0:
 		stop(false)
 		return
+	Worn.act(body)
 	ult.frame(delta)
 	if ending:
 		if not ult.lingering():

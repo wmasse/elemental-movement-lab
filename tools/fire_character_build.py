@@ -102,7 +102,8 @@ def build():
         a = pi / 2 + g + (2 * pi - 2 * g) * u
         return TS.hit(a, z, 0.017 + 0.006 * sin(pi * v))
 
-    coat = Part("coat", w_torso(), line=0.6)
+    coat = Part("coat", w_torso(), line=0.6, paint=H.paint_add(
+        H.paint_folds(7, 0.26, ztop=1.42, zbot=1.06, phase=0.6), lambda co: 0.22 * smooth(1.16, 1.07, co.z)))
     sheet(coat, jacket_fn, 36, 14, "ember", "red", "yellow", 0.016, V(0, 0, 1.3), relax=1)
     # lapels turned back: a long red blade each side, widest at the collarbone
     for sd in (1, -1):
@@ -222,18 +223,27 @@ def build():
 
     sheet(mask_p, mask_fn, 16, 14, "ivory", "soot", "ivory", 0.016, HC)
     feat = Part("mask_marks", "head", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
-    glow = Part("mask_eyes", "head", line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
-    for sx in (1, -1):
+    # The face acts (scripts/characters/face.gd): each burning eye, each gold brow blade and the
+    # grin are rigid pieces on their own bones, so they can narrow, widen, slant and open.
+    for sx, tag in ((1, "R"), (-1, "L")):
         eye = [(0.014, 0.012), (0.036, 0.048), (0.090, 0.064), (0.060, 0.022)]
         plate(feat, [(sx * x, z) for x, z in (eye if sx > 0 else eye[::-1])], on_face(0.0125), 0.003, "charcoal", cuts=1)
+        Rig.bone("eye_" + tag, hs(on_face(0.0155)(sx * 0.051, 0.036, 0.0)), "head")
+        glow = Part("mask_eye_" + tag, "eye_" + tag, line=0.0, ao=0.0, scale=(J_HEAD, HEAD_SCALE))
         pupil = [(0.034, 0.025), (0.045, 0.043), (0.070, 0.048), (0.054, 0.028)]
         plate(glow, [(sx * x, z) for x, z in (pupil if sx > 0 else pupil[::-1])], on_face(0.0155), 0.003, "yellow_hot", cuts=0)
+        Rig.bone("brow_" + tag, hs(on_face(0.014)(sx * 0.056, 0.068, 0.0)), "head")
+        bp = Part("mask_brow_" + tag, "brow_" + tag, line=0.3, hard=0.0015, scale=(J_HEAD, HEAD_SCALE))
+        brow = [(0.014, 0.049), (0.018, 0.068), (0.108, 0.100), (0.098, 0.078), (0.044, 0.061)]
+        plate(bp, [(sx * x, z) for x, z in (brow if sx > 0 else brow[::-1])], on_face(0.017), 0.013, "yellow", cuts=1)
         stripe = [(0.060, 0.004), (0.100, 0.016), (0.078, -0.058)]
         plate(feat, [(sx * x, z) for x, z in (stripe if sx > 0 else stripe[::-1])], on_face(0.0125), 0.003, "red", cuts=1)
     grin_low = [(-0.074, -0.04), (-0.052, -0.074), (-0.025, -0.095), (0.0, -0.102), (0.025, -0.095), (0.052, -0.074), (0.074, -0.04)]
     grin_up = [(0.054, -0.058), (0.041, -0.075), (0.027, -0.062), (0.0135, -0.083), (0.0, -0.068), (-0.0135, -0.083),
                (-0.027, -0.062), (-0.041, -0.075), (-0.054, -0.058)]
-    plate(feat, grin_low + grin_up, on_face(0.0125), 0.003, "charcoal", cuts=1)
+    Rig.bone("mouth", hs(on_face(0.0125)(0.0, -0.05, 0.0)), "head")      # the grin opens downward from here
+    grin = Part("mask_grin", "mouth", line=0.0, ao=0.3, scale=(J_HEAD, HEAD_SCALE))
+    plate(grin, grin_low + grin_up, on_face(0.0125), 0.003, "charcoal", cuts=1)
     # brow flame: a gold blaze up the forehead
     blaze = Part("mask_blaze", "head", line=0.3, hard=0.002, scale=(J_HEAD, HEAD_SCALE))
     plate(blaze, [(0.0, 0.066), (0.034, 0.1), (0.016, 0.125), (0.0, 0.185), (-0.016, 0.125), (-0.034, 0.1)],
@@ -319,7 +329,9 @@ def build():
         arm.loft([vk(1.31, 0.03, 0.03, x=X), vk(1.27, 0.05, 0.053, x=X), vk(1.20, 0.047, 0.05, x=X),
                   vk(1.13, 0.052, 0.055, x=X), vk(1.03, 0.042, 0.043, x=X), vk(0.955, 0.034, 0.036, x=X),
                   vk(0.93, 0.02, 0.02, x=X)], "charcoal", sides=14, steps=3)
-        arm_p = Part("arm_" + tag, w_arm, line=0.55)
+        # sleeve: a soft fold above the elbow band and in the crook of the elbow
+        arm_p = Part("arm_" + tag, w_arm, line=0.55, paint=lambda co: 0.3 * exp(-((co.z - 1.325) / 0.022) ** 2)
+                     + 0.26 * exp(-((co.z - 1.20) / 0.03) ** 2) * smooth(-0.02, 0.03, co.y) + 0.16 * smooth(1.05, 0.96, co.z))
         arm.into(arm_p)
         # the armhole seam: a rolled welt where the sleeve is set into the coat
         seam_n = V(sx * 0.86, 0, 0.5).normalized()
@@ -349,14 +361,7 @@ def build():
             Loft(keys).build(crack, m, sides=4, steps=1)
 
         # gauntlet hand: soot leather, ember knuckle guard, the nozzle glowing in the palm
-        hc = Clay(voxel=0.0045, smooth_iters=3, tris=2600)
-        hj = H.hand(hc, WR, sx, "soot", "soot", scale=HAND_SCALE, curl=0.3, thick=1.08)
-        Rig.bone("fingers_a_" + tag, hj["knuckle"], "hand_" + tag)
-        Rig.bone("fingers_b_" + tag, hj["mid"], "fingers_a_" + tag)
-        Rig.bone("thumb_a_" + tag, hj["thumb_a"], "hand_" + tag)
-        Rig.bone("thumb_b_" + tag, hj["thumb_b"], "thumb_a_" + tag)
-        hand_p = Part("hand_" + tag, H.w_hand(tag, hj, sx), line=0.4)
-        hc.into(hand_p)
+        hj, hand_p = H.hand2(tag, WR, sx, "soot", "soot", scale=HAND_SCALE, curl=0.12, thick=1.04, line=0.4)
         hard = Part("handguard_" + tag, "hand_" + tag, line=0.35, hard=0.002)
         kg = hj["knuckle"] + V(sx * 0.02 * HAND_SCALE, 0, 0.04 * HAND_SCALE)
         hard.merge(H.ball_bm(kg, 0.044 * HAND_SCALE, "ember", squash=(0.28, 1.12, 0.9), sides=8))
@@ -381,7 +386,9 @@ def build():
         leg.loft([vk(0.475, 0.04, 0.04, x=X), vk(0.45, 0.08, 0.08, 0.086, x=X), vk(0.36, 0.078, 0.072, 0.098, x=X),
                   vk(0.24, 0.064, 0.062, 0.074, x=X), vk(0.13, 0.054, 0.058, 0.058, x=X), vk(0.07, 0.05, 0.05, x=X)],
                  "soot", sides=16, steps=4)
-        leg_p = Part("leg_" + tag, w_leg, line=0.6)
+        leg_p = Part("leg_" + tag, w_leg, line=0.6, paint=lambda co, X=X, sx=sx: 0.24 * exp(-((co.z - 0.52) / 0.035) ** 2)
+                     * smooth(0.02, -0.03, co.y) + 0.2 * smooth(0.02, -0.05, (co.x - X) * sx) * smooth(0.5, 0.9, co.z)
+                     + 0.2 * exp(-((co.z - 0.30) / 0.03) ** 2) * smooth(-0.02, 0.03, co.y))
         leg.into(leg_p)
         if sx < 0:      # one garter of magenta on the left thigh, for asymmetry
             GL = Loft([vk(0.80, 0.09, 0.1, 0.096, x=X + sx * 0.002), vk(0.72, 0.08, 0.088, 0.086, x=X)])

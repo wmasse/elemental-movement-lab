@@ -4,6 +4,7 @@ extends RefCounted
 ## variants so building a piece costs nothing after the first few.
 
 const Style = preload("res://scripts/style/style.gd")
+const Worn = preload("res://scripts/skins/worn.gd")      # the skin these effects wear
 const ROCK_SHADER := "res://scripts/looks/earth/earth_rock.gdshader"
 
 const VARIANTS := 6
@@ -21,23 +22,26 @@ const PALETTE := [
 # shader draws: a whole sage column read as a wrong, green piece.
 
 static var _cache := {}
-static var _material: ShaderMaterial
+static var _materials := {}      # skin (worn.gd) -> ShaderMaterial
 
 
 static func material() -> ShaderMaterial:
-	if _material == null:
+	var skin := Worn.tag()
+	if not _materials.has(skin):
 		# The rock shader reads the style's global uniforms (shadow tint, ink colour);
 		# asking Style for any wash makes sure they exist before the shader compiles.
 		Style.wash(Color.WHITE)
-		_material = ShaderMaterial.new()
-		_material.shader = load(ROCK_SHADER)
-	return _material
+		var m := ShaderMaterial.new()
+		m.shader = Worn.shader(ROCK_SHADER)
+		_materials[skin] = m
+	return _materials[skin]
 
 
 static func pillar_mesh(size: Vector3, variant: int) -> ArrayMesh:
-	var key := "p%s_%d" % [size, variant % VARIANTS]
+	var key := "%sp%s_%d" % [Worn.tag(), size, variant % VARIANTS]
 	if not _cache.has(key):
-		_cache[key] = _build_pillar(size, 1000 + variant % VARIANTS)
+		var own := Worn.mesh("earth_pillar", size, variant % VARIANTS) as ArrayMesh
+		_cache[key] = own if own != null else _build_pillar(size, 1000 + variant % VARIANTS)
 	return _cache[key]
 
 
@@ -45,9 +49,10 @@ static func pillar_mesh(size: Vector3, variant: int) -> ArrayMesh:
 ## below the ramp's foot the columns reach (so they always stand on the ground under them).
 static func ramp_mesh(size: Vector3, up_local: Vector3, variant: int, base := 0.9) -> ArrayMesh:
 	base = clampf(snappedf(base, 0.5), 0.5, 40.0)
-	var key := "r%s_%s_%d_%.1f" % [size, up_local.snapped(Vector3.ONE * 0.02), variant % VARIANTS, base]
+	var key := "%sr%s_%s_%d_%.1f" % [Worn.tag(), size, up_local.snapped(Vector3.ONE * 0.02), variant % VARIANTS, base]
 	if not _cache.has(key):
-		_cache[key] = _build_ramp(size, up_local.normalized(), 2000 + variant % VARIANTS, base)
+		var own: ArrayMesh = Worn.cur.ramp_mesh(size, up_local.normalized(), base, variant % VARIANTS) if Worn.cur != null else null
+		_cache[key] = own if own != null else _build_ramp(size, up_local.normalized(), 2000 + variant % VARIANTS, base)
 	return _cache[key]
 
 
@@ -147,8 +152,9 @@ class Builder:
 
 static func _pick(rng: RandomNumberGenerator) -> Color:
 	var r := rng.randf()
-	var col: Color = PALETTE[0][0]
-	for e in PALETTE:
+	var palette: Array = Worn.value("PALETTE", PALETTE)
+	var col: Color = palette[0][0]
+	for e in palette:
 		r -= e[1]
 		if r <= 0.0:
 			col = e[0]
@@ -197,7 +203,7 @@ static func _build_pillar(size: Vector3, seed_value: int) -> ArrayMesh:
 		var p := Vector3(cos(a) * hx * 0.86, top_y - 1.1, sin(a) * hz * 0.86)
 		core.append(p)
 		core_b.append(Vector3(p.x, bot_y, p.z))
-	var ink := _lin(INK, 0.95)   # rises last, behind the columns
+	var ink := _lin(Worn.color("INK", INK), 0.95)   # rises last, behind the columns
 	b.prism(core, core_b, ink, ink, up, 0.0, 0.5, 2.0)
 
 	var cols := int(round(size.x / dx))          # 4 for a 3.2 m pillar
@@ -228,9 +234,9 @@ static func _build_pillar(size: Vector3, seed_value: int) -> ArrayMesh:
 
 			var hex := _hex(rng, radius * (0.9 if outside else 1.0))
 			var tint := _pick(rng)
-			var cap := tint.lerp(CREAM, 0.14)
+			var cap := tint.lerp(Worn.color("CREAM", CREAM), 0.14)
 			if rng.randf() < 0.1:
-				cap = cap.lerp(SAGE, 0.3)    # lichen on a few tops
+				cap = cap.lerp(Worn.color("SAGE", SAGE), 0.3)    # lichen on a few tops
 			var delay := clampf(d * 0.75 + rng.randf() * 0.25, 0.0, 1.0)
 			if outside:
 				delay = clampf(0.8 + rng.randf() * 0.2, 0.0, 1.0)
@@ -332,9 +338,9 @@ static func _build_ramp(size: Vector3, up: Vector3, seed_value: int, base := 0.9
 				if rng.randf() < 0.3:
 					drop = rng.randf_range(0.45, 1.0)
 			var tint := _pick(rng)
-			var cap := tint.lerp(CREAM, 0.14)
+			var cap := tint.lerp(Worn.color("CREAM", CREAM), 0.14)
 			if rng.randf() < 0.08:
-				cap = cap.lerp(SAGE, 0.4)
+				cap = cap.lerp(Worn.color("SAGE", SAGE), 0.4)
 			# The ramp assembles as a wave running from its foot to its lip.
 			var along := clampf((hz - z * downhill) / size.z, 0.0, 1.0)
 			var delay := clampf(along * 0.85 + rng.randf() * 0.15, 0.0, 1.0)

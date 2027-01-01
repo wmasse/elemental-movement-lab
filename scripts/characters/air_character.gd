@@ -20,6 +20,13 @@ const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.35, "sat": 1.15}
 const Figure = preload("res://scripts/characters/figure.gd")
+const Face = preload("res://scripts/characters/face.gd")
+# The bird mask acts (scripts/characters/face.gd): the goggle lenses close like shutters, the
+# feather brows lift, the beak opens. Bright and quick: he enjoys all of it.
+const FACE := {"eye_tilt": 14.0, "brow_tilt": 18.0, "brow_raise": 0.014, "eye_look": Vector2(0.006, 0.004),
+	"eye_wide": 0.12, "eye_min": 0.12, "jaw_open": 24.0, "jaw_sign": -1.0,
+	"expr": {"joy": {"mouth": 1.0, "open": 1.5, "raise": 1.2}, "effort": {"mouth": 0.4, "open": 0.55},
+		"focus": {"open": 0.7}, "ult": {"mouth": 1.0, "open": 0.75, "tilt": 1.0}}}
 const GLB := "res://assets/characters/air/air.glb"
 # Every colour and shading choice of the figure lives here. SHADE is found by a piece of the
 # material's name in the model (Figure.dress). The scarf and the saffron stay bright in shadow:
@@ -202,6 +209,7 @@ class Ribbon:
 	var seed := 0.0
 	var breeze := 0.5                    # the air around this character is never quite still
 	var floor_y := -1e9                  # world height the cloth may not sink below
+	var tip_clear := 0.0                 # extra height kept under the last points
 	var stiff := 0.0                     # 0..1: resists folding (coat cloth is heavier than scarf silk)
 	var sink := 0.0                      # extra weight per m/s of air speed: at a sprint the cloth trails down
 	                                     # across the back instead of flying level behind the head
@@ -283,7 +291,8 @@ class Ribbon:
 								q += back * (-bb + sqrt(maxf(bb * bb - (ll * ll - r * r), 0.0)))
 							else:
 								q = c + dd * (r / ll)
-					q.y = maxf(q.y, floor_y)
+					# the cloth runs on past its last point (the forked tip), so the end is held higher
+					q.y = maxf(q.y, floor_y + tip_clear * smoothstep(float(n - 4), float(n - 1), float(i)))
 					pos[i] = q
 			pos[0] = anchor
 
@@ -364,6 +373,8 @@ var s_flap := Spring.new(2.6, 0.5)
 var s_stretch := Spring.new(4.0, 0.45)
 
 var last_xf := Transform3D.IDENTITY
+var face: Face
+var floor_gap := 0.0
 
 
 static func load_glb(path: String) -> Node3D:
@@ -415,6 +426,7 @@ func setup(p) -> void:
 	body.add_child(mi)
 	# Everything is posed per rendered frame, so it must not also be tick-interpolated.
 	_no_interp(rig)
+	face = Face.new(skel, FACE)
 	ready_ok = true
 	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true})
 
@@ -526,6 +538,7 @@ func _build_cloth() -> void:
 	scarf.stiff = 0.5
 	scarf.push = 1.2
 	scarf.sink = 1.0
+	scarf.tip_clear = 0.13
 	_chain("scarf", scarf)
 	for i in 2:
 		var tl := Ribbon.new()
@@ -999,9 +1012,19 @@ func animate(delta: float, state: Dictionary) -> void:
 		wb.step(dt, to_world)
 	grip_local = to_char * (jt["hand_R"].g * GRIP)
 	_membranes()
+	floor_gap = 0.0 if on_floor else Figure.floor_gap(player, -0.9, 2.5)
 	_cloth(dt, vel, on_floor, to_world)
 	_write_bones()
 	_floor_guard(on_floor)
+	if face != null:
+		# hands: loose on the ground, spread flat to the wind on the wing, thrown open to cast
+		var fly: float = clampf(w_glide + w_soar + w_storm, 0.0, 1.0)
+		var thrown: float = clampf(1.0 - cast_t / 0.35, 0.0, 1.0)
+		var run: float = w_run * (1.0 - fly)
+		var hp := {"splay": fly + thrown * 2.0, "fist": run * 0.55, "relax": maxf(0.0, 1.0 - fly - run * 0.55) + 0.001}
+		face.hands(hp, hp)
+		face.update(dt, state, {"joy": clampf(w_soar * 0.8 + fly * 0.35 + (1.0 - clampf(flip_t / 0.5, 0.0, 1.0)), 0.0, 1.0),
+				"ult": w_storm})
 
 
 func _flip_len() -> float:
@@ -1147,7 +1170,7 @@ func _cloth(dt: float, vel: Vector3, on_floor: bool, w: Transform3D) -> void:
 	var tb := chest.basis.orthonormalized()
 	var pb := pelvis.basis.orthonormalized()
 	if scarf.n >= 2:
-		scarf.floor_y = w.origin.y + 0.07 if on_floor else -1e9     # half the scarf's width: it may lie on edge
+		scarf.floor_y = w.origin.y - floor_gap + 0.07 if floor_gap < 2.4 else -1e9     # half the scarf's width: it may lie on edge
 		var head_c: Vector3 = w * (jt["head"].g * Vector3(0, 0.11, 0.0))
 		var body_s := [head_c, 0.17, chest * Vector3(0, 0.03, 0), 0.23, pelvis.origin, 0.21]
 		var anchor: Vector3 = w * (jt["chest"].g * (skel.get_bone_global_rest(scarf.bones[0]).origin - jt["chest"].rest))
@@ -1170,7 +1193,7 @@ func _cloth(dt: float, vel: Vector3, on_floor: bool, w: Transform3D) -> void:
 		var tl: Ribbon = tails[i]
 		if tl.n < 2:
 			continue
-		tl.floor_y = w.origin.y + 0.05 if on_floor else -1e9
+		tl.floor_y = w.origin.y - floor_gap + 0.05 if floor_gap < 2.4 else -1e9
 		var sg := -1.0 if i == 0 else 1.0
 		var anchor2 := pelvis * Vector3(sg * 0.066, 0.085, 0.10)
 		var dir := (pb * Vector3(sg * 0.12, -1.0, 0.5 + 0.85 * tan(swing[i] * 0.8))).normalized()

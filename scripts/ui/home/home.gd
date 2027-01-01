@@ -23,6 +23,7 @@ const Stage = preload("res://scripts/ui/home/stage.gd")
 const SettingsPage = preload("res://scripts/ui/settings/settings_page.gd")
 const ControlsPage = preload("res://scripts/ui/settings/controls_page.gd")
 const Skins = preload("res://scripts/skins/skins.gd")
+const SkinsPage = preload("res://scripts/ui/home/skins_page.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const Style = preload("res://scripts/style/style.gd")
 const Hud = preload("res://scripts/hud.gd")
@@ -214,7 +215,7 @@ func _build_stage() -> void:
 	cam.make_current()
 	for el in Roster.ORDER:
 		if th["lineup"] or el == element:
-			stage.set_skin(el, Settings.skin_of(el))
+			stage.set_skin(el, Settings.skin_of(el), Settings.skin_choice(el, Settings.skin_of(el)))
 
 
 ## Where the hero should stand on screen for the page that is open.
@@ -223,6 +224,8 @@ func _aim_shot() -> void:
 		_shot = Vector3(W * 0.5, 528.0, 126.0)
 	elif page == "main":
 		_shot = Vector3(fx + fw * 0.67, 624.0, 248.0)
+	elif page == "skins":
+		_shot = Vector3((_panel.end.x + _card.position.x) * 0.5, 634.0, 250.0)
 	elif page == "hero":
 		_shot = Vector3((_panel.end.x + _card.position.x) * 0.5, 640.0, 262.0)
 	else:
@@ -655,7 +658,7 @@ func _pick_hero(el: String) -> void:
 		return
 	element = el
 	Settings.put("element", el)
-	stage.set_skin(el, Settings.skin_of(el))
+	stage.set_skin(el, Settings.skin_of(el), Settings.skin_choice(el, Settings.skin_of(el)))
 	stage.turn = 0.35
 	_aim_shot()
 	canvas.queue_redraw()
@@ -664,51 +667,17 @@ func _pick_hero(el: String) -> void:
 # ---------------------------------------------------------------- skins
 
 func _page_skins() -> Control:
-	_panel = Rect2(fx + MARGIN, 128.0, 396.0, 452.0)
-	var prev: Button = kit.button(holder, "<", _at(20, 20), Vector2(50, 40), _cycle_hero.bind(-1), 20, "card")
-	var next: Button = kit.button(holder, ">", _at(306, 20), Vector2(50, 40), _cycle_hero.bind(1), 20, "card")
-	var buttons: Array = []
-	var first: Control
-	var worn := Settings.skin_of(element)
-	for sk in Skins.list(element):
-		var b := _rich_button(String(sk["name"]).to_upper(), sk["note"], _at(20, 84 + buttons.size() * 88.0),
-			Vector2(346, 76), _back, _draw_swatch.bind(sk["swatch"]), 256.0)
-		b.focus_entered.connect(_pick_skin.bind(sk["id"]))
-		buttons.append(b)
-		if sk["id"] == worn:
-			first = b
-	var back: Button = kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _back, 19, "card")
-	var column: Array = [prev]
-	column.append_array(buttons)
-	column.append(back)
-	kit.chain(column)
-	prev.focus_neighbor_right = prev.get_path_to(next)
-	prev.focus_neighbor_left = prev.get_path_to(next)
-	next.focus_neighbor_left = next.get_path_to(prev)
-	next.focus_neighbor_right = next.get_path_to(prev)
-	next.focus_neighbor_bottom = next.get_path_to(buttons[0])
-	next.focus_neighbor_top = next.get_path_to(back)
-	return first
-
-
-func _draw_swatch(art: Control, swatch: Array) -> void:
-	var y := 14.0
-	for i in swatch.size():
-		kit.poly(art, kit.para(18.0 + kit.SKEW * 30.0, y + i * 17.0, 30.0, 14.0), swatch[i], 1.6)
-
-
-func _pick_skin(id: String) -> void:
-	if Settings.skin_of(element) != id:
-		Settings.set_skin(element, id)
-	stage.set_skin(element, id)
-	canvas.queue_redraw()
+	_content = SkinsPage.new()
+	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_content)
+	return _content.setup(self)
 
 
 func _cycle_hero(dir: int) -> void:
 	var i: int = Roster.ORDER.find(element)
 	element = Roster.ORDER[(i + dir + Roster.ORDER.size()) % Roster.ORDER.size()]
 	Settings.put("element", element)
-	stage.set_skin(element, Settings.skin_of(element))
+	stage.set_skin(element, Settings.skin_of(element), Settings.skin_choice(element, Settings.skin_of(element)))
 	_open("skins")
 
 
@@ -881,7 +850,8 @@ func _draw() -> void:
 				_draw_kit_card()
 			"skins":
 				var h: Dictionary = Roster.HEROES[element]
-				kit.text(canvas, _at(198, 48), String(h["name"]).to_upper(), 20, kit.ink(), 1)
+				_sheet(_card)
+				kit.text(canvas, _at(SkinsPage.LIST_W * 0.5 - 6.0, 42), String(h["name"]).to_upper(), 20, kit.ink(), 1)
 				_draw_nameplate(_shot.x, 664.0, Skins.entry(element, Settings.skin_of(element))["name"], "skin  ·  " + h["name"])
 			"together":
 				if _status != "":
