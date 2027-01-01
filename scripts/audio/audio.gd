@@ -290,6 +290,48 @@ func drop(l: Loop) -> void:
 		l.node.queue_free()
 
 
+## Seconds since this node was made.
+func now() -> float:
+	return _clock
+
+
+## A bed that is still fading out while the scene is loaded again (the home screen changing
+## its map): it hangs on the tree root, so it outlives this node, and then removes itself.
+class Leaving extends AudioStreamPlayer:
+	var left := 1.0
+	var fade := 2.0
+	var from_db := 0.0
+
+	func _process(delta: float) -> void:
+		left -= minf(delta, 0.1) / fade          # a long loading frame must not cut it short
+		if left <= 0.0:
+			queue_free()
+		else:
+			volume_db = from_db + linear_to_db(left)
+
+	func _exit_tree() -> void:
+		stop()
+
+
+func leave_behind(l: Loop) -> void:
+	if l == null or not (l.node is AudioStreamPlayer) or not l.node.playing:
+		return
+	var n := Leaving.new()
+	n.stream = l.node.stream
+	n.bus = l.node.bus
+	n.pitch_scale = l.node.pitch_scale
+	n.from_db = l.node.volume_db
+	n.volume_db = n.from_db
+	n.fade = maxf(l.out, 0.1)
+	n.process_mode = Node.PROCESS_MODE_ALWAYS
+	get_tree().root.add_child(n)
+	n.play(l.node.get_playback_position())
+	l.node.stop()
+	_loops.erase(l)
+	if tracing:
+		note("%s  left fading" % l.name)
+
+
 func _process(delta: float) -> void:
 	_clock += delta
 	_duck = maxf(0.0, _duck - delta / _duck_time)

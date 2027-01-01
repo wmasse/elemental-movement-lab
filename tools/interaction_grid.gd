@@ -15,6 +15,13 @@ extends "res://scripts/dev/capture.gd"
 ##   --grid-speed=3           run the game N times faster (same 1/60 s physics step)
 ##   --grid-stacks            only the stacked / timing scenarios (see _stacks())
 ##   --grid-nostacks          skip them
+##   --grid-site=flat|slope|ledge   where on the map (default flat): "slope" is an open 12-25
+##                            degree hillside, "ledge" a flat spot with a drop of 3 m or more
+##                            6 m ahead (the side every step faces and moves toward)
+##   --grid-ults              only the ultimates: each of the five (X) against every target, begun
+##                            beside it ("ult_at") and standing on / in it ("ult_on"), plus each
+##                            one cut short by a respawn, an element switch and a clear-builds.
+##                            --grid-a picks the ultimates, --grid-b the targets. No --ultready needed.
 
 const Fx = preload("res://scripts/fx.gd")
 const IceLook = preload("res://scripts/looks/ice_look.gd")
@@ -37,7 +44,15 @@ const ACTIONS := {
 }
 const MOVES := [["walk", "near"], ["slide", "near"], ["land", "above"]]
 const KEYS := ["ability_1", "ability_2", "ability_3", "ability_4", "jump", "slide",
-	"move_forward", "move_back", "move_left", "move_right"]
+	"move_forward", "move_back", "move_left", "move_right", "ultimate", "ult_guard"]
+# Numbers on the player body an ultimate may change while it runs and must put back.
+const BODY_TUNING := ["gravity", "run_speed", "jump_speed", "ground_accel", "ground_friction", "air_accel",
+	"slide_friction", "ice_speed", "ice_accel", "ice_friction", "ice_carve", "earth_speed", "air_steer",
+	"ground_steer", "steer_max_rate", "step_height", "terminal_speed", "max_energy", "energy_regen",
+	"infinite_energy", "collision_layer", "collision_mask", "floor_snap_length", "cam_fov", "cam_arm"]
+# Kit variables that are state (timers, flags, counters), not tuning.
+const KIT_STATE := ["since_cast", "build_wait", "ride_wait", "dash_cd", "blast_cd", "jet_off", "mode_time",
+	"since_fling", "ledge_y", "rope_len", "rope_target", "jumps_left", "mantle_left"]
 
 var out_dir := "user://interaction_grid"
 var only_a: Array = []
@@ -45,6 +60,7 @@ var only_b: Array = []
 var speed := 1
 var headless := false
 var trace := false          # --grid-trace: print the body's position whenever the safety net moves it
+var site_kind := "flat"
 var p
 var site := Vector3.ZERO
 var tg := {}
@@ -94,6 +110,10 @@ func _physics_process(_d: float) -> void:
 		print("GRID TRACE | rescue #", p.rescues, " body at ", _r(pos - site), " yaw ", snappedf(p.yaw, 0.01),
 			" pitch ", snappedf(p.pitch, 0.01), " pieces", where)
 	_w["r_seen"] = p.rescues
+	if p.under_ticks > 0:
+		_w["under"] = int(_w.get("under", 0)) + 1
+	if p.ult != null and p.ult.ult != null:
+		_w["ult_ticks"] = int(_w.get("ult_ticks", 0)) + 1
 
 
 func ticks(n: int) -> void:
@@ -118,6 +138,7 @@ func press(action: String, n := 2) -> void:
 func run() -> void:
 	var stacks_only := false
 	var no_stacks := false
+	var ults_only := false
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--grid-out="):
 			out_dir = a.substr(11)
@@ -133,6 +154,10 @@ func run() -> void:
 			stacks_only = true
 		elif a == "--grid-nostacks":
 			no_stacks = true
+		elif a == "--grid-ults":
+			ults_only = true
+		elif a.begins_with("--grid-site="):
+			site_kind = a.substr(12)
 	headless = DisplayServer.get_name() == "headless"
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	Engine.physics_ticks_per_second = 60 * speed
@@ -140,9 +165,17 @@ func run() -> void:
 	Engine.max_physics_steps_per_frame = 8 * speed
 	p = player()
 	await ticks(40)
-	site = _find_site()
-	print("GRID | site ", site)
+	site = _find_site() if site_kind == "flat" else _find_rough_site(site_kind)
+	print("GRID | site ", site, " (", site_kind, ") ground 6 m ahead ", snappedf(_ground(site.x, site.z - 6.0) - site.y, 0.01),
+		", 6 m behind ", snappedf(_ground(site.x, site.z + 6.0) - site.y, 0.01))
 
+	if ults_only:
+		await _ults()
+		_save()
+		release_all()
+		print("GRID | done, ", records.size(), " records")
+		finish()
+		return
 	if not stacks_only:
 		for t in TARGETS:
 			if not only_b.is_empty() and not t[1] in only_b:
@@ -192,6 +225,43 @@ func _find_site() -> Vector3:
 		if best_score < 3.0:
 			break
 	return best
+
+
+## A slope or a ledge near the spawn point (see --grid-site). Every step faces -Z: the slope
+## may run any way, the ledge's drop is on the -Z side. Falls back to the flat site.
+func _find_rough_site(kind: String) -> Vector3:
+	var origin: Vector3 = p.spawn
+	for ring in range(1, 40):
+		for k in 16:
+			var ang := k * TAU / 16.0
+			var c := origin + Vector3(cos(ang), 0, sin(ang)) * (ring * 5.0)
+			var hit: Dictionary = p.ray(c + Vector3.UP * 60.0, c + Vector3.DOWN * 80.0)
+			if hit.is_empty() or hit.collider.is_in_group("structure") or c.y + 60.0 - hit.position.y < 30.0:
+				continue
+			var ok := true
+			if kind == "slope":
+				for s in [Vector3.ZERO, Vector3(5, 0, 0), Vector3(-5, 0, 0), Vector3(0, 0, 6), Vector3(0, 0, -6)]:
+					var h2: Dictionary = p.ray(c + s + Vector3.UP * 60.0, c + s + Vector3.DOWN * 80.0)
+					if h2.is_empty() or h2.normal.y > 0.978 or h2.normal.y < 0.9:
+						ok = false
+			else:
+				for s in [Vector3.ZERO, Vector3(3, 0, 0), Vector3(-3, 0, 0), Vector3(0, 0, 6), Vector3(0, 0, 3)]:
+					var h3: Dictionary = p.ray(c + s + Vector3.UP * 60.0, c + s + Vector3.DOWN * 80.0)
+					if h3.is_empty() or h3.normal.y < 0.97 or absf(h3.position.y - hit.position.y) > 0.4:
+						ok = false
+				var far: Dictionary = p.ray(c + Vector3(0, 60, -6), c + Vector3(0, -80, -6))
+				if not far.is_empty() and far.position.y > hit.position.y - 3.0:
+					ok = false
+			# the run-up side (walk and slide start up to 10 m behind) must be open ground too,
+			# not a rock or the far edge of a deck
+			for back in [8.0, 10.0, 12.0]:
+				var hb: Dictionary = p.ray(c + Vector3(0, 60, back), c + Vector3(0, -80, back))
+				if hb.is_empty() or absf(hb.position.y - hit.position.y) > (6.0 if kind == "slope" else 0.6):
+					ok = false
+			if ok:
+				return hit.position
+	print("GRID | no ", kind, " site found: using the flat one")
+	return _find_site()
 
 
 func _ground(x: float, z: float) -> float:
@@ -429,15 +499,18 @@ func _step(a: String, t: Array, act: String, where: String) -> void:
 		start = tg.on
 	elif where == "above":
 		start = tg.on + Vector3.UP * 7.0
+	if where == "near" and site_kind != "flat":
+		start.y = _ground(start.x, start.z) + 0.95
 	_put(start, 0.0, -0.25)
 	if where != "above":
 		await ticks(8)
+	var ult_pre := _ult_before() if act.begins_with("ult_") else {}
 	var before := _state(tg.node)
 	var builds0 := _builds()
 	var rescues0: int = p.rescues
 	_w = {"max_speed": 0.0, "max_up": 0.0, "max_h": -99.0, "min_h": 99.0, "nan": false, "surfaces": []}
 	_watch = true
-	var shots := act != "walk" and act != "slide" and act != "land"
+	var shots := act != "walk" and act != "slide" and act != "land" and not act.begins_with("ult_")
 	await _do(a, act)
 	if shots:
 		await ticks(8)
@@ -469,13 +542,16 @@ func _step(a: String, t: Array, act: String, where: String) -> void:
 	Input.action_release("move_back")
 	rec["stuck"] = p.global_position.distance_to(p0) < 0.4
 	var flags := ""
+	if act.begins_with("ult_"):
+		rec.merge(_ult_after(ult_pre))
+		flags += rec.ult_flags
 	if rec.nan:
 		flags += " NAN"
 	if rec.stuck:
 		flags += " STUCK"
 	if rec.inside != "":
 		flags += " INSIDE(" + rec.inside + ")"
-	if rec.min_h < -0.35:
+	if (rec.min_h < -0.35 and site_kind == "flat" and not act.begins_with("ult_")) or int(_w.get("under", 0)) > 0:
 		flags += " BELOW_GROUND"
 	if rec.max_speed > 70.0:
 		flags += " FAST"
@@ -496,10 +572,14 @@ func _do(a: String, act: String) -> void:
 	match act:
 		"walk":
 			p.global_position += Vector3(0, 0, 2.0)
+			if site_kind != "flat":
+				p.global_position.y = _ground(p.global_position.x, p.global_position.z) + 0.95
 			Input.action_press("move_forward")
 			await ticks(150)
 		"slide":
 			p.global_position += Vector3(0, 0, 4.0)
+			if site_kind != "flat":
+				p.global_position.y = _ground(p.global_position.x, p.global_position.z) + 0.95
 			Input.action_press("move_forward")
 			await ticks(40)
 			Input.action_press("slide")
@@ -572,6 +652,9 @@ func _do(a: String, act: String) -> void:
 			Input.action_press("ability_2")
 		"geyser_on":
 			await press("ability_3")
+		# ---- ultimates (see _ults())
+		"ult_at", "ult_on", "ult_respawn", "ult_switch", "ult_clear":
+			await _ult_drive(a, act)
 		# ---- shared name: ice dash / air gust
 		"dash_at":
 			await _aim(tg.aim)
@@ -757,3 +840,207 @@ func _stacks() -> void:
 	_note("switch_mid_ability", "children of main %d -> %d, of the player %d -> %d" % [
 		base_main, main.get_child_count(), base_player, p.get_child_count()])
 	await _clear()
+
+
+# ---------------------------------------------------------------- ultimates
+
+## Every ultimate against every target: begun beside the piece and driven at / over / through
+## it, and begun while standing on (or in) it. Then each one cut short three ways.
+func _ults() -> void:
+	p.ult.always_ready = true
+	p.ult.charge = 100.0
+	for u in ELEMENTS:
+		if not only_a.is_empty() and not u in only_a:
+			continue
+		for t in TARGETS:
+			if not only_b.is_empty() and not t[1] in only_b:
+				continue
+			print("GRID CASE | ult ", u, " on ", t[0], ":", t[1])
+			await _clear()
+			p.set_element("earth")
+			await ticks(4)
+			var before_main := _ids(main)
+			var before_player := _ids(p)
+			var orphans0 := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+			p.set_element(u)
+			await ticks(6)
+			for step in [["ult_at", "near"], ["ult_on", "on"]]:
+				await _step(u, t, step[0], step[1])
+			if t[1] == "pillar" or t[1] == "none":
+				for cut in ["ult_respawn", "ult_switch", "ult_clear"]:
+					p.set_element(u)
+					await _step(u, t, cut, "near")
+			await _clear()
+			p.set_element("earth")
+			await ticks(240)
+			var left := _new_nodes(main, before_main) + _new_nodes(p, before_player)
+			var orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - orphans0
+			records.append({"a": u, "b_el": t[0], "b_kind": t[1], "action": "ult_leftovers", "left": left, "orphans": orphans})
+			print("GRID | ult ", u, " | ", t[0], ":", t[1], " | leftovers | ", left, " | orphan nodes ", orphans)
+			_save()
+
+
+func _ult_before() -> Dictionary:
+	var d := {"body": {}, "kit": {}, "el": p.el_name, "fov": p.cam.fov}
+	for k in BODY_TUNING:
+		d.body[k] = p.get(k)
+	for prop in p.el.get_property_list():
+		if prop.usage & PROPERTY_USAGE_SCRIPT_VARIABLE != 0:
+			var v = p.el.get(prop.name)
+			if v is float or v is int or v is bool:
+				d.kit[prop.name] = v
+	return d
+
+
+## After an ultimate step: is it really over, and did it put everything back?
+func _ult_after(pre: Dictionary) -> Dictionary:
+	var f := ""
+	var changed := []
+	for k in pre.body:
+		if p.get(k) != pre.body[k] and not (k == "run_speed" and pre.el != p.el_name):
+			changed.append("%s %s -> %s" % [k, str(pre.body[k]), str(p.get(k))])
+	# the kit's own numbers (its timers and flags are state, not tuning: see KIT_STATE)
+	if pre.el == p.el_name:
+		for k in pre.kit:
+			if p.el.get(k) != pre.kit[k] and not k in KIT_STATE and not k.begins_with("_"):
+				changed.append("kit.%s %s -> %s" % [k, str(pre.kit[k]), str(p.el.get(k))])
+	var active: bool = p.ult.ult != null
+	var lingering: int = p.ult._linger.size()
+	if active:
+		f += " ULT_STILL_ON"
+	if lingering > 0:
+		f += " LINGERING=%d" % lingering
+	if not changed.is_empty():
+		f += " NOT_RESTORED(" + ", ".join(changed) + ")"
+	if int(_w.get("ult_ticks", 0)) == 0:
+		f += " ULT_NEVER_RAN"
+	if int(_w.get("under", 0)) > 0:
+		f += " UNDER_MAP_TICKS=%d" % int(_w.under)
+	return {"ult_flags": f, "ult_ticks": int(_w.get("ult_ticks", 0)), "ult_changed": changed,
+		"fov_after": snappedf(p.cam.fov, 0.1), "energy": snappedf(p.energy, 0.1)}
+
+
+func _ult_wait_end(max_ticks: int) -> void:
+	for i in max_ticks:
+		if p.ult.ult == null and p.ult._linger.is_empty():
+			return
+		await ticks(1)
+
+
+## Start the ultimate (X) and play it at the target the way a person would.
+func _ult_drive(u: String, act: String) -> void:
+	var on_it := act == "ult_on"
+	if on_it and u == "fire":
+		await _look_down()
+	elif on_it:
+		await _aim(tg.aim + Vector3(0, 0.5, -6.0))
+	else:
+		await _aim(tg.aim)
+	await press("ultimate", 3)
+	if act != "ult_at" and act != "ult_on":
+		# cut short after three quarters of a second, in the middle of everything
+		Input.action_press("move_forward")
+		if u == "fire":
+			await ticks(100)          # in the dive
+		else:
+			await ticks(45)
+		await _shot(_shot_name(u, act, 0))
+		match act:
+			"ult_respawn":
+				await press("respawn", 2)
+			"ult_switch":
+				p.set_element("air" if u != "air" else "earth")
+			"ult_clear":
+				await press("clear_builds", 2)
+		await ticks(40)
+		await _shot(_shot_name(u, act, 1))
+		if act == "ult_clear":
+			release_all()
+			await _ult_wait_end(900)
+		return
+	match u:
+		"earth":
+			# surf at it and through it, brake, come about and ride back across the ridge
+			await ticks(50)
+			await _shot(_shot_name(u, act, 0))
+			Input.action_press("move_back")
+			await ticks(25)
+			Input.action_release("move_back")
+			p.yaw += PI
+			await ticks(120)
+			await _shot(_shot_name(u, act, 1))
+			p.yaw += PI * 0.5
+			await ticks(60)
+			Input.action_press("jump")          # thrown off the crest as it ends
+		"ice":
+			# the run lays itself: skate through the target, loop back over it twice
+			Input.action_press("move_forward")
+			await ticks(45)
+			await _shot(_shot_name(u, act, 0))
+			for i in 3:
+				p.yaw += PI * 0.75
+				await ticks(70)
+				if i == 0:
+					await press("ability_3")    # dash on the run
+				if i == 1:
+					await _shot(_shot_name(u, act, 1))
+		"air":
+			Input.action_press("move_forward")
+			await ticks(50)
+			await press("ability_1")            # gust dash at / through it
+			await ticks(20)
+			await _shot(_shot_name(u, act, 0))
+			Input.action_press("jump")          # rise
+			await ticks(60)
+			Input.action_release("jump")
+			Input.action_release("move_forward")
+			await _aim(tg.aim)
+			Input.action_press("slide")         # sink back onto it
+			await ticks(120)
+			Input.action_release("slide")
+			await _shot(_shot_name(u, act, 1))
+			await press("ability_3")            # an updraft from inside the cyclone
+			await ticks(30)
+			for i in 4:
+				await press("jump", 3)
+				await ticks(10)
+		"fire":
+			# rise and hang, then dive at the piece
+			await ticks(70)
+			await _shot(_shot_name(u, act, 0))
+			if on_it:
+				await _look_down()
+			else:
+				await _aim(tg.aim)
+			for i in 300:
+				if p.ult.ult == null:
+					break
+				if i % 10 == 0 and not on_it:
+					await _aim(tg.aim)
+				else:
+					await ticks(1)
+			await ticks(6)
+			await _shot(_shot_name(u, act, 1))
+		"water":
+			Input.action_press("move_forward")
+			await ticks(80)
+			Input.action_release("move_forward")
+			await _shot(_shot_name(u, act, 0))
+			Input.action_press("ult_guard")     # shield up, on / against the piece
+			await ticks(50)
+			await _shot(_shot_name(u, act, 1))
+			Input.action_release("ult_guard")
+			await _aim(tg.high)
+			Input.action_press("ability_1")     # swing from it
+			await ticks(70)
+			Input.action_release("ability_1")
+			await _aim(tg.aim)
+			Input.action_press("ability_2")     # zip to it
+			await ticks(60)
+			Input.action_release("ability_2")
+			Input.action_press("slide")         # down to the ground
+			await ticks(60)
+			Input.action_release("slide")
+			await press("ability_3")            # geyser with the arms out
+	await _ult_wait_end(900)
+	release_all()

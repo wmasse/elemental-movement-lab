@@ -35,13 +35,18 @@ Backspace restart run, H show controls.
 | View | Restart run | L3 | Show controls |
 | Start | Pause menu | | In menus: d-pad or left stick, A select, B back |
 
+With a controller, A on a text field (your name, an address) opens an on-screen keyboard: A types,
+X deletes, Y switches capitals, B or DONE closes it. On a real keyboard you just type.
+
 Every button can be changed on the Controls page (CONTROLLER tab, two per action). Look
 sensitivity, dead zone, invert and vibration are in Settings, CONTROLLER tab. The default layout
 is the table in `scripts/input/pad_table.gd`; turn speeds and the response curve are at the top
 of `scripts/player.gd`. `tools/controller_check.gd` tests all of it with made-up controller events.
 
 The game opens on a home screen: pick a hero, a skin and a map, change settings and key
-bindings, then Play. Esc in the game opens the pause menu. Settings are kept in
+bindings, then Play. Esc in the game opens the pause menu, which also
+has **Change map** (M goes straight to the next one); it is greyed out online, where everybody plays
+on the host's map, and in the tutorials. Settings are kept in
 `user://settings.cfg`. `-- --hometheme=a|b|c` tries the three home screen looks; direct-launch
 flags (`--solo`, `--host`, `--join=`, `--map=`, `--selftest`, `--run=`) skip the home screen.
 
@@ -63,7 +68,7 @@ with a different version is told so and is not let in.
    did not open the port, the host has to forward **UDP port 24565** to their PC in the router
    settings, or everyone can use a virtual LAN tool. There is no relay server.
 
-F1 opens the menu again at any time (leave, stop hosting, see who is in). The game does not
+F1 (or Play Together in the pause menu) opens the menu again at any time (leave, stop hosting, see who is in). The game does not
 pause while the menu is open: your character keeps falling or sliding, it just takes no input.
 If the host leaves, everyone drops back to solo play and keeps what was built; any of them can
 host a new game. Everybody plays on the host's map (a guest on another map switches to it

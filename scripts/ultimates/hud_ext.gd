@@ -52,29 +52,32 @@ func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
 		chip_fill = acc_c.lerp(paper, 0.5 + 0.5 * sin(clock * 7.0))
 		chip_text = ink
 	var grow := 3.0 * pop
-	hud._shape(hud._para(X0 - grow, Y_ULT - grow, 19.0 + grow * 2.0, BAR_H + 3.0 + grow * 2.0), chip_fill, 1.8 if ready else 0.0)
+	# the chip is as wide as the key's name, so a rebound key ("Mouse 4", "Tab") can be read
 	var cap: String = hud._key("X").get_slice(" / ", 0)
-	hud._text(Vector2(X0 + 11.0, Y_ULT + 12.5), cap if cap.length() <= 2 else "U", 12, chip_text, 1)
+	var cw := maxf(19.0, hud._tw(cap, 12) + 10.0)
+	hud._shape(hud._para(X0 - grow, Y_ULT - grow, cw + grow * 2.0, BAR_H + 3.0 + grow * 2.0), chip_fill, 1.8 if ready else 0.0)
+	hud._text(Vector2(X0 + cw * 0.5 + 1.5, Y_ULT + 12.5), cap, 12, chip_text, 1)
 
 	# the bar
-	var bx := X0 + 27.0
+	var bx := X0 + cw + 8.0
+	var bw := BAR_W - (cw - 19.0)      # the words after it stay where they are
 	var by := Y_ULT + 1.5
 	if _ready_t > 0.02:
 		# the misregistered wash only appears once the ult is there to be used
 		var wa := 0.85 * _ready_t
-		hud._shape(hud._shift(hud._para(bx, by, BAR_W, BAR_H), Vector2(3.5, 3.5)), Color(main_c.r, main_c.g, main_c.b, wa), 0.0)
-	hud._shape(hud._para(bx, by, BAR_W, BAR_H), Color(ink.r, ink.g, ink.b, 0.45), 0.0)
+		hud._shape(hud._shift(hud._para(bx, by, bw, BAR_H), Vector2(3.5, 3.5)), Color(main_c.r, main_c.g, main_c.b, wa), 0.0)
+	hud._shape(hud._para(bx, by, bw, BAR_H), Color(ink.r, ink.g, ink.b, 0.45), 0.0)
 	var fill := acc_c.lerp(paper, 0.6 * gain)
 	if active:
 		fill = paper.lerp(acc_c, 0.5 + 0.5 * sin(clock * 9.0))
 	elif ready:
 		fill = acc_c.lerp(paper, 0.35 + 0.35 * sin(clock * 7.0))
 	if _shown > 0.01:
-		hud._shape(hud._para(bx, by, BAR_W * _shown, BAR_H), fill, 0.0)
-	hud._shape(hud._para(bx, by, BAR_W, BAR_H), Color(0, 0, 0, 0), 1.8)
+		hud._shape(hud._para(bx, by, bw * _shown, BAR_H), fill, 0.0)
+	hud._shape(hud._para(bx, by, bw, BAR_H), Color(0, 0, 0, 0), 1.8)
 
 	# the words
-	var lx := bx + BAR_W + 12.0
+	var lx := bx + bw + 12.0
 	if active:
 		hud._text(Vector2(lx, by + 11.5), "%s  %.1f" % [sys.title(), maxf(sys.time_left(), 0.0)], 13, paper, 0, 5.0)
 	elif ready:

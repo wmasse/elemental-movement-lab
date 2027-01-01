@@ -665,13 +665,15 @@ func _is_piece(c: Node) -> bool:
 
 
 ## Put the body at the nearest free spot outside the built box `s`, or crumble the box.
-func _leave_box(s: Node3D, sz: Vector3, excepted: Array) -> void:
+## `squeezed`: the box presses on the body without being deep enough in it to count as inside
+## (see _unsqueeze), so "already free where it stands" is not a way out.
+func _leave_box(s: Node3D, sz: Vector3, excepted: Array, squeezed := false) -> void:
 	var xf: Transform3D = s.global_transform
 	var inv := xf.affine_inverse()
 	var pos := global_position
 	# 1. Carried: a small step straight up puts us on top of it (and of anything built on it).
 	var up = _free_above(pos, build_carry_max, excepted)
-	if up != null:
+	if up != null and not (squeezed and up.y <= pos.y):
 		if up.y > pos.y:
 			_place(up)
 		return
@@ -698,7 +700,7 @@ func _leave_box(s: Node3D, sz: Vector3, excepted: Array) -> void:
 		return
 	# 3. Further up, if that is the only way out.
 	up = _free_above(pos, build_exit_max, excepted)
-	if up != null:
+	if up != null and not (squeezed and up.y <= pos.y):
 		_place(up)
 	elif s.has_method("destroy"):
 		# 4. Nowhere to go: this piece would trap the body, so it breaks instead.
@@ -840,6 +842,8 @@ func _safety_net(pos_before: Vector3) -> void:
 			if h.collider != null and not h.collider.is_in_group("structure"):
 				wedged = true
 		solid_ticks = solid_ticks + 2 if wedged else 0
+		if wedged and _unsqueeze(pos):
+			return
 	var buried := _below_surface(pos) or rock_hits >= 2
 	if buried:
 		under_ticks += 1
@@ -863,6 +867,48 @@ func _safety_net(pos_before: Vector3) -> void:
 	global_position = spot
 	velocity.y = maxf(velocity.y, 0.0)
 	reset_physics_interpolation()
+
+
+## Squeezed: a built piece that overlaps the body by less than build_skin (one grazing the head
+## as it passes over) is not "inside" for _resolve_builds, so the engine pushes the body out the
+## only way left, down into the ground. Left alone that counts as wedged in the map, and the
+## rescue below then puts the body on the nearest free top, which is the top of that piece:
+## metres up in one tick. Instead: stand back up on the ground and leave the piece the ordinary
+## way (out of its side by at most build_exit_max, or it crumbles). True when it did so.
+func _unsqueeze(pos: Vector3) -> bool:
+	var up := pos
+	var clear := false
+	for i in 8:
+		up.y += 0.04
+		clear = true
+		for h in _overlaps(up):
+			if h.collider != null and not h.collider.is_in_group("structure"):
+				clear = false
+		if clear:
+			break
+	if not clear:
+		return false   # deeper in the map than a squeeze does: the rescue below handles it
+	var q := PhysicsShapeQueryParameters3D.new()
+	var full := CapsuleShape3D.new()
+	full.radius = 0.4
+	full.height = HALF_HEIGHT * 2.0
+	q.shape = full
+	q.transform = Transform3D(Basis.IDENTITY, up)
+	q.collision_mask = 1
+	q.exclude = [get_rid()]
+	var excepted := get_collision_exceptions()
+	for h in get_world_3d().direct_space_state.intersect_shape(q, 6):
+		var s = h.collider
+		if s == null or not s.is_in_group("structure") or s.get("dying") or excepted.has(s):
+			continue
+		var sz = s.get("size")
+		if not (sz is Vector3) or not _is_piece(s):
+			continue
+		global_position = up
+		solid_ticks = 0
+		_leave_box(s, sz, excepted, true)
+		return true
+	return false
 
 
 ## Below the terrain (or inside a closed rock): the first surface straight above `pos` is one

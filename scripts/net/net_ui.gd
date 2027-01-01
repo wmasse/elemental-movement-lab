@@ -156,6 +156,7 @@ func _build_menu() -> void:
 
 	_label(offline_box, "YOUR NAME", 13, Vector2(36, 101))
 	name_edit = _edit(offline_box, net.my_name, "Player", Vector2(140, 94), Vector2(220, 32), 16)
+	name_edit.set_meta("title", "YOUR NAME")      # shown on the on-screen keyboard
 	name_edit.text_changed.connect(func(_t): _take_name())
 
 	_button(offline_box, "PLAY SOLO", Vector2(36, 142), Vector2(210, 40), _on_solo)
@@ -164,9 +165,11 @@ func _build_menu() -> void:
 	_button(offline_box, "HOST A GAME", Vector2(36, 194), Vector2(210, 40), _on_host)
 	_label(offline_box, "PORT", 13, Vector2(264, 206))
 	port_edit = _edit(offline_box, str(net.port), str(net.DEFAULT_PORT), Vector2(310, 198), Vector2(92, 32), 5)
+	port_edit.set_meta("title", "PORT")
 
 	_button(offline_box, "JOIN", Vector2(36, 246), Vector2(110, 40), _on_join)
 	addr_edit = _edit(offline_box, "", "host's address, e.g. 192.168.1.20", Vector2(164, 250), Vector2(346, 32), 64)
+	addr_edit.set_meta("title", "HOST'S ADDRESS")
 	addr_edit.text_submitted.connect(func(_t): _on_join())
 
 	found_label = _label(offline_box, "GAMES ON YOUR NETWORK", 13, Vector2(36, 304))
@@ -206,6 +209,9 @@ func open_menu() -> void:
 ## With a controller something must always be highlighted.
 func _pad_focus() -> void:
 	var f := get_viewport().gui_get_focus_owner()
+	var pad = net.main.get_node_or_null("Pad")
+	if pad != null and pad.keyboard_open() and name_edit.is_visible_in_tree():
+		return      # typing on the on-screen keyboard: leave the focus on its keys
 	if not open or not Settings.pad_mode or (f != null and stage.is_ancestor_of(f) and f.is_visible_in_tree()):
 		return
 	for b in (online_box if online_box.visible else offline_box).get_children():

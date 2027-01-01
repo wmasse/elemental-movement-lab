@@ -18,8 +18,8 @@ extends "res://scripts/ultimates/base.gd"
 ## flames still draw, and the RMB blast still hits structures.
 ## Pressing X again (after ult_system.cancel_after) drops out early: no blast, capped momentum.
 ##
-## Other players: the diver's machine sends five one-shot events through p.fx_event ("ult_start",
-## "ult_apex", "ult_dive", "ult_impact", "ult_end"); on every other machine remote_fx() (static,
+## Other players: the diver's machine sends one-shot events through p.fx_event ("ult_start",
+## "ult_apex", "ult_dive", "ult_impact", "ult_end", and "ult_now" for a newcomer); on every other machine remote_fx() (static,
 ## below) turns them into the same look on that player's remote body (scripts/looks/ult_fire/
 ## remote.gd). Movement and melted / broken structures already travel through the normal channels.
 
@@ -119,6 +119,14 @@ func start() -> void:
 	look_fx.setup(p)
 	look_fx.launch(p.feet(), p.is_on_floor())
 	p.fx_event("ult_start", [p.feet(), p.is_on_floor()])
+
+
+## Someone joined while she is in the air (ult_system.gd asks a few times over the first two
+## seconds, until the newcomer knows this player): where the flight is right now. Everyone who
+## already shows it ignores this.
+func announce() -> void:
+	if phase != OVER:
+		p.fx_event("ult_now", [phase, _phase_t, _dir])
 
 
 func end(clean: bool) -> void:
@@ -358,6 +366,17 @@ static func remote_fx(body, what: String, a: Array) -> bool:
 			node.name = REMOTE_NODE
 			body.add_child(node)
 			node.begin(body, a[0], a[1])
+			return true
+		"ult_now":
+			if a.size() != 3 or typeof(a[0]) != TYPE_INT or a[0] < RISE or a[0] > DIVE \
+					or typeof(a[1]) != TYPE_FLOAT or not is_finite(a[1]) \
+					or typeof(a[2]) != TYPE_VECTOR3 or not a[2].is_finite() or a[2].length() < 0.5:
+				return false
+			if node == null and body.el_name == "fire":
+				node = Remote.new()
+				node.name = REMOTE_NODE
+				body.add_child(node)
+				node.join(body, PHASE_NAMES[a[0]], clampf(a[1], 0.0, 5.0), a[2].normalized())
 			return true
 		"ult_apex", "ult_end":
 			if a.size() != 0:

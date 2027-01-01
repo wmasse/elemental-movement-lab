@@ -78,6 +78,7 @@ var _status := ""             # Play together: what is wrong with the entry
 var _name_edit: LineEdit
 var _port_edit: LineEdit
 var _addr_edit: LineEdit
+var _again                    # the line under FIND GAMES (names F1, or the pause menu on a controller)
 var _drag := false
 var _settings_at := [0, -1]   # settings page: tab and row to come back to after a window change
 var _t := 0.0
@@ -120,6 +121,7 @@ func _add_sound() -> void:
 	audio.set("main", main)
 	main.add_child(audio)
 	audio.get("world_voice").set_physics_process(false)
+	audio.get("world_voice").set_map(map_id)      # the chosen map's ambience
 
 
 # ================================================================== the picture
@@ -359,15 +361,18 @@ func _page_together() -> Control:
 	kit.label(holder, "One player hosts. Everyone else joins with the host's address.", 13, _at(22, 18), kit.ink(0.7), 430.0)
 	kit.label(holder, "YOUR NAME", 13, _at(22, 66))
 	_name_edit = kit.edit(holder, saved_name, "Player", _at(126, 58), Vector2(220, 34), 16)
+	_name_edit.set_meta("title", "YOUR NAME")      # shown on the on-screen keyboard
 	var host: Button = kit.button(holder, "HOST A GAME", _at(22, 112), Vector2(220, 42), _on_host, 19, "card")
 	kit.label(holder, "PORT", 13, _at(262, 125))
 	_port_edit = kit.edit(holder, "24565", "24565", _at(308, 116), Vector2(92, 34), 5)
+	_port_edit.set_meta("title", "PORT")
 	var join: Button = kit.button(holder, "JOIN", _at(22, 170), Vector2(120, 42), _on_join, 19, "card")
 	_addr_edit = kit.edit(holder, "", "host's address, e.g. 192.168.1.20", _at(160, 174), Vector2(294, 34), 64)
+	_addr_edit.set_meta("title", "HOST'S ADDRESS")
 	_addr_edit.text_submitted.connect(func(_text): _on_join())
 	var find: Button = kit.button(holder, "FIND GAMES ON MY NETWORK", _at(22, 228), Vector2(340, 42), _on_browse, 18, "card")
-	kit.label(holder, "Opens the game with the list of games found on your network. F1 or the pause menu shows it again.", 12,
-		_at(22, 278), kit.ink(0.6), 430.0)
+	_again = kit.label(holder, "", 12, _at(22, 278), kit.ink(0.6), 430.0)
+	_again_text()
 	var back: Button = kit.button(holder, "BACK", _at(22, 370), Vector2(180, 40), _back, 19, "card")
 	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, back])
 	# Side by side pairs: left / right move between the button and its field.
@@ -376,6 +381,13 @@ func _page_together() -> Control:
 		pair[1].focus_neighbor_left = pair[1].get_path_to(pair[0])
 	_status = ""
 	return host
+
+
+## F1 is a key only a keyboard has: a controller opens that menu from the pause menu.
+func _again_text() -> void:
+	if is_instance_valid(_again):
+		_again.text = "Opens the game with the list of games found on your network. %s shows it again." % (
+			"PLAY TOGETHER in the pause menu (Start)" if Settings.pad_mode else "F1 or the pause menu")
 
 
 func _net_request() -> Dictionary:
@@ -584,6 +596,12 @@ func _pick_map(id: String) -> void:
 	map_id = id
 	Settings.put("map", id)
 	Maps.select(id)
+	var audio = main.get_node_or_null("Audio")
+	if changed and audio != null:
+		if world != null:
+			audio.world_voice.leave_bed()      # it fades out while the other map is loaded
+		else:
+			audio.world_voice.set_map(id)
 	if changed and world != null:
 		# Theme A shows the chosen map behind the menu: load it in.
 		_busy = "Inking the map ..."
@@ -648,6 +666,7 @@ func _process(delta: float) -> void:
 	if _pad_shown != Settings.pad_mode:
 		_pad_shown = Settings.pad_mode
 		_kits.clear()
+		_again_text()
 		canvas.queue_redraw()
 	if page in ["hero", "skins"]:      # controller: the right stick turns the hero, like dragging
 		stage.turn = wrapf(stage.turn + Input.get_axis("look_left", "look_right") * 2.5 * delta, -PI, PI)

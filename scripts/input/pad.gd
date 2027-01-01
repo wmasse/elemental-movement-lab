@@ -3,6 +3,7 @@ extends Node
 ##   - notices which device was used last (Settings.pad_mode: prompts follow it)
 ##   - walks the menus with the d-pad and the left stick, with a repeat while held. Menus see
 ##     ordinary ui_up / ui_down / ui_left / ui_right steps, so one push is one step
+##   - A on a text field opens the on-screen keyboard (scripts/ui/home/osk.gd)
 ##   - light rumble on a few strong moments in the game (settings: "Vibration")
 ##   - a controller that is unplugged lets go of everything and opens the pause menu
 ## Added by scripts/ui/home/boot.gd, to the home screen and to the game. A, B and Start are
@@ -32,6 +33,7 @@ var _dpad := ""
 var _dir := ""
 var _repeat := 0.0
 var _root: Node                    # the open menu, or null
+var _osk                           # the on-screen keyboard while it is open
 var _wait_centre := false          # a stick held while a menu opens does nothing until let go
 var _mouse_travel := 0.0
 var _mouse_stamp := 0
@@ -109,6 +111,8 @@ func _on_connection(_which: int, connected: bool) -> void:
 
 ## The open menu's controls, or null while the game is being played.
 func menu_root() -> Node:
+	if keyboard_open():
+		return _osk.holder
 	var home = main.get_node_or_null("Home")
 	if home != null:
 		return home.holder
@@ -121,7 +125,30 @@ func menu_root() -> Node:
 	return null
 
 
+func keyboard_open() -> bool:
+	return is_instance_valid(_osk) and not _osk.is_queued_for_deletion()
+
+
+## A on a text field: nothing can be typed with a controller, so bring up the keys.
+func _open_keyboard() -> bool:
+	var f := get_viewport().gui_get_focus_owner() as LineEdit
+	if f == null or keyboard_open() or not f.editable or not f.is_visible_in_tree() or menu_root() == null:
+		return false
+	var home = main.get_node_or_null("Home")
+	_osk = load("res://scripts/ui/home/osk.gd").new()
+	_osk.name = "ScreenKeyboard"
+	main.add_child(_osk)
+	var p = main.get("player")
+	var el: String = home.element if home != null else (p.el_name if is_instance_valid(p) else "earth")
+	_osk.open_for(f, home.th if home != null else load("res://scripts/ui/home/themes.gd").theme("a"),
+		load("res://scripts/hud.gd").EL[el][0], String(f.get_meta("title", "TYPE")))
+	return true
+
+
 func _input(e: InputEvent) -> void:
+	if e is InputEventJoypadButton and e.button_index == JOY_BUTTON_A and e.pressed and _open_keyboard():
+		get_viewport().set_input_as_handled()
+		return
 	if e is InputEventJoypadMotion and e.axis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y]:
 		if e.axis == JOY_AXIS_LEFT_X:
 			_stick.x = e.axis_value

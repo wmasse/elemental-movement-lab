@@ -395,21 +395,26 @@ static func cap_text(act: String) -> String:
 	return _cap(s[0] if s[0] != "" else s[1]) if s != ["", ""] else "unbound"
 
 
-## Key names inside a sentence ("hold Space to rise") -> button names, while a controller is
-## in use. With keyboard and mouse the sentence comes back unchanged.
+## Key names inside a sentence ("hold Space to rise") -> what the player has to press now: the
+## button names while a controller is in use, the new key after rebinding. A key that was not
+## rebound keeps the words as written.
 const SENTENCE_KEYS := {"Space": "jump", "Ctrl": "slide", "LMB": "ability_1", "RMB": "ability_2",
 	"V": "ult_guard", "WASD": "move"}
 
 static func sentence(text: String) -> String:
-	if not pad_mode:
+	if not pad_mode and binds.is_empty():
 		return text
 	var words := text.split(" ")
 	for i in words.size():
 		var bare := words[i].rstrip(",.;:)")
+		var now := bare
 		if SENTENCE_KEYS.has(bare):
-			words[i] = cap_text(SENTENCE_KEYS[bare]) + words[i].substr(bare.length())
+			var act: String = SENTENCE_KEYS[bare]
+			if pad_mode or act == "move" or binds.has(act):
+				now = cap_text(act)
 		elif bare == "S":
-			words[i] = "Stick back" + words[i].substr(bare.length())
+			now = "Stick back" if pad_mode else (cap_text("move_back") if binds.has("move_back") else bare)
+		words[i] = now + words[i].substr(bare.length())
 	return " ".join(words)
 
 

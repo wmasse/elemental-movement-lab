@@ -64,6 +64,8 @@ var note := ""                     # short HUD message beside the meter (see hud
 var note_stamp := -100000          # msec tick it was set
 var _peer_count := 0
 var _tell_in := 0.0
+var _announce_left := 0.0         # s for which a running ult keeps telling a newcomer where it is
+var _announce_in := 0.0
 var _fov_applied := 0.0
 var ready_stamp := -100000         # msec tick when the charge last became full (HUD flash)
 var gain_stamp := -100000          # msec tick of the last chunk gained (HUD flash)
@@ -136,7 +138,16 @@ func _net_tick(delta: float) -> void:
 	var n: int = NetHook.inst.peers.size() if _online() else 0
 	if n > _peer_count:
 		_tell_in = 1.0
+		_announce_left = 2.0
 	_peer_count = n
+	# An ult too quick for that one message (the Phoenix climbs for a second or so) says where it is
+	# several times, so a newcomer sees it as soon as their game knows this player.
+	if _announce_left > 0.0:
+		_announce_left -= delta
+		_announce_in -= delta
+		if _announce_in <= 0.0 and n > 0 and ult != null and ult.has_method("announce"):
+			_announce_in = 0.15
+			ult.announce()
 	if _tell_in > 0.0:
 		_tell_in -= delta
 		if _tell_in <= 0.0 and n > 0:

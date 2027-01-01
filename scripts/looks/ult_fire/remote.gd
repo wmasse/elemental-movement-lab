@@ -5,6 +5,7 @@ extends Node
 ## sends through p.fx_event (see scripts/ultimates/fire.gd, remote_fx()):
 ##   ult_start [feet, on_floor]   ult_apex []   ult_dive [dir]
 ##   ult_impact [point, normal, radius]   ult_end []
+##   ult_now [phase, seconds into it, dir]   for someone who joined in the middle: see join()
 ## It never touches movement or structures (those arrive through the normal channels), and it
 ## frees itself: when the look has finished, when the body stops being fire or is teleported
 ## (respawn), or after MAX_LIFE whatever happened (a lost "end" can never leave wings behind).
@@ -39,6 +40,20 @@ func begin(body, feet: Vector3, on_floor: bool) -> void:
 	p.add_child(look)
 	look.setup(p)
 	look.launch(feet, on_floor)
+
+
+## Joined in the middle of the flight: the bird as it is by now, without the burst of the launch.
+func join(body, ph: String, seconds: float, dir: Vector3) -> void:
+	p = body
+	_last = p.global_position
+	_clock = Time.get_ticks_usec()
+	look = Look.new()
+	p.add_child(look)
+	look.setup(p)
+	phase = ph
+	_phase_t = seconds
+	_t = seconds
+	_dir = dir
 
 
 func event(what: String, a: Array) -> void:
@@ -82,6 +97,9 @@ func _process(delta: float) -> void:
 	var pos: Vector3 = p.global_position
 	var vel: Vector3 = p.velocity
 	var moved := pos.distance_to(_last)
+	# A leap straight along the flight is the connection catching up after a stall, not a respawn.
+	var caught_up := not _over and moved < 60.0 and vel.length() > 20.0 \
+			and (pos - _last).dot(vel) > 0.9 * moved * vel.length()
 	_last = pos
 	# Not a phoenix any more: element switched, teleported (respawn), or far too long. The
 	# allowance is the ult's own top speed over this frame, so a long frame (a hitch on this
@@ -91,7 +109,7 @@ func _process(delta: float) -> void:
 	var now := Time.get_ticks_usec()
 	var real := maxf(delta, float(now - _clock) / 1000000.0)
 	_clock = now
-	if p.el_name != "fire" or moved > JUMP + MAX_SPEED * real * 1.5 or _t > MAX_LIFE:
+	if p.el_name != "fire" or (moved > JUMP + MAX_SPEED * real * 1.5 and not caught_up) or _t > MAX_LIFE:
 		_free_all()
 		return
 	if not _over and _t > MAX_FLIGHT:

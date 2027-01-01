@@ -626,6 +626,14 @@ func _draw_marker() -> void:
 	var half := Vector2(W * 0.5 - margin, 360.0 - margin)
 	var k := minf(half.x / maxf(absf(dir.x), 0.0001), half.y / maxf(absf(dir.y), 0.0001))
 	var p := centre + dir * k
+	# Keep the arrow off the corner read-outs: hero plate and bars (top left),
+	# the clock and its hint (top middle), the speed read-out (bottom left).
+	if p.y < 168.0 and p.x < 430.0:
+		p.y = 168.0
+	elif p.y < 146.0 and absf(p.x - W * 0.5) < 180.0:
+		p.y = 146.0
+	elif p.y > 590.0 and p.x < 225.0:
+		p.y = 590.0
 	var side := dir.orthogonal()
 	var sz := 17.0 + beat * 3.0
 	var tri := PackedVector2Array([p + dir * sz, p - dir * sz * 0.7 + side * sz * 0.85, p - dir * sz * 0.25, p - dir * sz * 0.7 - side * sz * 0.85])

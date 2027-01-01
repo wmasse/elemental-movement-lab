@@ -2,7 +2,7 @@ extends CanvasLayer
 ## In-game menu layer, added by scripts/ui/home/boot.gd when the game is played (not in
 ## automated runs):
 ##   - Esc (Start on a controller) opens the pause menu: resume, settings, controls, play
-##     together, back to home, quit.
+##     together, change map, back to home, quit.
 ##     Playing alone, the game really pauses. In a multiplayer game it keeps running (your
 ##     character must not freeze on everyone's screen), but game keys are held back while
 ##     the menu is open, the same way the Play Together menu does it.
@@ -17,6 +17,7 @@ const Boot = preload("res://scripts/ui/home/boot.gd")
 const SettingsPage = preload("res://scripts/ui/settings/settings_page.gd")
 const ControlsPage = preload("res://scripts/ui/settings/controls_page.gd")
 const Hud = preload("res://scripts/hud.gd")
+const Maps = preload("res://scripts/world/maps.gd")
 
 var main
 var kit
@@ -168,16 +169,34 @@ func _show(which: String, focus_on := "") -> void:
 			_place(_content, Vector2(_panel.position.x + 24.0, _panel.position.y + 70.0))
 			_content.setup(kit, {"back": _back})
 			first = _content.first_focus()
+		"change map":
+			var maps: Array = Maps.ids()
+			_panel = Rect2((w - 400.0) * 0.5, 146.0, 400.0, 104.0 + (maps.size() + 1) * 54.0)
+			var list: Array = []
+			for i in maps.size():
+				var here: bool = maps[i] == Maps.current_id()
+				var b: Button = kit.button(holder, Maps.display_name(maps[i]).to_upper(), _panel.position + Vector2(44.0, 86.0 + i * 54.0),
+					Vector2(300, 44), _to_map.bind(maps[i]), 21, "card", _wash() if here else Color(0, 0, 0, 0))
+				list.append(b)
+				if here:
+					first = b
+			list.append(kit.button(holder, "BACK", _panel.position + Vector2(44.0, 86.0 + maps.size() * 54.0), Vector2(300, 44), _back, 21, "card"))
+			kit.chain(list)
 		_:
 			var items := [["RESUME", close_menu], ["SETTINGS", _show.bind("settings")],
 				["CONTROLS", _show.bind("controls")], ["BACK TO HOME", _to_home], ["QUIT GAME", _quit]]
 			if main.net != null and main.net.ui != null and main.get_node_or_null("Tutorial") == null:
 				items.insert(3, ["PLAY TOGETHER", _to_net])      # F1's menu: a controller has no F1
-			_panel = Rect2((w - 400.0) * 0.5, 146.0, 400.0, 104.0 + items.size() * 54.0)
+			items.insert(items.size() - 2, ["CHANGE MAP", _show.bind("change map")])      # the M key: same
+			_panel = Rect2((w - 400.0) * 0.5, 120.0, 400.0, 104.0 + items.size() * 54.0)
 			var buttons: Array = []
 			for i in items.size():
 				var b: Button = kit.button(holder, items[i][0], Vector2(_panel.position.x + 44.0, _panel.position.y + 86.0 + i * 54.0),
 					Vector2(300, 44), items[i][1], 21, "card")
+				if items[i][0] == "CHANGE MAP" and not _can_change_map():
+					b.disabled = true      # online the host's map is everyone's; the tutorials are built on Sunwash
+					b.focus_mode = Control.FOCUS_NONE
+					continue
 				buttons.append(b)
 				if focus_on != "" and String(items[i][0]).to_lower() == focus_on:
 					first = b
@@ -197,6 +216,17 @@ func _place(c: Control, at: Vector2) -> void:
 func _to_net() -> void:
 	close_menu()
 	main.net.ui.open_menu()
+
+
+func _can_change_map() -> bool:
+	return not _online() and main.get_node_or_null("Tutorial") == null
+
+
+func _to_map(id: String) -> void:
+	if id == Maps.current_id() and main.world != null:
+		close_menu()
+	elif _can_change_map():
+		Maps.switch_to(get_tree(), id)
 
 
 func _to_home() -> void:
@@ -254,7 +284,7 @@ func _draw() -> void:
 	canvas.draw_rect(Rect2((r.position + Vector2(8, 8)) * kit.s, r.size * kit.s), Color(wash.r, wash.g, wash.b, 0.9))
 	canvas.draw_rect(Rect2(r.position * kit.s, r.size * kit.s), Hud.PAPER)
 	canvas.draw_rect(Rect2(r.position * kit.s, r.size * kit.s), kit.ink(), false, 3.0 * kit.s)
-	var title: String = {"menu": "PAUSED", "settings": "SETTINGS", "controls": "CONTROLS"}[page]
+	var title: String = {"menu": "PAUSED", "settings": "SETTINGS", "controls": "CONTROLS", "change map": "CHANGE MAP"}[page]
 	kit.text(canvas, r.position + Vector2(26.0, 50.0), title, 34, kit.ink(), 0, 0.0, kit.slant)
 	var hint := "Esc: back" if page != "menu" else "Esc: resume"
 	if Settings.pad_mode:

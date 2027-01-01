@@ -35,6 +35,8 @@ const SOUNDS := {
 	"step_earth": {f = "step_earth_%d.wav", n = 4, vol = -10.0, pitch = 0.08, vary = 2.0, reach = 9.0, far = 60.0, prio = 0},
 	"step_ice": {f = "step_ice_%d.wav", n = 4, vol = -13.0, pitch = 0.08, vary = 2.0, reach = 9.0, far = 60.0, prio = 0},
 	"step_water": {f = "step_water_%d.wav", n = 4, vol = -11.0, pitch = 0.08, vary = 2.0, reach = 9.0, far = 60.0, prio = 0},
+	"splash": {f = "splash_%d.wav", n = 2, vol = -8.0, pitch = 0.08, reach = 12.0, far = 80.0},
+	"wade_loop": {f = "wade_loop.ogg", vol = -12.0, loop = true, rise = 0.12, out = 0.2, reach = 10.0, far = 70.0},
 	"jump": {f = "jump_%d.wav", n = 2, vol = -10.0, pitch = 0.06, reach = 10.0, far = 70.0},
 	"land_soft": {f = "land_soft_%d.wav", n = 2, vol = -8.0, pitch = 0.06, reach = 10.0, far = 70.0},
 	"land_hard": {f = "land_hard_%d.wav", n = 2, vol = -5.0, pitch = 0.05, reach = 14.0, far = 100.0},
@@ -46,11 +48,17 @@ const SOUNDS := {
 	"el_switch": {f = "el_switch.wav", vol = -9.0, pitch = 0.0},
 	"respawn": {f = "tt_restart.wav", vol = -9.0, pitch = 0.0, gap = 0.3},
 
+	# ---- thrown up by your own ability (the plain jump is not played for these)
+	"launch_earth": {f = "launch_earth.wav", vol = -6.0, pitch = 0.06, reach = 14.0, far = 110.0, gap = 0.3},
+	"launch_water": {f = "launch_water.wav", vol = -7.0, pitch = 0.06, reach = 14.0, far = 110.0, gap = 0.3},
+	"launch_fire": {f = "launch_fire.wav", vol = -7.0, pitch = 0.06, reach = 14.0, far = 110.0, gap = 0.3},
+
 	# ---- earth
 	"earth_build": {f = "earth_build_%d.wav", n = 2, vol = -5.0, pitch = 0.07, gap = 0.06, reach = 18.0},
 	"earth_slam_start": {f = "earth_slam_start.wav", vol = -7.0},
 	"earth_slam_loop": {f = "earth_slam_loop.ogg", vol = -8.0, loop = true, rise = 0.1, out = 0.08},
 	"earth_slam_land": {f = "earth_slam_land.wav", vol = -1.0, prio = 2, duck = 0.5, reach = 26.0, far = 220.0},
+	"earth_chip": {f = "earth_chip_%d.wav", n = 3, vol = -8.0, pitch = 0.08, gap = 0.08, prio = 0, reach = 14.0, far = 90.0},
 	"earth_crumble": {f = "earth_crumble_%d.wav", n = 2, vol = -8.0, pitch = 0.08, gap = 0.08, reach = 16.0},
 
 	# ---- ice
@@ -100,7 +108,13 @@ const SOUNDS := {
 	"ult_start_air": {f = "ult_start_air.wav", vol = -1.0, pitch = 0.0, prio = 2, duck = 0.8, reach = 30.0, far = 260.0},
 	"ult_start_fire": {f = "ult_start_fire.wav", vol = -1.0, pitch = 0.0, prio = 2, duck = 0.8, reach = 30.0, far = 260.0},
 	"ult_start_water": {f = "ult_start_water.wav", vol = -1.0, pitch = 0.0, prio = 2, duck = 0.8, reach = 30.0, far = 260.0},
-	"ult_loop": {f = "ult_loop.ogg", vol = -10.0, loop = true, rise = 0.5, out = 0.4, reach = 20.0, far = 160.0},
+	"ult_loop": {f = "ult_loop.ogg", vol = -14.0, loop = true, rise = 0.5, out = 0.4, reach = 20.0, far = 160.0},   # the same drone under all five
+	"ult_loop_earth": {f = "ult_loop_earth.ogg", vol = -6.0, loop = true, rise = 0.25, out = 0.5, reach = 26.0, far = 200.0},
+	"ult_loop_ice": {f = "ult_loop_ice.ogg", vol = -10.0, loop = true, rise = 0.4, out = 0.6, reach = 20.0, far = 160.0},
+	"ult_loop_air": {f = "ult_loop_air.ogg", vol = -8.0, loop = true, rise = 0.5, out = 0.6, reach = 24.0, far = 200.0},
+	"ult_loop_fire": {f = "ult_loop_fire.ogg", vol = -8.0, loop = true, rise = 0.15, out = 0.25, reach = 24.0, far = 200.0},
+	"ult_loop_water": {f = "ult_loop_water.ogg", vol = -9.0, loop = true, rise = 0.4, out = 0.5, reach = 20.0, far = 160.0},
+	"ult_guard": {f = "ult_guard.wav", vol = -6.0, gap = 0.2, reach = 18.0},
 	"ult_end": {f = "ult_end.wav", vol = -7.0, pitch = 0.0, reach = 20.0},
 	"ult_fire_apex": {f = "ult_fire_apex.wav", vol = -7.0, pitch = 0.0, reach = 24.0, far = 220.0},
 	"ult_fire_dive": {f = "ult_fire_dive.wav", vol = -4.0, pitch = 0.0, prio = 2, reach = 24.0, far = 220.0},
@@ -130,9 +144,9 @@ const SOUNDS := {
 	"ui_back": {f = "ui_back.wav", vol = -8.0, pitch = 0.0, vary = 0.0, bus = "UI"},
 
 	# ---- the bed under everything
-	"amb_sunwash": {f = "amb_sunwash.ogg", vol = -6.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
-	"amb_duskwater": {f = "amb_duskwater.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
-	"amb_cloudrest": {f = "amb_cloudrest.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
+	"amb_sunwash": {f = "amb_sunwash.ogg", vol = -6.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
+	"amb_duskwater": {f = "amb_duskwater.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
+	"amb_cloudrest": {f = "amb_cloudrest.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0, out = 2.0},
 	"music_theme": {f = "music_theme.ogg", vol = -13.0, loop = true, bed = true, bus = "Music", rise = 4.0},
 }
 
@@ -142,6 +156,12 @@ const AMBIENCE := {"sunwash": "amb_sunwash", "duskwater": "amb_duskwater", "clou
 const GROUND_STEP := {"sunwash": "step_sand", "duskwater": "step_stone", "cloudrest": "step_stone", "": "step_stone"}
 ## Footstep on built surfaces (player.surface).
 const SURFACE_STEP := {"earth": "step_earth", "ice": "step_ice", "water": "step_water"}
+## Water that belongs to a map (built puddles say so themselves, as player.surface). y: height of
+## its surface; at + r: a round pool, without them everywhere on the map that lies below y.
+const MAP_WATER := {
+	"duskwater": {y = 0.0},
+	"sunwash": {y = -0.42, at = Vector2(-55.0, 95.0), r = 19.5},
+}
 ## One music loop for every map; "" for none.
 const MUSIC := "music_theme"
 
@@ -192,6 +212,14 @@ const BROKEN := {
 }
 ## A puddle froze over.
 const FROZE := "ice_freeze"
+
+## Thrown upward by your own ability, per element: the accent, and the effect event that must have
+## come just before ("" = none needed: earth pillars, slam bounces and the end of Stone Tide).
+const LAUNCH := {
+	"earth": {ev = "launch_earth", after = ""},
+	"water": {ev = "launch_water", after = "geyser"},
+	"fire": {ev = "launch_fire", after = "blast"},
+}
 
 ## Pitch of the shared ultimate loop and the element-switch sound, per element.
 const ELEMENT_PITCH := {"earth": 0.8, "ice": 1.26, "air": 1.12, "fire": 1.0, "water": 0.9}

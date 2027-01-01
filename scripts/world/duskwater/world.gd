@@ -78,10 +78,12 @@ func course_points() -> Array:
 	]
 
 
-## Set from full laps run by tools/course_bot_*.gd with each element (65 to about 210 s): bronze is
-## within reach of the slowest kit driven carefully, gold asks for a quick kit driven well.
+## Set from full laps run by tools/course_bot_*.gd with each element (65 to about 150 s): bronze is
+## within reach of the slowest kit driven carefully (ice, 149 s; earth is 127 s with a pillar and
+## ramp chain up the temple and stacked pillars up to the west deck), gold asks for a quick kit
+## driven well.
 func course_medals() -> Array:
-	return [85.0, 125.0, 205.0]
+	return [85.0, 125.0, 155.0]
 
 
 func _ready() -> void:

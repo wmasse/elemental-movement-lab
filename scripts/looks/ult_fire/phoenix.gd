@@ -68,7 +68,6 @@ var _lines_amt := 0.0
 var _trail_mi: MeshInstance3D
 var _trail_mesh: ImmediateMesh
 var _ribbons: Array = [[], [], []]   # body, right tip, left tip: arrays of {pos, age, life, w}
-var _scorches: Array = []            # {mi, mat, age}
 var _f := Vector3.FORWARD            # the bird's frame: forward, up
 var _tail_dir := Vector3.DOWN
 var _spread := 0.2
@@ -188,7 +187,6 @@ func _need(secs: float) -> void:
 func update(delta: float, phase: String, k: float, dir: Vector3) -> void:
 	_t += delta
 	_busy = maxf(0.0, _busy - delta)
-	_update_scorches(delta)
 	if p == null or not is_instance_valid(p):
 		return
 	var centre: Vector3 = p.visual_position()
@@ -620,9 +618,28 @@ func _scorch(point: Vector3, up: Vector3, radius: float, seed: float) -> void:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	var m := FireFx._mat(ScorchShader, {"age": 0.0, "seed": seed})
-	var mi := _mesh_node(mesh, m, -1)
-	_scorches.append({"mi": mi, "mat": m, "age": 0.0})
-	_need(SCORCH_LIFE + 0.1)
+	# It lies on the ground, not on the player: it belongs to the world, so it cools to the end
+	# even if this player switches element, respawns or leaves first.
+	var mark := Scorch.new()
+	mark.mat = m
+	mark.top_level = true
+	mark.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_mesh_node(mesh, m, -1, mark)
+	p.get_parent().add_child(mark)
+	mark.global_transform = Transform3D.IDENTITY      # the mesh is in world coordinates
+
+
+## The mark an impact leaves: cools for SCORCH_LIFE seconds and removes itself.
+class Scorch extends Node3D:
+	var mat: ShaderMaterial
+	var age := 0.0
+
+	func _process(delta: float) -> void:
+		age += delta
+		if age >= SCORCH_LIFE:
+			queue_free()
+		else:
+			mat.set_shader_parameter("age", age / SCORCH_LIFE)
 
 
 ## The ground under `at` (looking along -up), lifted a little; built pieces are looked through.
@@ -641,20 +658,6 @@ func _drape(space: PhysicsDirectSpaceState3D, at: Vector3, up: Vector3, fallback
 	return fallback
 
 
-func _update_scorches(delta: float) -> void:
-	var i := 0
-	while i < _scorches.size():
-		var s: Dictionary = _scorches[i]
-		s.age += delta
-		if s.age >= SCORCH_LIFE or not is_instance_valid(s.mi):
-			if is_instance_valid(s.mi):
-				s.mi.queue_free()
-			_scorches.remove_at(i)
-			continue
-		s.mat.set_shader_parameter("age", s.age / SCORCH_LIFE)
-		i += 1
-
-
 # ---------------------------------------------------------------- ending
 
 func release() -> void:
@@ -662,7 +665,7 @@ func release() -> void:
 
 
 func done() -> bool:
-	if not _gone or _busy > 0.0 or not _scorches.is_empty():
+	if not _gone or _busy > 0.0:
 		return false
 	for pts in _ribbons:
 		if pts.size() >= 2:

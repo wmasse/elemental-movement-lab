@@ -10,6 +10,11 @@ const Table = preload("res://scripts/audio/sound_table.gd")
 var split_delay := 0.12          # s after the gate chime before the ahead / behind cue
 var medal_delay := 0.9           # s after the finish before the medal
 var best_delay := 1.1            # s after that before the "new best" flourish
+var ridge_gap := 0.8             # s between build sounds while Stone Tide raises its ridge (a piece every
+                                 # 0.13 s): its loop is the rumble, these are stones locking inside it
+var ridge_db := -7.0             # and they are this much quieter than a pillar
+var ridge_gone_gap := 0.45       # the same when the ridge crumbles again, piece after piece
+var ridge_gone_db := -4.0
 
 var audio                         # scripts/audio/audio.gd
 var main                          # scripts/main.gd
@@ -17,6 +22,11 @@ var main                          # scripts/main.gd
 var _tt_state := 0
 var _tt_passes := 0
 var _tt_result := -100000
+var _beds := {}                   # ambience sound name -> its Loop
+var _bed := ""                    # the one that is up
+var _hp := {}                     # built earth -> the strength it had when last looked at
+var _ridge_at := -100.0
+var _ridge_gone_at := -100.0
 
 
 func _ready() -> void:
@@ -24,10 +34,10 @@ func _ready() -> void:
 	var id := ""
 	if main.get("world") != null:
 		id = load("res://scripts/world/maps.gd").current_id()
-	for bed in [Table.AMBIENCE.get(id, Table.AMBIENCE[""]), Table.MUSIC]:
-		var l = audio.loop(bed)
-		if l != null:
-			l.level = 1.0
+	set_map(id)
+	var music = audio.loop(Table.MUSIC)
+	if music != null:
+		music.level = 1.0
 
 	var structures: Node = main.get_node_or_null("Structures")
 	if structures != null:
@@ -35,6 +45,28 @@ func _ready() -> void:
 
 	get_tree().node_added.connect(_on_node)
 	_wire_menus(get_tree().root)
+
+
+## The ambience of a map, cross-faded with the one before. The game calls this once; the home
+## screen has no world of its own sound, so it says which map is chosen (scripts/ui/home/home.gd).
+func set_map(id: String) -> void:
+	var bed: String = Table.AMBIENCE.get(id, Table.AMBIENCE[""])
+	if bed == _bed:
+		return
+	if _beds.get(_bed) != null:
+		_beds[_bed].level = 0.0
+	_bed = bed
+	if not _beds.has(bed):
+		_beds[bed] = audio.loop(bed)
+	if _beds[bed] != null:
+		_beds[bed].level = 1.0
+
+
+## The scene is about to be loaded again with another map: let this bed fade out across it.
+func leave_bed() -> void:
+	audio.leave_behind(_beds.get(_bed))
+	_beds.erase(_bed)
+	_bed = ""
 
 
 # ---------------------------------------------------------------- built pieces
@@ -52,12 +84,37 @@ func _piece_built(s: Node) -> void:
 		key = "%s:%s" % [s.element, s.kind]
 		s.destroyed.connect(_piece_broken.bind(s))
 		s.child_entered_tree.connect(_piece_child.bind(s, String(s.element)))
-	else:
+		if s.element == "earth":
+			_hp[s] = float(s.hp)
+			s.tree_exiting.connect(_forget.bind(s))
+	else:      # an updraft
 		var l = audio.loop(Table.UPDRAFT_LOOP, s, Vector3(0, 6, 0))
 		if l != null:
 			l.level = 1.0
-	if Table.BUILT.has(key):
+	if _is_ridge(s):
+		if audio.now() - _ridge_at >= ridge_gap:
+			_ridge_at = audio.now()
+			audio.play(Table.BUILT[key], s.global_position, ridge_db)
+	elif Table.BUILT.has(key):
 		audio.play(Table.BUILT[key], s.global_position)
+
+
+## A piece of the wall Stone Tide leaves behind: the only built earth that has a lifetime.
+func _is_ridge(s: Node) -> bool:
+	return s.get("element") == "earth" and s.get("kind") == "pillar" and float(s.lifetime) > 0.0
+
+
+func _forget(s: Node) -> void:
+	_hp.erase(s)
+
+
+## Built earth that was hurt but still stands: nothing says so, its strength just went down.
+func _chips() -> void:
+	for s in _hp:
+		if s.hp < _hp[s]:
+			_hp[s] = float(s.hp)
+			if s.hp > 0.0 and not s.dying:
+				audio.play("earth_chip", s.global_position)
 
 
 func _piece_broken(melted: bool, s: Node) -> void:
@@ -67,6 +124,12 @@ func _piece_broken(melted: bool, s: Node) -> void:
 	elif s.lifetime > 0.0 and s.age >= s.lifetime:
 		how = "fade"
 	var key := "%s:%s" % [s.element, how]
+	_hp.erase(s)
+	if how == "fade" and _is_ridge(s):
+		if audio.now() - _ridge_gone_at >= ridge_gone_gap:
+			_ridge_gone_at = audio.now()
+			audio.play(Table.BROKEN[key], s.global_position, ridge_gone_db)
+		return
 	if Table.BROKEN.has(key):
 		audio.play(Table.BROKEN[key], s.global_position)
 
@@ -85,6 +148,7 @@ func _physics_process(_delta: float) -> void:
 		audio.play("respawn")
 	if InputMap.has_action("restart_run") and Input.is_action_just_pressed("restart_run"):
 		audio.play("tt_restart")
+	_chips()
 	var m = main.get("mode")
 	if m == null or not is_instance_valid(m) or m.get("passes") == null:
 		return

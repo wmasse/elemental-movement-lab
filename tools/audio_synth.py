@@ -366,6 +366,28 @@ def step_water(i):
     return finish_shot(b, d, -18)
 
 
+@variants("splash", 2)
+def splash(i):
+    """Dropping into shallow water: a slap, a sheet of spray thrown up, drops falling back."""
+    d = 0.75
+    b = padded(d)
+    put(b, tone(ramp(0.12, rng.uniform(150, 180), 65)) * decay(0.12, 0.1), 0.0, 0.7)
+    put(b, sweep(white(0.5), ramp(0.5, rng.uniform(2400, 3000), 800), "bp", 0.7) * decay(0.5, 0.42, 0.006), 0.0, 1.0)
+    for _ in range(14):
+        f = rng.uniform(450, 1400)
+        put(b, plip(f, f * rng.uniform(1.6, 2.1), rng.uniform(0.02, 0.045)), rng.uniform(0.1, 0.65), rng.uniform(0.12, 0.35))
+    return finish_shot(b, d, -16)
+
+
+@sound("wade_loop.ogg")
+def wade_loop():
+    """Legs pushing through water: a slow slosh over the same stream the water kit uses."""
+    d = 4.0
+    t = tt(d)
+    slosh = sweep(white(d), wander(d, 1.5, 450, 1100), "bp", 0.9) * (0.45 + 0.55 * np.sin(2 * np.pi * 1.25 * t) ** 2)
+    return finish_loop(slosh / np.std(slosh) + 0.5 * _stream(d, 1100, 2200, 6.0))
+
+
 @variants("jump", 2)
 def jump(i):
     d = 0.26
@@ -511,6 +533,19 @@ def earth_crumble(i):
         at = rng.uniform(0.0, 0.75) ** 1.3
         put(b, rock_grain(170, 950, rng.uniform(0.025, 0.07)), at, rng.uniform(0.2, 0.6) * (1.0 - at * 0.8))
     return finish_shot(b, d, -15)
+
+
+@variants("earth_chip", 3)
+def earth_chip(i):
+    """A blow that hurts built rock but does not break it: one crack and a few flakes."""
+    d = 0.38
+    b = padded(d)
+    put(b, filt(white(0.02), "hp", 1300, 2) * decay(0.02, 0.012, 0.0004), 0.0, 0.7)
+    put(b, tone(ramp(0.1, rng.uniform(120, 150), 70)) * decay(0.1, 0.09), 0.0, 0.5)
+    put(b, rock_grain(260, 520, 0.09), 0.0, 0.9)
+    for _ in range(8):
+        put(b, rock_grain(420, 1500, rng.uniform(0.015, 0.035)), rng.uniform(0.02, 0.28), rng.uniform(0.12, 0.35))
+    return finish_shot(b, d, -17)
 
 
 # ---------------------------------------------------------------- ice
@@ -1142,6 +1177,122 @@ def ult_loop():
     shimmer = sweep(white(d), wander(d, 0.7, 3500, 6500), "bp", 2.0) * (0.4 + 0.6 * wander(d, 2.0))
     pulse = filt(pink(d), "bp", 500, 1.0) * (0.5 + 0.5 * np.sin(2 * np.pi * 2.0 * t)) ** 2
     return finish_loop(drone / np.std(drone) + 0.3 * shimmer / np.std(shimmer) + 0.35 * pulse / np.std(pulse))
+
+
+# One loop per element on top of the shared drone above, so each ultimate has its own voice.
+
+@sound("ult_loop_earth.ogg")
+def ult_loop_earth():
+    """Stone Tide: a rolling rumble with rock knocking and grinding inside it."""
+    d = 6.0
+    t = tt(d)
+    roll = filt(pink(d), "bp", 150, 0.7) * (0.65 + 0.35 * np.sin(2 * np.pi * 3.5 * t) * wander(d, 1.0, 0.4, 1.0))
+    grind = sweep(white(d), wander(d, 1.2, 260, 620), "bp", 1.3) * (0.4 + 0.6 * wander(d, 5.0))
+    rocks = np.zeros(n_of(d))
+    for _ in range(95):
+        put(rocks, rock_grain(150, 760, rng.uniform(0.04, 0.1)), rng.uniform(0, d), rng.uniform(0.2, 1.0), True)
+    return finish_loop(roll / np.std(roll) + 0.55 * grind / np.std(grind) + 0.65 * rocks / np.std(rocks))
+
+
+@sound("ult_loop_ice.ogg")
+def ult_loop_ice():
+    """Whiteout: a thin blizzard wind with crystal ringing in it."""
+    d = 7.0
+    wind = sweep(white(d), wander(d, 0.5, 1400, 3200), "bp", 1.6) * (0.5 + 0.5 * wander(d, 1.2))
+    whistle = sweep(white(d), wander(d, 0.4, 2600, 3600), "bp", 18.0) * wander(d, 0.7)
+    bells = np.zeros(n_of(d))
+    for _ in range(26):
+        f = [1174.66, 1760.0, 2349.32, 2637.02, 3520.0][rng.integers(5)]
+        put(bells, modal([f, f * 2.01, f * 3.02], [0.9, 0.5, 0.25], [1, 0.4, 0.2], 1.0), rng.uniform(0, d), rng.uniform(0.25, 0.9), True)
+    ticks = crackle(d, 28, 3500, 9000, 0.02, wrap=True)
+    return finish_loop(wind / np.std(wind) + 0.35 * whistle / np.std(whistle) + 0.4 * bells / np.std(bells) + 0.3 * ticks / np.std(ticks))
+
+
+@sound("ult_loop_air.ogg")
+def ult_loop_air():
+    """Eye of the Storm: a wide roar that turns round you about once a second."""
+    d = 6.0
+    t = tt(d)
+    turn = 0.5 + 0.5 * np.sin(2 * np.pi * 1.0 * t)
+    roar = filt(pink(d), "bp", 380, 0.6) * (0.55 + 0.45 * turn)
+    sweep_air = sweep(white(d), 700.0 * (1700.0 / 700.0) ** turn, "bp", 1.0) * (0.45 + 0.55 * turn)
+    howl = sweep(white(d), wander(d, 0.5, 900, 1350), "bp", 15.0) * (0.3 + 0.7 * wander(d, 0.8))
+    return finish_loop(roar / np.std(roar) + 0.7 * sweep_air / np.std(sweep_air) + 0.3 * howl / np.std(howl))
+
+
+@sound("ult_loop_fire.ogg")
+def ult_loop_fire():
+    """Phoenix: a rush of flame with wing beats in it."""
+    d = 4.0
+    t = tt(d)
+    x = _jet(d, 2800, 18.0, 110.0, 0.45) * (0.6 + 0.4 * np.sin(2 * np.pi * 2.5 * t) ** 2)
+    _pops(x, 46, 0, d, 2.0 * np.std(x), True)
+    return finish_loop(x)
+
+
+@sound("ult_loop_water.ogg")
+def ult_loop_water():
+    """Eight Arms: a deep surge, like water heaving in a cave, with the stream on top."""
+    d = 6.0
+    t = tt(d)
+    heave = 0.35 + 0.65 * np.sin(2 * np.pi * 0.5 * t) ** 2
+    surge = sweep(white(d), 260.0 * (900.0 / 260.0) ** heave, "bp", 0.9) * heave
+    return finish_loop(surge / np.std(surge) + 0.55 * _stream(d, 800, 1700, 5.0))
+
+
+@sound("ult_guard.wav")
+def ult_guard():
+    """The eight arms snap together into a shield: a wet clap that closes downward."""
+    d = 0.6
+    b = padded(d)
+    put(b, sweep(white(0.14), ramp(0.14, 900, 2800), "bp", 1.0) * bell_env(0.14, 0.8, 1.5), 0.0, 0.7)
+    put(b, filt(white(0.1), "bp", 1300, 0.7) * decay(0.1, 0.07, 0.001), 0.12, 0.9)
+    put(b, drive(tone(ramp(0.25, 230, 90)) * decay(0.25, 0.22), 1.6), 0.12, 0.9)
+    for _ in range(7):
+        f = rng.uniform(420, 1000)
+        put(b, plip(f, f * 1.8, 0.035), rng.uniform(0.16, 0.5), rng.uniform(0.15, 0.35))
+    return finish_shot(b, d, -15)
+
+
+# ---------------------------------------------------------------- thrown into the air by your own ability
+
+def _launch(d, lo, hi, thump):
+    """Shared shape: a push from below and the air rushing past on the way up."""
+    b = padded(d)
+    put(b, drive(tone(ramp(0.2, thump, thump * 0.5)) * decay(0.2, 0.17), 1.8), 0.0, 0.8)
+    put(b, sweep(white(d), ramp(d, lo, hi, 0.7), "bp", 0.9) * bell_env(d, 0.18, 1.5), 0.0, 1.0)
+    return b
+
+
+@sound("launch_earth.wav")
+def launch_earth():
+    d = 0.7
+    b = _launch(d, 260, 1500, 120)
+    f = 185.0
+    put(b, modal([f, f * 1.71, f * 2.55], [0.2, 0.13, 0.08], [1, 0.7, 0.4], 0.25), 0.0, 0.7)
+    for _ in range(9):   # grit left behind
+        put(b, rock_grain(300, 1100, rng.uniform(0.02, 0.05)), rng.uniform(0.03, 0.45), rng.uniform(0.1, 0.3))
+    return finish_shot(b, d, -15)
+
+
+@sound("launch_water.wav")
+def launch_water():
+    d = 0.75
+    b = _launch(d, 420, 2600, 105)
+    for k in range(10):   # drops streaming off, rising with you
+        f = 420 + 95 * k
+        put(b, plip(f, f * 1.9, 0.04), 0.06 + 0.055 * k, 0.35 - 0.02 * k)
+    return finish_shot(b, d, -16)
+
+
+@sound("launch_fire.wav")
+def launch_fire():
+    d = 0.75
+    b = _launch(d, 350, 3000, 110)
+    flame = sweep(white(d), ramp(d, 2600, 600), "lp", 2) * decay(d, 0.6, 0.02)
+    put(b, flame / np.std(flame), 0.0, 0.25)
+    _pops(b, 16, 0.05, 0.6, 0.4)
+    return finish_shot(b, d, -15)
 
 
 @sound("ult_end.wav")

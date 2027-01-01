@@ -39,30 +39,34 @@ Source for every file below: synthesised by tools/audio_synth.py.
 air_dash.wav  air_glide_end.wav  air_glide_loop.ogg  air_glide_start.wav
 air_jump_1.wav  air_jump_2.wav  air_updraft_cast.wav  air_updraft_loop.ogg
 amb_cloudrest.ogg  amb_duskwater.ogg  amb_sunwash.ogg  earth_build_1.wav
-earth_build_2.wav  earth_crumble_1.wav  earth_crumble_2.wav
-earth_slam_land.wav  earth_slam_loop.ogg  earth_slam_start.wav  el_switch.wav
-fire_blast.wav  fire_burn_loop.ogg  fire_burn_start.wav  fire_hover_loop.ogg
+earth_build_2.wav  earth_chip_1.wav  earth_chip_2.wav  earth_chip_3.wav
+earth_crumble_1.wav  earth_crumble_2.wav  earth_slam_land.wav
+earth_slam_loop.ogg  earth_slam_start.wav  el_switch.wav  fire_blast.wav
+fire_burn_loop.ogg  fire_burn_start.wav  fire_hover_loop.ogg
 fire_jet_end.wav  fire_jet_loop.ogg  fire_jet_start.wav  ice_dash.wav
 ice_fade.wav  ice_freeze.wav  ice_melt.wav  ice_shatter_1.wav
 ice_shatter_2.wav  ice_sheet.wav  ice_skate_loop.ogg  ice_trail_end.wav
-ice_trail_loop.ogg  ice_trail_start.wav  ice_wall.wav  jump_1.wav  jump_2.wav
-land_hard_1.wav  land_hard_2.wav  land_soft_1.wav  land_soft_2.wav
+ice_trail_loop.ogg  ice_trail_start.wav  ice_wall.wav  jump_1.wav
+jump_2.wav  land_hard_1.wav  land_hard_2.wav  land_soft_1.wav
+land_soft_2.wav  launch_earth.wav  launch_fire.wav  launch_water.wav
 music_theme.ogg  pickup_energy.wav  pickup_overcharge.wav  pickup_surge.wav
-pickup_ult.wav  slide_loop.ogg  slide_start.wav  steam_hiss.wav
-step_earth_1.wav  step_earth_2.wav  step_earth_3.wav  step_earth_4.wav
-step_ice_1.wav  step_ice_2.wav  step_ice_3.wav  step_ice_4.wav
-step_sand_1.wav  step_sand_2.wav  step_sand_3.wav  step_sand_4.wav
-step_stone_1.wav  step_stone_2.wav  step_stone_3.wav  step_stone_4.wav
-step_water_1.wav  step_water_2.wav  step_water_3.wav  step_water_4.wav
-tt_best.wav  tt_finish.wav  tt_gate.wav  tt_medal_bronze.wav
-tt_medal_gold.wav  tt_medal_silver.wav  tt_restart.wav  tt_split_ahead.wav
-tt_split_behind.wav  tt_start.wav  ui_back.wav  ui_move.wav  ui_select.wav
-ult_end.wav  ult_fire_apex.wav  ult_fire_dive.wav  ult_impact.wav
-ult_loop.ogg  ult_ready.wav  ult_start_air.wav  ult_start_earth.wav
-ult_start_fire.wav  ult_start_ice.wav  ult_start_water.wav  water_attach.wav
-water_cast.wav  water_geyser.wav  water_puddle.wav  water_release.wav
-water_swing_loop.ogg  water_zip_loop.ogg  wind_high_loop.ogg
-wind_low_loop.ogg
+pickup_ult.wav  slide_loop.ogg  slide_start.wav  splash_1.wav  splash_2.wav
+steam_hiss.wav  step_earth_1.wav  step_earth_2.wav  step_earth_3.wav
+step_earth_4.wav  step_ice_1.wav  step_ice_2.wav  step_ice_3.wav
+step_ice_4.wav  step_sand_1.wav  step_sand_2.wav  step_sand_3.wav
+step_sand_4.wav  step_stone_1.wav  step_stone_2.wav  step_stone_3.wav
+step_stone_4.wav  step_water_1.wav  step_water_2.wav  step_water_3.wav
+step_water_4.wav  tt_best.wav  tt_finish.wav  tt_gate.wav
+tt_medal_bronze.wav  tt_medal_gold.wav  tt_medal_silver.wav  tt_restart.wav
+tt_split_ahead.wav  tt_split_behind.wav  tt_start.wav  ui_back.wav
+ui_move.wav  ui_select.wav  ult_end.wav  ult_fire_apex.wav
+ult_fire_dive.wav  ult_guard.wav  ult_impact.wav  ult_loop.ogg
+ult_loop_air.ogg  ult_loop_earth.ogg  ult_loop_fire.ogg  ult_loop_ice.ogg
+ult_loop_water.ogg  ult_ready.wav  ult_start_air.wav  ult_start_earth.wav
+ult_start_fire.wav  ult_start_ice.wav  ult_start_water.wav  wade_loop.ogg
+water_attach.wav  water_cast.wav  water_geyser.wav  water_puddle.wav
+water_release.wav  water_swing_loop.ogg  water_zip_loop.ogg
+wind_high_loop.ogg  wind_low_loop.ogg
 
 If a sound is ever replaced with one from outside the project, record its source
 and licence here.
