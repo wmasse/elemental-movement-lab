@@ -154,6 +154,8 @@ func _net_tick(delta: float) -> void:
 			# Re-announce a running ult to a late joiner even when pickups are off.
 			if ult != null:
 				p.fx_event("ult_on", [float(ult.time_left)])
+				if ult.get("guarding") == true:
+					p.fx_event("ult_guard", [true])      # water: the newcomer sees the raised shield too
 
 
 func _exit_tree() -> void:

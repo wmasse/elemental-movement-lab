@@ -3,7 +3,7 @@ extends "res://scripts/dev/capture.gd"
 ## the real game (no controller needed), and saves screenshots. Two launches, so the second one
 ## shows that a rebound button survived a restart:
 ##   <godot> --path <project> --windowed --resolution 1600x900 -- --home --run=res://tools/controller_check.gd
-##        --settings=user://controller_test.cfg --out=<folder> --pass=1        (then the same with --pass=2)
+##        --settings=user://controller_test.cfg --nopickups --out=<folder> --pass=1    (then the same with --pass=2)
 ## Prints one OK / FAIL line per check and "CHECKS n ok, m failed" at the end of each scene.
 
 const Settings = preload("res://scripts/ui/settings/settings.gd")
@@ -152,6 +152,10 @@ func _reach(from: Control) -> Array:
 
 func run() -> void:
 	out = arg("--out=", "user://")
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1600, 900))
+		DisplayServer.window_set_position(Vector2i(40, 40))
 	await wait(2.0)
 	if home() != null:
 		if arg("--pass=", "1") == "2":
@@ -160,6 +164,17 @@ func run() -> void:
 			await home_menus()
 		else:
 			check("BACK TO HOME lands on the home screen", named(focus()) == "PLAY", named(focus()))
+			# For the second launch: RT as the second button of Slide, bound through the page.
+			await go_to("CONTROLS")
+			await press(JOY_BUTTON_A)
+			await press(JOY_BUTTON_DPAD_DOWN)
+			await press(JOY_BUTTON_DPAD_RIGHT)
+			await press(JOY_BUTTON_A)
+			axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)
+			await wait(0.1)
+			axis(JOY_AXIS_TRIGGER_RIGHT, 0.0)
+			await wait(0.1)
+			check("RT bound to Slide, for the second launch", Settings.pad_slots("slide") == ["j:1", "t:5"] and Settings.pad_slots("ability_1") == ["", ""])
 			total()
 			finish()
 	else:
@@ -306,17 +321,14 @@ func rebinding(page) -> void:
 	# R3 is shared on purpose: moving Ability 4 leaves the guard where it is
 	Settings.rebind_pad("ability_4", 0, "j:7")
 	check("shared button: guard stays on R3", Settings.pad_slots("ult_guard")[0] == "j:8" and Settings.pad_slots("toggle_help")[0] == "")
-	await go_to("RESET")
+	await go_to("BACK")
+	await press(JOY_BUTTON_DPAD_RIGHT)
 	await press(JOY_BUTTON_A)
 	check("RESET TO DEFAULTS", Settings.pad_binds.is_empty() and Settings.pad_slots("jump") == ["j:0", "j:9"] and page._slots[0][0].text == "A")
-	# what the second launch looks for
-	Settings.rebind_pad("slide", 1, "t:5")
-	Settings.rebind_pad("ability_1", 0, "j:16")
-	check("saved for the second launch", Settings.pad_slots("slide") == ["j:1", "t:5"])
 
 
 func second_launch() -> void:
-	check("rebinding survived the restart", Settings.pad_slots("slide") == ["j:1", "t:5"] and Settings.pad_slots("ability_1")[0] == "j:16",
+	check("rebinding survived the restart", Settings.pad_slots("slide") == ["j:1", "t:5"] and Settings.pad_slots("ability_1") == ["", ""],
 		[Settings.pad_slots("slide"), Settings.pad_slots("ability_1")])
 	var hit := [false, false]
 	axis(JOY_AXIS_TRIGGER_RIGHT, 1.0)

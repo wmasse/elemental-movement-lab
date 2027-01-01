@@ -10,10 +10,11 @@ extends Node
 ##   --pt-speed=N     simulate N x faster than real time (default 8, delta stays 1/60)
 ##   --map=sunwash|duskwater|cloudrest   which map (a game option; builds works on all three)
 ##   --nopickups      (a game option) no map pickups: a Surge pickup on the lane spoils speed numbers
-##   --builds-parts=drops,respawn,foreign,kits,fuzz   parts of the builds group (default all):
+##   --builds-parts=drops,respawn,foreign,discs,kits,fuzz   parts of the builds group (default all):
 ##        drops    a grid over the whole map: drop onto it, bury the body under it, throw it at it
 ##        respawn  respawn in the middle of each kit's ability: nothing may stay active
 ##        foreign  another player's pieces rising under / into / onto you (no help from your kit)
+##        discs    flat rinks and puddles appearing through the body, and a rink cast on an earth ramp
 ##        kits     earth, ice and water building under yourself at every site
 ##        fuzz     random inputs for 20 s per kit per site
 ##   --builds-site=<name>  --builds-quick  --builds-fuzz-els=earth,ice  --drops-fine
@@ -892,8 +893,40 @@ func _ice_turn(label: String, deg_per_s: float, w: bool, dash := false) -> void:
 		"heading_err_deg": err, "feet_y": p.feet().y, "displacement": hdist(a, p.global_position)})
 
 
+## Steering a climbing road by looking: weave left and right while the climb steepens and eases.
+## The joints of a banked, twisting road are small lips; none may stop the skater (dead_stops).
+func _ice_weave(label: String, dps: float, period_s: float) -> void:
+	await reset("ice", LANE, 0.0, true)
+	begin(label)
+	press("ability_1")
+	press("move_forward")
+	await tick(90)
+	var y0: float = p.feet().y
+	var on_ice := 0
+	var stops := 0
+	var min_hs := 99.0
+	var prev := hspeed()
+	var total := 480
+	for i in total:
+		var ph := TAU * i * DT / period_s
+		p.yaw += deg_to_rad(dps) * cos(ph) * DT
+		p.pitch = 0.05 + 0.25 * sin(ph * 1.7)      # the kit adds 0.2: between level and the steepest climb
+		await tick()
+		var hs := hspeed()
+		if prev - hs > 7.0:
+			stops += 1
+		prev = hs
+		min_hs = minf(min_hs, hs)
+		if p.is_on_floor() and p.surface == "ice":
+			on_ice += 1
+	out({"dead_stops": stops, "min_hs": min_hs, "end_hs": hspeed(), "on_ice_pct": 100.0 * on_ice / total,
+		"height_gained": p.feet().y - y0})
+
+
 func _t_ice() -> void:
 	if "--ice-turns-only" in OS.get_cmdline_user_args():
+		for w in [[40.0, 3.0], [60.0, 2.0], [60.0, 3.0], [90.0, 2.0]]:
+			await _ice_weave("climb_weave_%ddps_%ds" % [int(w[0]), int(w[1])], w[0], w[1])
 		for rate in [45.0, 90.0, 180.0]:
 			await _ice_turn("turn_90deg_at_%ddps_W" % int(rate), rate, true)
 			await _ice_turn("turn_90deg_at_%ddps_noW" % int(rate), rate, false)
@@ -1011,6 +1044,8 @@ func _t_ice() -> void:
 		await _ice_turn("turn_90deg_at_%ddps_W_dash30" % int(rate), rate, true, true)
 	if "--ice-turns-only" in OS.get_cmdline_user_args():
 		return
+	for w in [[40.0, 3.0], [60.0, 2.0], [60.0, 3.0], [90.0, 2.0]]:
+		await _ice_weave("climb_weave_%ddps_%ds" % [int(w[0]), int(w[1])], w[0], w[1])
 
 	# rink sheet from a run
 	await reset("ice", LANE)
@@ -2572,6 +2607,66 @@ func _b_earth(site: String) -> void:
 	await _b_end()
 
 
+## Flat discs (ice rinks, puddles) appearing through the body: a level rink cast while you stand
+## on a slope or a ramp cuts through you. Run with --builds-parts=discs (also part of the default).
+func _b_discs(site: String) -> void:
+	var FxS = load("res://scripts/fx.gd")
+	var root = p.structures_root
+	# (a) a disc placed straight through the body at several heights, standing / running / in the air
+	for how in ["stand", "run", "air"]:
+		for c in [["rink", 0.25, 7.0, 0.1], ["rink", 0.7, 7.0, 0.1], ["rink", 1.2, 7.0, 0.1], ["rink", 1.7, 7.0, 0.1],
+				["puddle", 0.5, 2.6, 0.06], ["puddle", 1.3, 2.6, 0.06]]:
+			await _b_begin("disc_%s_%.1fm_above_feet_%s" % [c[0], c[1], how], "air", site)
+			if how != "stand":
+				press("move_forward")
+				await tick(25)
+			if how == "air":
+				press("jump")
+				await tick(8)
+			var y0: float = p.feet().y
+			var gy: float = y0
+			var lowest := 99.0
+			var g: Dictionary = p.ray(p.global_position, p.global_position + Vector3.DOWN * 30.0)
+			if not g.is_empty():
+				gy = g.position.y
+			FxS.disc_structure(root, p.feet() + Vector3.UP * float(c[1]), float(c[2]), float(c[3]),
+				"ice" if c[0] == "rink" else "water", 16.0, "sheet" if c[0] == "rink" else "puddle")
+			for i in 90:
+				await tick()
+				lowest = minf(lowest, p.feet().y - gy)
+			release_all()
+			print("PT | builds | disc_detail | ", sc, " lowest_feet_vs_ground_at_cast=", _fmt(lowest))
+			await _b_end()
+	# (b) the real thing: stand part-way up an earth ramp, switch to ice, cast the rink at the ramp
+	for pit in [-0.25, -0.6, -1.2, 0.1]:
+		await _b_begin("rink_cast_on_earth_ramp_pitch%.2f" % pit, "earth", site)
+		p.pitch = -0.25
+		pulse("ability_2", 3)
+		await tick(30)
+		press("move_forward")
+		var up0: float = p.feet().y
+		for i in 90:
+			await tick()
+			if p.surface == "earth" and p.feet().y > up0 + 0.8:
+				break
+		release("move_forward")
+		await tick(12)
+		var on_ramp: bool = p.surface == "earth"
+		p.set_element("ice")
+		p.energy = p.max_energy
+		p.pitch = pit
+		await tick(3)
+		var g2: Dictionary = p.ray(p.global_position, p.global_position + Vector3.DOWN * 30.0)
+		var gy2: float = g2.position.y if not g2.is_empty() else p.feet().y
+		var low2 := 99.0
+		pulse(sheet_action(), 3)
+		for i in 90:
+			await tick()
+			low2 = minf(low2, p.feet().y - gy2)
+		print("PT | builds | disc_detail | ", sc, " on_ramp=", on_ramp, " lowest_feet_vs_ramp_at_cast=", _fmt(low2))
+		await _b_end()
+
+
 func _b_ice(site: String) -> void:
 	# path: start it standing, sliding, mid-air, looking steeply down, looking steeply up, facing the wall
 	for c in [["stand", -0.25], ["down", -1.2], ["up", 1.0], ["slide", -0.25], ["midair", -0.25], ["midair_down", -1.2]]:
@@ -2872,13 +2967,13 @@ func _b_drops() -> void:
 		"first_bad": (bad_drop + bad_bury).slice(0, 6)})
 
 
-## Options: --builds-parts=drops,respawn,foreign,kits,fuzz (default: all)
+## Options: --builds-parts=drops,respawn,foreign,discs,kits,fuzz (default: all)
 ##          --builds-site=<flat|slope|wall|edge|overhang|slot>   --builds-quick (one fuzz seed)
 ##          --builds-fuzz-els=earth,ice (default: all five)
 ## Older switches still work: --builds-drops-only, --builds-foreign-only, --builds-fuzz-only.
 func _t_builds() -> void:
 	var args := OS.get_cmdline_user_args()
-	var parts := ["drops", "respawn", "foreign", "kits", "fuzz"]
+	var parts := ["drops", "respawn", "foreign", "discs", "kits", "fuzz"]
 	var fuzz_els := ["earth", "ice", "water", "fire", "air"]
 	var sites: Array = _sites().keys()
 	var quick := "--builds-quick" in args
@@ -2903,6 +2998,9 @@ func _t_builds() -> void:
 	if "foreign" in parts:
 		for site in sites:
 			await _b_foreign(site)
+	if "discs" in parts:
+		for site in sites:
+			await _b_discs(site)
 	if "kits" in parts:
 		for site in sites:
 			await _b_earth(site)

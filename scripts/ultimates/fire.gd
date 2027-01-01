@@ -372,6 +372,13 @@ static func remote_fx(body, what: String, a: Array) -> bool:
 				return false
 		_:
 			return false
+	if node == null and (what == "ult_apex" or what == "ult_dive"):
+		# Joined in the middle of this Phoenix (its "ult_start" was before our time): show the
+		# rest of the flight instead of a plain figure falling out of the sky.
+		node = Remote.new()
+		node.name = REMOTE_NODE
+		body.add_child(node)
+		node.begin(body, body.global_position - Vector3(0, 0.9, 0), false)
 	if node != null:
 		node.event(what, a)
 	return true

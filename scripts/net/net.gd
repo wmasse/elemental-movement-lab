@@ -31,7 +31,7 @@ const Hook = preload("res://scripts/net/hook.gd")
 const Fx = preload("res://scripts/fx.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 
-const PROTOCOL := 2               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 3               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
@@ -63,6 +63,7 @@ var found_games := {}             # "ip:port" -> {"name", "ip", "port", "players
 
 var _structs := {}                # piece id -> node
 var _mine := {}                   # ids of pieces built on this machine
+var _gone := {}                   # piece id -> when (ms) it was broken, melted or cleared (not: ran out its time)
 var _prefix := 0
 var _counter := 0
 var _apply_id := 0
@@ -85,6 +86,7 @@ var sim_dropped := 0
 var sim_sent := 0
 var _outbox: Array = []           # [due time, target peer (0 = everyone), method, arguments]
 var _sim_rel_t := 0.0
+var _cap_t := 0.0
 
 
 func _ready() -> void:
@@ -145,7 +147,7 @@ func _ready() -> void:
 		if want_join.count(":") != 1 and port != DEFAULT_PORT:
 			want_join = "%s:%d" % [want_join, port]
 		join(want_join)
-	elif not main.dev and not solo and not Hook.menu_seen and DisplayServer.get_name() != "headless":
+	elif not main.dev and not solo and not Hook.menu_seen and DisplayServer.get_name() != "headless" and not in_tutorial():
 		ui.open_menu.call_deferred()
 	Hook.menu_seen = true
 
@@ -216,7 +218,32 @@ func save_name() -> void:
 
 # ---------------------------------------------------------------- hosting / joining
 
+## Play Together is closed while the tutorial runs (scripts/tutorial/): its steps, props and
+## resets are for one player, and a guest would be pulled out of it by the host's map. The
+## tutorial goes on untouched; the player is told why nothing happened.
+func in_tutorial() -> bool:
+	if main == null:
+		return false
+	if main.get_node_or_null("Tutorial") != null:
+		return true
+	# (this node is made before the Tutorial node: a tutorial asked for on the command line)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--tutorial") and not main.is_node_ready():
+			return true
+	return false
+
+
+func _tutorial_says_no() -> bool:
+	if not in_tutorial():
+		return false
+	notice.emit("Finish or leave the tutorial to play together.")
+	changed.emit()
+	return true
+
+
 func host(on_port := DEFAULT_PORT) -> bool:
+	if _tutorial_says_no():
+		return false
 	leave(true)
 	port = on_port
 	var peer := ENetMultiplayerPeer.new()
@@ -244,6 +271,8 @@ func host(on_port := DEFAULT_PORT) -> bool:
 
 ## `address` is "ip", "ip:port" or a host name.
 func join(address: String) -> bool:
+	if _tutorial_says_no():
+		return false
 	leave(true)
 	address = address.strip_edges()
 	var ip := address
@@ -496,6 +525,11 @@ func _process(delta: float) -> void:
 	_flush_outbox()
 	if online:
 		_check_peers()
+		if hosting:
+			_cap_t -= delta
+			if _cap_t <= 0.0:
+				_cap_t = 0.5
+				_keep_cap()
 	_run_beacon(delta)
 	_run_listener(delta)
 
@@ -661,6 +695,22 @@ func _trim_extra(root: Node) -> void:
 		live[i].destroy(false)
 
 
+## Builders keep the cap themselves (above), but with several people building in the same
+## moment each of them trims against a world that is a few messages old, and when they all stop
+## the world stays some pieces over (eight players: 227 for a cap of 220). The host has the last
+## word: twice a second it breaks the oldest pieces over the cap, and everyone is told.
+func _keep_cap() -> void:
+	var root: Node = player.structures_root
+	if root == null or root.get_child_count() <= Fx.MAX_STRUCTURES:
+		return
+	var live: Array = []
+	for c in root.get_children():
+		if c.has_method("destroy") and not c.dying:
+			live.append(c)
+	for i in mini(live.size() - Fx.MAX_STRUCTURES, 16):
+		live[i].destroy(false)
+
+
 func _describe(s: Node, xf: Transform3D, extra) -> Array:
 	var shape := _shape_of(s)
 	if shape == 2:
@@ -682,6 +732,8 @@ func on_destroyed(s: Node, melted: bool) -> void:
 	_mine.erase(id)
 	# A piece that simply ran out its lifetime does so on every machine by itself: no message.
 	var expired: bool = not melted and s.get("lifetime") != null and s.lifetime > 0.0 and s.age >= s.lifetime
+	if not expired:
+		_remember_gone(id)
 	if online and not applying and not expired:
 		_send(0, "_r_destroy", [id, melted])
 
@@ -690,9 +742,20 @@ func on_freed(s: Node) -> void:
 	on_destroyed(s, false)
 
 
+## Pieces that were taken away on purpose are remembered for a minute, so a "freeze" that was
+## already on its way from another machine cannot bring one of them back (see _r_freeze).
+func _remember_gone(id: int) -> void:
+	var now := Time.get_ticks_msec()
+	_gone[id] = now
+	if _gone.size() > 600:
+		for k in _gone.keys():
+			if now - _gone[k] > 60000:
+				_gone.erase(k)
+
+
 func on_froze(s: Node) -> void:
 	if online and not applying and _id_of(s) != 0:
-		_send(0, "_r_freeze", [_id_of(s)])
+		_send(0, "_r_freeze", [_id_of(s), s.global_position, s.size])
 
 
 func on_damaged(s: Node) -> void:
@@ -711,6 +774,7 @@ func _forget_all_structures() -> void:
 		c.queue_free()
 	_structs.clear()
 	_mine.clear()
+	_gone.clear()
 
 
 # ---------------------------------------------------------------- built pieces: others -> local
@@ -808,14 +872,31 @@ func _r_destroy(id: int, melted: bool) -> void:
 	applying = false
 
 
+## A puddle froze on another machine. Puddles dry up by themselves on every machine (no message),
+## and a message takes time: the puddle can already have dried up here when "it froze" arrives.
+## The message therefore says where and how big it was, and the ice is made from that, so every
+## machine ends up with the same 20 second ice sheet. (A puddle that was boiled or cleared away
+## here stays gone: the other machine gets that "gone" message and removes its ice too.)
 @rpc("any_peer", "call_remote", "reliable")
-func _r_freeze(id: int) -> void:
+func _r_freeze(id: int, pos: Vector3, size: Vector3) -> void:
+	var from := multiplayer.get_remote_sender_id()
+	if not online or id == 0 or (peers.has(from) and peers[from]["bad"]):
+		return
 	var s := piece(id)
-	if not online or s == null or not s.has_method("freeze") or s.get("element") != "water":
+	if s != null:
+		if s.has_method("freeze") and s.get("element") == "water":
+			applying = true
+			s.freeze()
+			applying = false
+		return
+	if _gone.has(id) or not pos.is_finite() or not size.is_finite() \
+			or size.x < 0.1 or size.x > 40.0 or size.y < 0.01 or size.y > 2.0:
 		return
 	applying = true
-	s.freeze()
+	_apply_id = id
+	Fx.disc_structure(player.structures_root, pos, size.x * 0.5, size.y, "ice", 20.0, "sheet")
 	applying = false
+	_apply_id = 0
 
 
 @rpc("any_peer", "call_remote", "reliable")

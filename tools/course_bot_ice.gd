@@ -11,6 +11,7 @@ var top := 10.0
 var hold_until := 0          # standing on the road behind a stop-wall until this tick
 var jam := 0                 # ticks spent on the road without moving
 var held := 0                # ticks the road button has been down without a road
+var braked := -999           # tick of the last wall put up to stop a glide before a refill
 
 
 func element() -> String:
@@ -109,6 +110,14 @@ func drive() -> void:
 			release("move_forward")
 			release("slide")
 			face(c, -0.2)
+			# Still gliding on the end of its own road, away from where the course goes next:
+			# ice does not brake by itself and the glide would end over the edge of the ledge.
+			# The kit's brake is the ice wall (ahead of the glide, so not in the way afterwards).
+			var glide: Vector3 = p.hv()
+			if p.surface == "ice" and glide.length() > 8.0 and p.energy >= 20.0 and tick_n > braked + 120 \
+					and glide.normalized().dot(Vector3(c.x - at.x, 0, c.z - at.z).normalized()) < -0.2:
+				braked = tick_n
+				poke("ability_2")
 			return
 		# too close under a high gate for the road to climb to it: back away along the way in first
 		var room := climb / (CLIMB + 0.04) + 4.0

@@ -45,6 +45,7 @@ func _process(delta: float) -> void:
 		for c in t.main.get_children():
 			if c.get_script() == Hud:
 				hud = c
+				hud.general = Hud.GENERAL.filter(func(row): return row[1] != "Restart run")   # no run here
 	if hud != null:
 		# The controls list opens itself on an element change: not while a prompt is up. H still works.
 		hud.help_until = 0.0
@@ -53,7 +54,7 @@ func _process(delta: float) -> void:
 		_pop = 1.0
 	_pop = lerpf(_pop, 0.0, minf(1.0, 10.0 * delta))
 	_hint_t = move_toward(_hint_t, 0.0 if t.is_finished() or t.hint() == "" else 1.0, 4.0 * delta)
-	var card: bool = t.is_finished() and (t.p.ult == null or not t.p.ult.is_active())
+	var card: bool = t.card_open()
 	_card_t = move_toward(_card_t, 1.0 if card else 0.0, 4.0 * delta)
 	canvas.queue_redraw()
 

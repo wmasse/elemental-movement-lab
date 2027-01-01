@@ -43,6 +43,24 @@ static func load_glb(path: String) -> Node3D:
 	return scene
 
 
+## Cloth guard for the hero rigs (coat skirts, capes, scarves, ribbons simulated in world space).
+## `travel` is how far the body moved since the last simulated frame, `vel` / `prev_vel` its
+## speed now and a frame ago, `dt` the (clamped) time the simulation is about to step.
+## Returns the part of the travel the cloth must be CARRIED over instead of simulated through:
+## zero on a normal frame; after a teleport, a respawn, a network correction or a stalled frame
+## (where the body covered far more ground than its speed explains in `dt`) everything beyond
+## `vel * dt`. Add the result to every simulated point and to the remembered body position.
+## Without it one such frame reads as a gust of hundreds of m/s and turns the cloth inside out.
+static func cloth_carry(travel: Vector3, vel: Vector3, prev_vel: Vector3, dt: float) -> Vector3:
+	if not travel.is_finite():
+		return Vector3.ZERO
+	var fastest := maxf(vel.length(), prev_vel.length())
+	if travel.length() <= fastest * dt * 1.5 + 0.12:
+		return Vector3.ZERO
+	var seen := vel * dt
+	return travel - (seen if seen.is_finite() else Vector3.ZERO)
+
+
 static func _is_wash(m) -> bool:
 	return m is ShaderMaterial and m.shader != null and m.shader.code.contains("uniform float ink")
 

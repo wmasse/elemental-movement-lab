@@ -18,9 +18,7 @@ extends Node
 const Figure = preload("res://scripts/characters/figure.gd")
 const DIRS := ["res://scripts/characters", "res://scripts/elements", "res://scripts/looks",
 	"res://scripts/ultimates", "res://scripts/pickups"]
-
 const SHADERS_PER_FRAME := 4
-
 static var _keep := {}      # path -> Script or Shader
 static var _done := false
 
@@ -36,6 +34,7 @@ var _stop := false
 var _settle := 3             # frames the hidden quads stay before this node frees itself
 
 
+## True once everything is warm (test tools wait for this before timing a first use).
 static func is_done() -> bool:
 	return _done
 

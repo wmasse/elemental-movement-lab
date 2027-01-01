@@ -76,7 +76,7 @@ func _fill(which: int) -> void:
 			kit.label(_holder, acts[idx][1], 14, Vector2(x + 2.0, y + 4.0))
 			for k in 2:
 				var b: Button = kit.button(_holder, "", Vector2(x + LABEL_W + k * (SLOT_W + 8.0), y), Vector2(SLOT_W, ROW_H),
-					_start.bind(_slots.size()), 13, "card")
+					_start.bind(_slots.size()), 12 if tab == 1 else 13, "card")
 				b.gui_input.connect(_slot_input.bind(_slots.size()))
 				_slots.append([b, act, k])
 				grid.append(b)

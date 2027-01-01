@@ -190,6 +190,8 @@ func _build_menu() -> void:
 func open_menu() -> void:
 	if open:
 		return
+	if net._tutorial_says_no():
+		return            # the notice says why (scripts/net/net.gd, in_tutorial)
 	open = true
 	stage.visible = true
 	_error = ""
@@ -203,7 +205,7 @@ func open_menu() -> void:
 ## With a controller something must always be highlighted.
 func _pad_focus() -> void:
 	var f := get_viewport().gui_get_focus_owner()
-	if not open or not Settings.pad_mode or (f != null and f.is_visible_in_tree()):
+	if not open or not Settings.pad_mode or (f != null and stage.is_ancestor_of(f) and f.is_visible_in_tree()):
 		return
 	for b in (online_box if online_box.visible else offline_box).get_children():
 		if b is Button:

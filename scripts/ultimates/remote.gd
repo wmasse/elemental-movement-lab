@@ -112,6 +112,12 @@ static func _pickups(body):
 
 static func _begin(body, el_name: String, seconds: float) -> void:
 	var old = body.get_node_or_null(HOST_NAME)
+	if old != null and old.ult != null and not old.ending and old.el_name == el_name and body.el_name == el_name:
+		# The same ult, announced again for someone who just joined (ult_system.gd does that):
+		# it is already showing here. Starting it over would replay its opening and drop what
+		# it is doing (the water shield). Only the time left is taken.
+		old.ult.time_left = seconds
+		return
 	if old != null:
 		old.name = HOST_NAME + "Old"
 		old.stop(false)

@@ -45,6 +45,7 @@ const GENERAL := [
 	["F1", "Play together"],
 ]
 
+var general: Array = GENERAL   # the tutorial takes out what it does not have
 var player
 var mode
 var canvas: Control
@@ -706,7 +707,7 @@ func _draw_help(main_c: Color) -> void:
 		hh += 7.0
 		heights.append(hh)
 		total += hh
-	var gen_rows := int(ceil(GENERAL.size() / 2.0))
+	var gen_rows := int(ceil(general.size() / 2.0))
 	total += 10.0 + gen_rows * 18.0 + 10.0
 	var top := bottom - total + (1.0 - help_t) * 18.0
 	var x := right - w - SKEW * total
@@ -737,11 +738,11 @@ func _draw_help(main_c: Color) -> void:
 	y += 4.0
 	_line(Vector2(_row_x(x, top, total, y) + pad, y), Vector2(_row_x(x, top, total, y) + w - pad, y), Color(INK.r, INK.g, INK.b, 0.35), 1.4)
 	y += 6.0
-	for i in GENERAL.size():
+	for i in general.size():
 		var row := i / 2
 		var ry := y + row * 18.0
 		var gx := _row_x(x, top, total, ry + 12.0) + pad + (i % 2) * (text_w * 0.5 + 6.0)
-		var g: Array = GENERAL[i]
+		var g: Array = general[i]
 		var gk := _key(g[0])
 		_text(Vector2(gx, ry + 13), gk, 12, INK)
 		_text(Vector2(gx + _tw(gk, 12) + 7, ry + 13), g[1], 11.5, Color(INK.r, INK.g, INK.b, 0.68))

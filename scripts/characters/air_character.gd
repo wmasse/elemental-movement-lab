@@ -938,6 +938,7 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	# ---- whole-body tilt: lean into acceleration, bank into turns
 	var acc := (vel - prev_vel) / dt
+	var vel_before := prev_vel
 	prev_vel = vel
 	acc_local = acc_local.lerp(gb.inverse() * acc, damp(8.0, dt))
 	var heading := atan2(-hv.x, -hv.z) if speed > 1.0 else prev_heading
@@ -978,12 +979,17 @@ func animate(delta: float, state: Dictionary) -> void:
 	# machine) the clamped step cannot account for all the distance covered: carry them over
 	# the part it cannot see, so cloth never gets whipped by a stall.
 	var carry := 1.0 if jump.length() > 2.5 else clampf(1.0 - dt / maxf(delta, dt), 0.0, 1.0)
-	if carry > 0.01:
-		scarf.shift(jump * carry)
+	var skip := jump * carry
+	if carry <= 0.01:
+		# ...and over any other ground the body's speed does not explain: a short teleport, a
+		# jump spread over two drawn frames, a remote player snapping into place.
+		skip = Figure.cloth_carry(jump, vel, vel_before, dt)
+	if skip != Vector3.ZERO:
+		scarf.shift(skip)
 		for tl in tails:
-			tl.shift(jump * carry)
+			tl.shift(skip)
 		for wb in wobbles:
-			wb.shift(jump * carry)
+			wb.shift(skip)
 	for wb in wobbles:
 		wb.step(dt, to_world)
 	grip_local = to_char * (jt["hand_R"].g * GRIP)

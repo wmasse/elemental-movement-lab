@@ -31,7 +31,7 @@ func setup(the_kit, page_width: float, callbacks: Dictionary) -> void:
 	calls = callbacks
 	var tw := (width - (TABS.size() - 1) * 10.0) / TABS.size()
 	for i in TABS.size():
-		var b: Button = kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i), 16, "card")
+		var b: Button = kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i), 14, "card")
 		b.focus_entered.connect(_show_tab.bind(i))      # moving along the tabs turns the page
 		_tab_buttons.append(b)
 	_holder = Control.new()

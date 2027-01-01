@@ -76,10 +76,7 @@ func note(e: InputEvent) -> void:
 		Settings.pad_mode = false
 	elif e is InputEventMouseMotion and Settings.pad_mode:
 		var now := Time.get_ticks_msec()
-		if Input.mouse_mode != _mouse_mode:
-			_mouse_mode = Input.mouse_mode
-			_quiet_until = now + QUIET_MS
-		if now < _quiet_until:
+		if now < _quiet_until or Input.mouse_mode != _mouse_mode:
 			return
 		if now - _mouse_stamp > 400:
 			_mouse_travel = 0.0
@@ -142,6 +139,9 @@ func _input(e: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	if Input.mouse_mode != _mouse_mode:
+		_mouse_mode = Input.mouse_mode
+		_quiet_until = Time.get_ticks_msec() + QUIET_MS
 	var root := menu_root()
 	var opened := (root != null) != (_root != null)
 	_root = root

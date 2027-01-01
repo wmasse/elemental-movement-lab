@@ -1,7 +1,8 @@
 extends CanvasLayer
 ## In-game menu layer, added by scripts/ui/home/boot.gd when the game is played (not in
 ## automated runs):
-##   - Esc opens the pause menu: resume, settings, controls, back to home, quit.
+##   - Esc (Start on a controller) opens the pause menu: resume, settings, controls, play
+##     together, back to home, quit.
 ##     Playing alone, the game really pauses. In a multiplayer game it keeps running (your
 ##     character must not freeze on everyone's screen), but game keys are held back while
 ##     the menu is open, the same way the Play Together menu does it.
@@ -170,7 +171,7 @@ func _show(which: String, focus_on := "") -> void:
 		_:
 			var items := [["RESUME", close_menu], ["SETTINGS", _show.bind("settings")],
 				["CONTROLS", _show.bind("controls")], ["BACK TO HOME", _to_home], ["QUIT GAME", _quit]]
-			if main.net != null and main.net.ui != null:
+			if main.net != null and main.net.ui != null and main.get_node_or_null("Tutorial") == null:
 				items.insert(3, ["PLAY TOGETHER", _to_net])      # F1's menu: a controller has no F1
 			_panel = Rect2((w - 400.0) * 0.5, 146.0, 400.0, 104.0 + items.size() * 54.0)
 			var buttons: Array = []
@@ -255,7 +256,10 @@ func _draw() -> void:
 	canvas.draw_rect(Rect2(r.position * kit.s, r.size * kit.s), kit.ink(), false, 3.0 * kit.s)
 	var title: String = {"menu": "PAUSED", "settings": "SETTINGS", "controls": "CONTROLS"}[page]
 	kit.text(canvas, r.position + Vector2(26.0, 50.0), title, 34, kit.ink(), 0, 0.0, kit.slant)
-	var hint := "Esc: back" if page != "menu" else ("Esc: resume" if _paused_tree else "Esc: resume   (the game keeps running online)")
+	var hint := "Esc: back" if page != "menu" else "Esc: resume"
 	if Settings.pad_mode:
 		hint = hint.replace("Esc: resume", "Start: resume").replace("Esc", "B")
 	kit.text(canvas, r.position + Vector2(r.size.x - 22.0, 44.0), hint, 12, kit.ink(0.55), 2)
+	if page == "menu" and not _paused_tree:
+		# on its own line: next to the hint it ran into the title on this narrow panel
+		kit.text(canvas, r.position + Vector2(r.size.x - 22.0, 62.0), "the game keeps running online", 12, kit.ink(0.55), 2)

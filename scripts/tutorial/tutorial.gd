@@ -15,6 +15,7 @@ const Steps = preload("res://scripts/tutorial/steps.gd")
 const Checks = preload("res://scripts/tutorial/checks.gd")
 const Prompt = preload("res://scripts/tutorial/panel.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
+const PadTable = preload("res://scripts/input/pad_table.gd")
 const Roster = preload("res://scripts/ui/home/roster.gd")
 const Fx = preload("res://scripts/fx.gd")
 
@@ -22,8 +23,12 @@ const CHEER := 0.8                 # seconds the tick stays up before the next s
 const SKIP_HOLD := 0.55            # seconds to hold the skip key; keep holding for the next one
 const PROP_DIST := {"rink": 12.0, "puddle": 5.0}
 const PROP_RANGE := 45.0           # a rink or puddle farther away than this counts as gone
-## The tutorial's own keys. Put in the InputMap so a controller pass can add buttons to them.
+## The tutorial's own keys and controller buttons (View, Y, X). They share buttons with the
+## game: see _ready() for View and _card_buttons() for Y and X.
 const KEYS := {"tut_skip": KEY_TAB, "tut_play": KEY_ENTER, "tut_again": KEY_BACKSPACE}
+const BUTTONS := {"tut_skip": "j:4", "tut_play": "j:3", "tut_again": "j:2"}
+const CARD_WAIT := 0.4             # the card must be up this long before it listens: nobody
+                                   # leaves by mashing the button that ended an ultimate
 
 var main
 var element := "earth"
@@ -45,6 +50,8 @@ var _prop: Node3D
 var _look_t := 0.0
 var _basics := 0                   # how many of the steps are the shared basics
 var _need_release := false         # the key that closed something must be let go first
+var _card_age := 0.0               # seconds the finish card has been up
+var _took_buttons := false         # the card has Y, X and View to itself
 
 
 func _ready() -> void:
@@ -57,6 +64,11 @@ func _ready() -> void:
 			var ev := InputEventKey.new()
 			ev.physical_keycode = KEYS[act]
 			InputMap.action_add_event(act, ev)
+			InputMap.action_add_event(act, PadTable.event(BUTTONS[act]))
+	# There is no run to restart here, but the sound and the ultimates listen for that button
+	# (View, Backspace) too. The time trial makes the action again with the next normal game.
+	if InputMap.has_action("restart_run"):
+		InputMap.erase_action("restart_run")
 	checks = Checks.new()
 	checks.setup(p)
 	panel = Prompt.new()
@@ -66,6 +78,17 @@ func _ready() -> void:
 	if maps != null and maps.get("_label") != null:
 		maps.get("_label").visible = false      # its "next map" note sits where the prompt goes
 	begin(element)
+
+
+func _exit_tree() -> void:
+	_card_buttons(false)
+
+
+## M is "next map" in the normal game. Here it would throw the tutorial away, so it does nothing.
+## (This node comes after Maps in the tree, so it gets the key first.)
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.physical_keycode == KEY_M:
+		get_viewport().set_input_as_handled()
 
 
 ## Start (or restart) the tutorial of an element, right where the player is.
@@ -91,6 +114,11 @@ func step() -> Dictionary:
 
 func is_finished() -> bool:
 	return at >= steps.size()
+
+
+## The finish card waits until the last step's ultimate is over.
+func card_open() -> bool:
+	return is_finished() and (p.ult == null or not p.ult.is_active())
 
 
 ## The element the current step is played with.
@@ -147,8 +175,12 @@ func _physics_process(delta: float) -> void:
 	_no_pickups()
 	if _need_release:
 		_need_release = Input.is_action_pressed("tut_skip")
+	_card_age = _card_age + delta if card_open() else 0.0
+	_card_buttons(card_open())
 	if is_finished():
-		_card_keys()
+		skip_t = 0.0
+		if _card_age > CARD_WAIT:
+			_card_keys()
 		return
 	if cheer > 0.0:
 		cheer -= delta
@@ -185,8 +217,24 @@ func _skipping(delta: float) -> bool:
 	return true
 
 
+## While the card is up its buttons belong to it alone: Y must not also fire the ultimate, nor X
+## clear the builds. Everything else still plays. Repeated every tick because closing the pause
+## menu or changing a button in the settings puts the events back.
+func _card_buttons(take: bool) -> void:
+	if take:
+		_took_buttons = true
+		for row in PadTable.ACTIONS:
+			if not InputMap.has_action(row[0]):
+				continue
+			for ev in InputMap.action_get_events(row[0]):
+				if ev is InputEventJoypadButton and PadTable.token(ev) in BUTTONS.values():
+					InputMap.action_erase_event(row[0], ev)
+	elif _took_buttons:
+		_took_buttons = false
+		Settings.learn_defaults()      # puts every controller button back
+
+
 func _card_keys() -> void:
-	skip_t = 0.0
 	if Input.is_action_just_pressed("tut_play"):
 		Launch.to_course(get_tree())
 	elif Input.is_action_just_pressed("tut_again"):
@@ -287,8 +335,12 @@ func _rock_around():
 
 ## Text for a key cap: what the player has bound to an action right now.
 static func key_text(action: String) -> String:
-	if action == "move":
-		return Settings.key_label("WASD")
+	if action == "el_cycle":
+		return Settings.key_label("1-5")
+	if Settings.pad_mode:
+		return PadTable.text(BUTTONS[action]) if BUTTONS.has(action) else Settings.cap_text(action)
+	if action in ["move", "look"]:
+		return Settings.cap_text(action)
 	var token := ""
 	for row in Settings.ACTIONS:
 		if row[0] == action:
@@ -298,6 +350,8 @@ static func key_text(action: String) -> String:
 				return "unbound"
 	if token == "" and InputMap.has_action(action):
 		for ev in InputMap.action_get_events(action):
+			if not ev is InputEventKey and not ev is InputEventMouseButton:
+				continue
 			token = Settings.token(ev)
 			if token == "":
 				return ev.as_text()
@@ -310,14 +364,36 @@ static func key_text(action: String) -> String:
 func say() -> String:
 	if wrong_element():
 		var w := wanted_element()
-		return Steps.WRONG_ELEMENT % ["el_%d" % (Launch.ORDER.find(w) + 1), w.capitalize()]
-	return step()["say"]
+		var act := "el_%d" % (Launch.ORDER.find(w) + 1)
+		if _cycles("{%s}" % act):
+			return Steps.WRONG_ELEMENT_PAD % w.capitalize()
+		return Steps.WRONG_ELEMENT % [act, w.capitalize()]
+	return _words("say")
+
+
+## A step's line; its "pad_" version while a controller is in use, unless that version is about
+## cycling through the elements and the player has given the element a button of its own.
+func _words(which: String) -> String:
+	var plain := String(step().get(which, ""))
+	var other := String(step().get("pad_" + which, ""))
+	if other == "" or not Settings.pad_mode or (other.contains("{el_cycle}") and not _cycles(plain)):
+		return plain
+	return other
+
+
+## True if a line names an element key that has no button on the controller in use.
+func _cycles(text: String) -> bool:
+	if Settings.pad_mode:
+		for i in range(1, 6):
+			if text.contains("{el_%d}" % i) and Settings.pad_text("el_%d" % i) == "unbound":
+				return true
+	return false
 
 
 func hint() -> String:
 	if wrong_element() or step_time < Steps.HINT_AFTER or cheer > 0.0:
 		return ""
-	return step().get("hint", "")
+	return _words("hint")
 
 
 func hero_name(el := "") -> String:

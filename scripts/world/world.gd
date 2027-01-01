@@ -1852,7 +1852,7 @@ func course_is_loop() -> bool:
 	return true
 
 
-## Set from full laps run by tools/course_bot_*.gd with each element (62 to 149 s): bronze is
+## Set from full laps run by tools/course_bot_*.gd with each element (88 to 118 s): bronze is
 ## within reach of the slowest kit driven carefully, gold asks for a quick kit driven well.
 func course_medals() -> Array:
-	return [75.0, 100.0, 150.0]
+	return [75.0, 100.0, 120.0]

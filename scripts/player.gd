@@ -528,6 +528,14 @@ func anim_state() -> Dictionary:
 	if ult:
 		ult.add_state(st)   # ultimates hook: adds "ult", "ult_t", "ult_left" (+ per-ult keys)
 	if remote:
+		# Another player's ult runs as a drawing-only copy on this body (scripts/ultimates/remote.gd):
+		# give the character the same keys, so the copy is posed like the real one.
+		var mirror = get_node_or_null("UltMirror")
+		if mirror != null and mirror.get("ult") != null and not mirror.get("ending"):
+			st["ult"] = mirror.el_name
+			st["ult_t"] = mirror.ult.elapsed
+			st["ult_left"] = mirror.ult.time_left
+			st.merge(mirror.ult.anim_state(), true)
 		st.merge(remote_anim, true)
 	return st
 
@@ -665,10 +673,20 @@ func _resolve_builds() -> void:
 		if s.get("dying") or excepted.has(s):
 			continue
 		var sz = s.get("size")
-		if not (sz is Vector3) or not (s.get_child(0) is CollisionShape3D) \
-				or not (s.get_child(0).shape is BoxShape3D):
-			continue   # rinks and puddles are flat discs: nothing to be inside of
+		if not (sz is Vector3) or not _is_piece(s):
+			continue
+		# Boxes, and flat discs too: a level rink cast on a slope or a ramp cuts through whoever
+		# stands there, and the engine would push them down through the ground. `size` of a disc
+		# is its bounding box, which is all the "step on top" arithmetic needs.
 		_leave_box(s, sz, excepted)
+
+
+## A built piece the body can be inside of: a box (pillar, ramp, board, wall) or a disc (rink, puddle).
+func _is_piece(c: Node) -> bool:
+	if c.get_child_count() == 0 or not (c.get_child(0) is CollisionShape3D):
+		return false
+	var sh = c.get_child(0).shape
+	return sh is BoxShape3D or sh is CylinderShape3D
 
 
 ## Put the body at the nearest free spot outside the built box `s`, or crumble the box.
@@ -724,8 +742,7 @@ func _free_above(pos: Vector3, max_lift: float, excepted: Array):
 			if c == null or excepted.has(c) or c.get("dying"):
 				continue
 			var sz = c.get("size")
-			if not c.is_in_group("structure") or not (sz is Vector3) \
-					or not (c.get_child(0) is CollisionShape3D) or not (c.get_child(0).shape is BoxShape3D):
+			if not c.is_in_group("structure") or not (sz is Vector3) or not _is_piece(c):
 				return null
 			blocked = true
 			var top := _box_top(c.global_transform.affine_inverse(), c.global_transform, sz, at)
@@ -769,7 +786,10 @@ func _step_up(pos_before: Vector3, vel_before: Vector3, delta: float) -> void:
 		return
 	var got := global_position - pos_before
 	got.y = 0.0
-	if got.dot(want.normalized()) > want.length() * 0.6:
+	# Blocked = lost the speed, not "covered little ground": at 20 m/s a tick is 0.4 m, so a lip
+	# met late in the tick still stops you dead after most of the distance is already covered.
+	var kept := Vector3(velocity.x, 0, velocity.z).dot(want.normalized()) * delta
+	if got.dot(want.normalized()) > want.length() * 0.6 and kept > want.length() * 0.6:
 		return   # not really blocked
 	var xf := global_transform
 	if test_move(xf, Vector3.UP * step_height):

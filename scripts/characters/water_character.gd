@@ -19,6 +19,8 @@ const Figure = preload("res://scripts/characters/figure.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 const FIGURE := {"shade": 1.3, "sat": 1.05, "lift": 0.2}
 const GLB := "res://assets/characters/water/water.glb"
+const LINING_SHADE := 0.5    # shadow depth of the cloth linings (the rest of the figure: FIGURE.shade)
+const LINING_LIFT := 2.2     # brightness of the linings relative to the model's lining colour
 
 # ---- pose vector layout
 const RX := 0; const RY := 1; const RZ := 2          # root offset (m)
@@ -76,6 +78,7 @@ var skirt_links: Array = []    # [chain a, chain b, level, rest length]
 var cloth_ready := false
 var flutter := 0.0
 var prev_xf := Transform3D.IDENTITY
+var pel_w := Transform3D.IDENTITY      # pelvis in the world at the end of the last cloth step
 var col_sets := {}
 
 # animation state
@@ -164,6 +167,13 @@ func _restyle(root: Node) -> void:
 					o["shade"] = 0.5          # the mask is the focal point: keep it bright in shadow
 				elif mn.begins_with("accent") or mn.begins_with("pearl"):
 					o["glow"] = 0.12
+				elif mn.begins_with("lining"):
+					# The inside of the coat is always in its own shadow. With the figure's deep
+					# shadow tone on top of an already dark navy it came out near black, and the
+					# camera looks straight up the coat on every swing and zip: a black hole half
+					# the size of the figure. Keep it the darkest blue of the costume, but a blue.
+					o["shade"] = LINING_SHADE
+					c = Color.from_hsv(c.h, c.s, minf(c.v * LINING_LIFT, 1.0))
 				mi.set_surface_override_material(i, Style.wash_ex(Color(c.r, c.g, c.b), o))
 	if root.find_children("*", "MeshInstance3D", true, false).is_empty():
 		Style.restyle(root)
@@ -591,6 +601,7 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	# ---- lean into acceleration (follow-through for the whole body)
 	var a_world := (vel - prev_vel) / dt
+	var vel_before := prev_vel
 	prev_vel = vel
 	var a_s := inv_b * Vector3(a_world.x, 0.0, a_world.z)
 	a_s = a_s.limit_length(40.0)
@@ -646,7 +657,7 @@ func animate(delta: float, state: Dictionary) -> void:
 	var aim_dir_s := (inv_b * aim_dir).normalized()
 
 	_pose_body(p, roll_pitch, tilt, aim_dir_s)
-	_cloth(dt, on_floor)
+	_cloth(dt, on_floor, vel, vel_before)
 	_write_bones()
 	prev_xf = xf
 	hand_world = xf * (G[b_hand[cast_side]] * Vector3(0, 0.085, 0))
@@ -768,10 +779,24 @@ func _spheres() -> void:
 	col_sets = {"lower": lower, "core": core, "back": back, "upper": upper}
 
 
-func _cloth(dt: float, on_floor: bool) -> void:
+func _cloth(dt: float, on_floor: bool, body_vel := Vector3.ZERO, body_vel_before := Vector3.ZERO) -> void:
 	if chains.is_empty():
 		return
 	var moved := xf.origin.distance_to(prev_xf.origin)
+	if cloth_ready and moved <= 4.0:
+		# A short teleport, a network correction or a stalled frame: the body covered ground the
+		# clamped step cannot account for. Carry the cloth over that part as it hangs, or the
+		# coat reads it as a gale and turns inside out (see Figure.cloth_carry).
+		var carry := Figure.cloth_carry(xf.origin - prev_xf.origin, body_vel, body_vel_before, dt)
+		if carry != Vector3.ZERO:
+			for ch in chains:
+				for j in ch.pos.size():
+					ch.pos[j] += carry
+				var aw: Transform3D = ch.aw
+				aw.origin += carry
+				ch["aw"] = aw
+			pel_w.origin += carry
+			prev_xf.origin += carry
 	if not cloth_ready or moved > 4.0:
 		# first frame or a teleport: drop everything into its tailored shape
 		for ch in chains:
@@ -779,6 +804,8 @@ func _cloth(dt: float, on_floor: bool) -> void:
 			for j in ch.pos.size():
 				ch.pos[j] = a * ch.local[j]
 				ch.vel[j] = Vector3.ZERO
+			ch["aw"] = a
+		pel_w = xf * Transform3D(acc[b_pelvis], G[b_pelvis].origin)
 		cloth_ready = true
 		_cloth_to_bones()
 		return
@@ -793,13 +820,19 @@ func _cloth(dt: float, on_floor: bool) -> void:
 	if bsp > 0.5:
 		side_w = body_v.cross(Vector3.UP)
 		side_w = side_w.normalized() if side_w.length() > 0.05 else Vector3.RIGHT
+	var pel_now := xf * Transform3D(acc[b_pelvis], G[b_pelvis].origin)
 	for st in steps:
 		var k := float(st + 1) / steps
-		var x := prev_xf.interpolate_with(xf, k)
-		var pel_xf := x * Transform3D(acc[b_pelvis], G[b_pelvis].origin)
+		# Each part the cloth hangs from sweeps from where it was last frame to where the new
+		# pose puts it, spread over the steps. (Snapping to the new pose in the first step
+		# turns a big pose change in one long frame into a whip.)
+		var pel_xf := pel_w.interpolate_with(pel_now, k)
 		var pel_inv := pel_xf.affine_inverse()
 		for ch in chains:
-			var a: Transform3D = x * G[ch.anchor]
+			var a_now: Transform3D = xf * G[ch.anchor]
+			var a: Transform3D = (ch.aw as Transform3D).interpolate_with(a_now, k)
+			if st == steps - 1:
+				ch["aw"] = a_now
 			var kd: Dictionary = ch.k
 			var pos: PackedVector3Array = ch.pos
 			var vel: PackedVector3Array = ch.vel
@@ -884,6 +917,7 @@ func _cloth(dt: float, on_floor: bool) -> void:
 				var corr := d * (0.5 * (dl - tgt) / dl)
 				ca.pos[lv] = pa + corr
 				cb.pos[lv] = pb - corr
+	pel_w = pel_now
 	_cloth_to_bones()
 
 
