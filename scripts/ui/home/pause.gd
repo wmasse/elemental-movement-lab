@@ -29,6 +29,8 @@ var _size := Vector2.ZERO
 var _fps_t := 0.0
 var _fps := 0
 var _paused_tree := false
+var _settings_at := [0, -1]   # settings page: tab and row to come back to after a window change
+var _pad_shown := false       # the device the hint was drawn for
 
 
 func _ready() -> void:
@@ -61,6 +63,18 @@ func _input(e: InputEvent) -> void:
 	if e is InputEventMouseMotion:
 		if not open and Settings.val("invert_y"):
 			e.relative.y = -e.relative.y      # the same event object reaches player.gd next
+		return
+	if e is InputEventJoypadButton and e.pressed:
+		# Controller: Start opens and closes the menu, B goes back a page.
+		if open and e.button_index in [JOY_BUTTON_START, JOY_BUTTON_B]:
+			if e.button_index == JOY_BUTTON_START:
+				close_menu()
+			else:
+				_back()
+			get_viewport().set_input_as_handled()
+		elif not open and e.button_index == JOY_BUTTON_START and not _net_menu_open():
+			open_menu()
+			get_viewport().set_input_as_handled()
 		return
 	if not (e is InputEventKey) or not e.pressed or e.echo:
 		return
@@ -145,7 +159,7 @@ func _show(which: String, focus_on := "") -> void:
 			_panel = Rect2((w - 580.0) * 0.5, 138.0, 580.0, SettingsPage.HEIGHT + 96.0)
 			_content = SettingsPage.new()
 			_place(_content, Vector2(_panel.position.x + 24.0, _panel.position.y + 70.0))
-			_content.setup(kit, 532.0, {"back": _back})
+			_content.setup(kit, 532.0, {"back": _back, "at": _settings_at})
 			first = _content.first_focus()
 		"controls":
 			_panel = Rect2((w - 764.0) * 0.5, 96.0, 764.0, ControlsPage.HEIGHT + 96.0)
@@ -154,9 +168,11 @@ func _show(which: String, focus_on := "") -> void:
 			_content.setup(kit, {"back": _back})
 			first = _content.first_focus()
 		_:
-			_panel = Rect2((w - 400.0) * 0.5, 170.0, 400.0, 374.0)
 			var items := [["RESUME", close_menu], ["SETTINGS", _show.bind("settings")],
 				["CONTROLS", _show.bind("controls")], ["BACK TO HOME", _to_home], ["QUIT GAME", _quit]]
+			if main.net != null and main.net.ui != null:
+				items.insert(3, ["PLAY TOGETHER", _to_net])      # F1's menu: a controller has no F1
+			_panel = Rect2((w - 400.0) * 0.5, 146.0, 400.0, 104.0 + items.size() * 54.0)
 			var buttons: Array = []
 			for i in items.size():
 				var b: Button = kit.button(holder, items[i][0], Vector2(_panel.position.x + 44.0, _panel.position.y + 86.0 + i * 54.0),
@@ -177,6 +193,11 @@ func _place(c: Control, at: Vector2) -> void:
 	holder.add_child(c)
 
 
+func _to_net() -> void:
+	close_menu()
+	main.net.ui.open_menu()
+
+
 func _to_home() -> void:
 	var net = main.net
 	if net != null and (net.online or net.connecting):
@@ -191,8 +212,14 @@ func _quit() -> void:
 # ---------------------------------------------------------------- drawing
 
 func _process(delta: float) -> void:
+	if open and _pad_shown != Settings.pad_mode:
+		_pad_shown = Settings.pad_mode
+		canvas.queue_redraw()
 	if open and canvas.size != _size:
-		_show(page)              # the window changed size: lay the page out again
+		# The window changed size: lay the page out again, at the same tab and row.
+		_settings_at = _content.place() if _content != null and _content.has_method("place") else [0, -1]
+		_show(page)
+		_settings_at = [0, -1]
 	if Settings.val("show_fps"):
 		_fps_t -= delta
 		if _fps_t <= 0.0:
@@ -229,4 +256,6 @@ func _draw() -> void:
 	var title: String = {"menu": "PAUSED", "settings": "SETTINGS", "controls": "CONTROLS"}[page]
 	kit.text(canvas, r.position + Vector2(26.0, 50.0), title, 34, kit.ink(), 0, 0.0, kit.slant)
 	var hint := "Esc: back" if page != "menu" else ("Esc: resume" if _paused_tree else "Esc: resume   (the game keeps running online)")
+	if Settings.pad_mode:
+		hint = hint.replace("Esc: resume", "Start: resume").replace("Esc", "B")
 	kit.text(canvas, r.position + Vector2(r.size.x - 22.0, 44.0), hint, 12, kit.ink(0.55), 2)

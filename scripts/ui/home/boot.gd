@@ -12,13 +12,13 @@ extends RefCounted
 ##
 ## The home screen is skipped (the game starts directly, exactly as before this file
 ## existed) for automated runs and direct-launch flags: --run= --selftest --playtest
-## --host --join= --solo --shot= --nomode --greybox --map=, and when running headless.
+## --host --join= --solo --shot= --nomode --greybox --map= --tutorial, and when running headless.
 ## `-- --home` forces it, also together with --run= (that is how tools drive the menus).
 
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const NetHook = preload("res://scripts/net/hook.gd")
 const SKIP_FLAGS := ["--selftest", "--playtest", "--host", "--solo", "--nomode", "--greybox"]
-const SKIP_PREFIXES := ["--run=", "--join=", "--shot=", "--map="]
+const SKIP_PREFIXES := ["--run=", "--join=", "--shot=", "--map=", "--tutorial"]
 
 static var in_game := false      # survives scene reloads
 static var from_home := false    # this session went through the home screen
@@ -49,6 +49,7 @@ static func open_home(main: Node, run_script: String) -> bool:
 	if not main.get("dev"):
 		Settings.apply_startup()
 	from_home = true
+	_add_pad(main)
 	var home: Node = load("res://scripts/ui/home/home.gd").new()
 	home.name = "Home"
 	home.set("main", main)
@@ -58,6 +59,15 @@ static func open_home(main: Node, run_script: String) -> bool:
 		n.set("main", main)
 		main.add_child(n)
 	return true
+
+
+## Controller: device detection, menu steps, rumble. Before the menus in the tree, so a menu
+## that is waiting for a button to bind gets that button first.
+static func _add_pad(main: Node) -> void:
+	var pad: Node = load("res://scripts/input/pad.gd").new()
+	pad.name = "Pad"
+	pad.set("main", main)
+	main.add_child(pad)
 
 
 static func game_ready(main: Node) -> void:
@@ -71,6 +81,11 @@ static func game_ready(main: Node) -> void:
 	keeper.set("main", main)
 	keeper.set("follow_settings", from_home or not dev)
 	main.add_child(keeper)
+	_add_pad(main)
+	for c in main.get_children():
+		if c.get("key_label") is Callable:
+			c.set("key_label", Settings.key_label)      # the HUD's control list follows rebinding
+			c.set("sentence", Settings.sentence)
 	if dev and not from_home:
 		return
 	Settings.apply_startup()
@@ -80,9 +95,6 @@ static func game_ready(main: Node) -> void:
 	var el := String(Settings.val("element"))
 	if player.el_name != el and player.ELEMENT_SCRIPTS.has(el):
 		player.set_element(el)
-	for c in main.get_children():
-		if c.get("key_label") is Callable:
-			c.set("key_label", Settings.key_label)      # the HUD's control list follows rebinding
 	var menu: Node = load("res://scripts/ui/home/pause.gd").new()
 	menu.name = "GameMenu"
 	menu.set("main", main)
@@ -106,7 +118,11 @@ static func _start_net(main: Node) -> void:
 	elif want.has("join"):
 		net.join(String(want["join"]))
 	elif want.has("browse") and net.get("ui") != null:
-		net.ui.open_menu.call_deferred()      # net_ui's own menu: the list of games found
+		# net_ui's own menu: the list of games found. Its name field was filled before the
+		# name typed on the home screen arrived, so show that one.
+		if net.ui.get("name_edit") != null:
+			net.ui.name_edit.text = net.my_name
+		net.ui.open_menu.call_deferred()
 
 
 static func start_game(tree: SceneTree, net_request := {}) -> void:

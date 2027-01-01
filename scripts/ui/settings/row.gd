@@ -23,7 +23,7 @@ func setup(the_kit, row_title: String, row_kind: String, start, row_opts: Dictio
 	opts = row_opts
 	on_change = changed
 	focus_mode = Control.FOCUS_ALL
-	mouse_entered.connect(grab_focus)
+	mouse_entered.connect(kit._hover.bind(self))
 	focus_entered.connect(queue_redraw)
 	focus_exited.connect(queue_redraw)
 	kit.hold_sides(self)

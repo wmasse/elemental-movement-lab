@@ -26,13 +26,14 @@ const Skins = preload("res://scripts/skins/skins.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const Style = preload("res://scripts/style/style.gd")
 const Hud = preload("res://scripts/hud.gd")
+const Tutorial = preload("res://scripts/tutorial/launch.gd")
 
 const WORKING_TITLE := ["ELEMENTAL", "MOVEMENT LAB"]
 const FRAME := 1500.0
 const MARGIN := 56.0
 const FOV := 30.0
 const MENU := [
-	["PLAY", "play"], ["PLAY TOGETHER", "together"], ["HERO", "hero"], ["MAP", "map"],
+	["PLAY", "play"], ["PLAY TOGETHER", "together"], ["TUTORIAL", "tutorial"], ["HERO", "hero"], ["MAP", "map"],
 	["SKINS", "skins"], ["SETTINGS", "settings"], ["CONTROLS", "controls"], ["QUIT", "quit"],
 ]
 const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS",
@@ -78,7 +79,9 @@ var _name_edit: LineEdit
 var _port_edit: LineEdit
 var _addr_edit: LineEdit
 var _drag := false
+var _settings_at := [0, -1]   # settings page: tab and row to come back to after a window change
 var _t := 0.0
+var _pad_shown := false       # the device the hints and key caps were drawn for
 
 
 func _ready() -> void:
@@ -301,12 +304,12 @@ func _wash() -> Color:
 func _page_main(focus_back: bool) -> Control:
 	var buttons: Array = []
 	if th["menu"] == "block":
-		var bw := 236.0
-		var x0 := (W - (4.0 * bw + 3.0 * 12.0)) * 0.5
+		var bw := 200.0
+		var x0 := (W - (5.0 * bw + 4.0 * 12.0)) * 0.5
 		for i in MENU.size():
-			buttons.append(kit.button(holder, MENU[i][0], Vector2(x0 + (i % 4) * (bw + 12.0), 592.0 + (i / 4) * 50.0),
+			buttons.append(kit.button(holder, MENU[i][0], Vector2(x0 + (i % 5) * (bw + 12.0), 592.0 + (i / 5) * 50.0),
 				Vector2(bw, 40), _menu.bind(i), 19, "", _wash()))
-		kit.grid(buttons, 4)
+		kit.grid(buttons, 5)
 	else:
 		for i in MENU.size():
 			buttons.append(kit.button(holder, MENU[i][0], Vector2(fx + MARGIN + 8.0, 236.0 + i * 48.0),
@@ -320,6 +323,12 @@ func _menu(i: int) -> void:
 	match MENU[i][1]:
 		"play":
 			_start({})
+		"tutorial":
+			# The chosen hero's tutorial, always on Sunwash (scripts/tutorial/launch.gd).
+			Settings.put("element", element)
+			_busy = "Inking the map ..."
+			canvas.queue_redraw()
+			Tutorial.start(get_tree(), element)
 		"quit":
 			get_tree().quit()
 		_:
@@ -358,7 +367,7 @@ func _page_together() -> Control:
 	_addr_edit = kit.edit(holder, "", "host's address, e.g. 192.168.1.20", _at(160, 174), Vector2(294, 34), 64)
 	_addr_edit.text_submitted.connect(func(_text): _on_join())
 	var find: Button = kit.button(holder, "FIND GAMES ON MY NETWORK", _at(22, 228), Vector2(340, 42), _on_browse, 18, "card")
-	kit.label(holder, "Opens the game with the list of games found on your network. F1 shows it again at any time.", 12,
+	kit.label(holder, "Opens the game with the list of games found on your network. F1 or the pause menu shows it again.", 12,
 		_at(22, 278), kit.ink(0.6), 430.0)
 	var back: Button = kit.button(holder, "BACK", _at(22, 370), Vector2(180, 40), _back, 19, "card")
 	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, back])
@@ -412,6 +421,7 @@ func _kit_lines(el: String) -> Array:
 			for l in load(path).new().help():
 				var parts: Array = Roster.split_help(String(l))
 				parts[0] = Settings.key_label(parts[0])
+				parts[2] = Settings.sentence(parts[2])
 				lines.append(parts)
 		_kits[el] = lines
 	return _kits[el]
@@ -455,6 +465,12 @@ func _draw_mark(art: Control, el: String) -> void:
 	art.draw_circle(centre * kit.s, 19.0 * kit.s, c, true, -1.0, true)
 	art.draw_arc(centre * kit.s, 19.0 * kit.s, 0.0, TAU, 40, kit.ink(), 2.0 * kit.s, true)
 	kit.glyph(art, el, centre, 11.0, th["paper"])
+	if Tutorial.is_done(el):
+		# tutorial finished: a small green tick in the button's top right corner
+		var t := Vector2(284.0, 17.0)
+		art.draw_circle(t * kit.s, 9.0 * kit.s, Hud.GOOD, true, -1.0, true)
+		art.draw_polyline(PackedVector2Array([(t + Vector2(-4, 0)) * kit.s, (t + Vector2(-1, 3.5)) * kit.s,
+			(t + Vector2(4.5, -3.5)) * kit.s]), th["paper"], 2.2 * kit.s, true)
 
 
 func _pick_hero(el: String) -> void:
@@ -588,7 +604,7 @@ func _page_settings() -> Control:
 	_content.position = Vector2(kit.px(_panel.position.x + 24.0), kit.px(_panel.position.y + 22.0))
 	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(_content)
-	_content.setup(kit, 532.0, {"back": _back, "theme": _on_theme})
+	_content.setup(kit, 532.0, {"back": _back, "theme": _on_theme, "at": _settings_at})
 	return _content.first_focus()
 
 
@@ -627,8 +643,17 @@ func _on_canvas_input(e: InputEvent) -> void:
 func _process(delta: float) -> void:
 	_t += delta
 	if canvas.size != _size and _busy == "":
-		_open(page)                # the window changed size: lay the page out again
+		# The window changed size: lay the page out again, at the same tab and row.
+		_settings_at = _content.place() if _content != null and _content.has_method("place") else [0, -1]
+		_open(page)
+		_settings_at = [0, -1]
 		_cur = _shot
+	if _pad_shown != Settings.pad_mode:
+		_pad_shown = Settings.pad_mode
+		_kits.clear()
+		canvas.queue_redraw()
+	if page in ["hero", "skins"]:      # controller: the right stick turns the hero, like dragging
+		stage.turn = wrapf(stage.turn + Input.get_axis("look_left", "look_right") * 2.5 * delta, -PI, PI)
 	_place_camera(delta)
 	if page == "main" and (th["lineup"] or theme_id == "c"):
 		canvas.queue_redraw()      # name tags follow the figures
@@ -836,6 +861,8 @@ func _draw_hint() -> void:
 		t = "Arrows / mouse: choose      Enter: select"
 	elif page in ["hero", "skins"]:
 		t += "      Drag: turn the hero"
+	if Settings.pad_mode:
+		t = t.replace("Arrows / mouse", "D-pad / left stick").replace("Enter", "A").replace("Esc", "B").replace("Drag", "Right stick")
 	if theme_id == "c":
 		kit.text(canvas, Vector2(fx + MARGIN + 8.0, 704.0), t, 12, kit.ink(0.6))
 	elif th["menu"] == "block" and page == "main":

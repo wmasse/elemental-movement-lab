@@ -53,7 +53,8 @@ func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
 		chip_text = ink
 	var grow := 3.0 * pop
 	hud._shape(hud._para(X0 - grow, Y_ULT - grow, 19.0 + grow * 2.0, BAR_H + 3.0 + grow * 2.0), chip_fill, 1.8 if ready else 0.0)
-	hud._text(Vector2(X0 + 11.0, Y_ULT + 12.5), "X", 12, chip_text, 1)
+	var cap: String = hud._key("X").get_slice(" / ", 0)
+	hud._text(Vector2(X0 + 11.0, Y_ULT + 12.5), cap if cap.length() <= 2 else "U", 12, chip_text, 1)
 
 	# the bar
 	var bx := X0 + 27.0

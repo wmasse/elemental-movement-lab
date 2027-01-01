@@ -83,6 +83,14 @@ static func build_visual(s: Node3D, element: String, kind: String, size: Vector3
 
 
 static func _finish(root: Node, s: Node3D, xf: Transform3D) -> void:
+	# Placed BEFORE it enters the tree. A body that enters at the world origin and is moved
+	# afterwards is still at the origin for the physics engine until the next tick, so a player
+	# standing there (the spawn point) was "inside" every piece built anywhere that tick and the
+	# built-ground safety in player.gd moved them onto it or broke the piece.
+	if root is Node3D and root.is_inside_tree():
+		s.transform = (root as Node3D).global_transform.affine_inverse() * xf
+	else:
+		s.transform = xf
 	root.add_child(s)
 	s.global_transform = xf
 	s.reset_physics_interpolation()

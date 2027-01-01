@@ -27,6 +27,10 @@ bindings, then Play. Esc in the game opens the pause menu. Settings are kept in
 `user://settings.cfg`. `-- --hometheme=a|b|c` tries the three home screen looks; direct-launch
 flags (`--solo`, `--host`, `--join=`, `--map=`, `--selftest`, `--run=`) skip the home screen.
 
+**Tutorial** on the home screen teaches the chosen hero step by step: do the thing to go on, hold
+Tab to skip a step. `-- --tutorial` or `-- --tutorial=fire` starts one directly. The words and the
+order of the steps are in `scripts/tutorial/steps.gd`.
+
 ## Play together (Windows, 2 to 8 players)
 
 One player hosts, the others join. Everyone needs the same version of the game: a player

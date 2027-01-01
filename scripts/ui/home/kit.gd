@@ -12,6 +12,7 @@ extends RefCounted
 ## focus neighbours so a controller's d-pad can walk the menu.
 
 const Hud = preload("res://scripts/hud.gd")
+const Settings = preload("res://scripts/ui/settings/settings.gd")
 const SKEW: float = Hud.SKEW
 
 var th: Dictionary            # colours, see scripts/ui/home/themes.gd
@@ -129,7 +130,8 @@ func button(parent: Control, text: String, pos: Vector2, size: Vector2, fn: Call
 
 
 func _hover(c: Control) -> void:
-	if not (c is BaseButton and c.disabled):
+	# Not while a controller is in use: a page opening under the resting mouse would steal the focus.
+	if not (c is BaseButton and c.disabled) and not Settings.pad_mode:
 		c.grab_focus()
 
 

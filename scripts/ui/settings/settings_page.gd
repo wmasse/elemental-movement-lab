@@ -1,5 +1,5 @@
 extends Control
-## The settings page (used on the home screen and in the pause menu): three tabs of rows.
+## The settings page (used on the home screen and in the pause menu): four tabs of rows.
 ## Every change is applied and saved at once (scripts/ui/settings/settings.gd).
 ##     page.setup(kit, width, {"back": Callable, "theme": Callable(id)})
 ##     page.first_focus()     the control to focus when the page opens
@@ -10,7 +10,7 @@ const Themes = preload("res://scripts/ui/home/themes.gd")
 const Row = preload("res://scripts/ui/settings/row.gd")
 
 const HEIGHT := 352.0
-const TABS := ["GAME", "VIDEO", "AUDIO"]
+const TABS := ["GAME", "VIDEO", "AUDIO", "CONTROLLER"]
 const ROW_H := 40.0
 const ROW_GAP := 8.0
 
@@ -22,15 +22,16 @@ var _tab_buttons: Array = []
 var _rows: Array = []
 var _back: Button
 var _holder: Control
+var _first: Control               # what to focus when the page opens
 
 
 func setup(the_kit, page_width: float, callbacks: Dictionary) -> void:
 	kit = the_kit
 	width = page_width
 	calls = callbacks
-	var tw := (width - 2.0 * 10.0) / 3.0
+	var tw := (width - (TABS.size() - 1) * 10.0) / TABS.size()
 	for i in TABS.size():
-		var b: Button = kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i), 17, "card")
+		var b: Button = kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i), 16, "card")
 		b.focus_entered.connect(_show_tab.bind(i))      # moving along the tabs turns the page
 		_tab_buttons.append(b)
 	_holder = Control.new()
@@ -38,11 +39,19 @@ func setup(the_kit, page_width: float, callbacks: Dictionary) -> void:
 	_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_holder)
 	_back = kit.button(self, "BACK", Vector2(0, HEIGHT - 40.0), Vector2(180, 40), calls["back"], 19, "card")
-	_fill(0)
+	var at: Array = calls.get("at", [0, -1])
+	_fill(at[0])
+	_first = _rows[at[1]] if at[1] >= 0 and at[1] < _rows.size() else _tab_buttons[tab]
 
 
 func first_focus() -> Control:
-	return _tab_buttons[tab]
+	return _first
+
+
+## Where the player is on this page: [tab, focused row or -1]. The window rows change the
+## window, which lays the whole page out again: the caller passes this back as "at".
+func place() -> Array:
+	return [tab, _rows.find(get_viewport().gui_get_focus_owner())]
 
 
 func _pct(v: float) -> String:
@@ -105,6 +114,13 @@ func _fill(i: int) -> void:
 			_row("Master volume", "slider", "vol_master", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})
 			_row("Effects volume", "slider", "vol_sfx", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})
 			_row("Music volume", "slider", "vol_music", {"lo": 0.0, "hi": 1.0, "step": 0.05, "show": _pct})
+		3:
+			var times := func(v): return "%.2fx" % v
+			_row("Look sensitivity", "slider", "pad_sens", {"lo": 0.2, "hi": 3.0, "step": 0.05, "show": times})
+			_row("Up / down sensitivity", "slider", "pad_sens_y", {"lo": 0.2, "hi": 3.0, "step": 0.05, "show": times})
+			_row("Invert vertical look", "toggle", "invert_y")      # the same switch as on the first tab
+			_row("Stick dead zone", "slider", "pad_deadzone", {"lo": 0.05, "hi": 0.4, "step": 0.01, "show": _pct})
+			_row("Vibration", "toggle", "pad_vibration")
 	# Focus order: tabs across the top, then the rows, then BACK.
 	var column: Array = [_tab_buttons[tab]]
 	column.append_array(_rows)

@@ -79,6 +79,7 @@ func destroy(leave_puddle := false) -> void:
 		return
 	dying = true
 	NetHook.destroyed(self, leave_puddle)
+	_settle_puddles()
 	for c in get_children():
 		if c is CollisionShape3D:
 			c.set_deferred("disabled", true)
@@ -89,6 +90,34 @@ func destroy(leave_puddle := false) -> void:
 	var t := create_tween()
 	t.tween_property(self, "scale", Vector3.ONE * 0.01, 0.25)
 	t.tween_callback(queue_free)
+
+
+## Water cannot hang in the air. A puddle lying on this piece (a geyser on a pillar top or on
+## an ice path in the sky, melt water on a ramp) sinks onto whatever is just under the piece,
+## or drains away when there is nothing there. Runs on every machine when the piece breaks.
+func _settle_puddles() -> void:
+	if element == "water" or not is_inside_tree():
+		return
+	var space := get_world_3d().direct_space_state
+	for w in get_tree().get_nodes_in_group("water"):
+		if w == self or w.get("dying") != false \
+				or w.global_position.distance_to(global_position) > reach + w.reach + 1.0:
+			continue
+		var from: Vector3 = w.global_position
+		var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 0.6, 1)
+		q.exclude = [w.get_rid()]
+		var res := space.intersect_ray(q)
+		if res.is_empty() or res.collider != self:
+			continue   # it does not rest on this piece
+		q.exclude = [w.get_rid(), get_rid()]
+		q.to = from + Vector3.DOWN * 1.0
+		res = space.intersect_ray(q)
+		if not res.is_empty() and res.normal.y >= 0.7 and not res.collider.is_in_group("water"):
+			w.global_position.y = res.position.y + 0.03
+			w.reset_physics_interpolation()
+		else:
+			w.age = maxf(w.age, w.lifetime)   # counts as dried up: no steam, nothing sent online
+			w.destroy(false)
 
 
 func _try_puddle() -> void:

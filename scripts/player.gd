@@ -56,11 +56,26 @@ var cam_y_follow := 9.0      # how fast the camera follows you vertically (1/s):
 var cam_y_max_lag := 1.0     # ...but it never trails more than this (m)
 
 # ---- built-ground safety (a built piece must never bury, squash or shove you) ----
+var step_height := 0.55      # a kerb, stair or lip up to this high (m) is walked up instead of stopping you dead; 0 = off
 var terminal_speed := 90.0   # nothing may move the body faster than this (m/s); a 130 m fall reaches ~80
 var build_carry_max := 1.2   # a piece growing under you lifts you with it when the lift is at most this (m)
 var build_exit_max := 2.6    # farthest the body is ever moved to get out of a built piece (m); if that is not enough the piece crumbles
 var build_skin := 0.12       # how deep a piece may overlap the body before it counts as "inside" (m)
 var rescue_ticks := 3        # ticks below the terrain / inside rock before you are popped back out
+
+# ---- controller (the layout is scripts/input/pad_table.gd; settings.gd writes the first three) ----
+var pad_sens := Vector2.ONE  # the player's look sensitivity, sideways and up / down
+var pad_invert := false
+var pad_deadzone := 0.15     # round dead zone of the right stick (the left one's is in the InputMap)
+var pad_outer := 0.95        # tilt that already counts as full: worn sticks never reach 1
+var pad_curve := 1.8         # response: 1 = linear, higher = finer aim near the middle
+var pad_turn_speed := 230.0  # degrees per second at full tilt, sideways
+var pad_pitch_speed := 150.0 # ... and up / down
+var pad_turn_boost := 0.5    # extra turn speed while the stick is held hard over to a side ...
+var pad_boost_wait := 0.12   # ... after this long (s), easing in over pad_boost_ease
+var pad_boost_ease := 0.25
+var pad_full_run := 0.9      # left stick tilt for full running speed; less than that walks
+var pad_held := 0.0          # how long the stick has been hard over
 
 # ---- energy ----
 var max_energy := 130.0
@@ -222,11 +237,29 @@ func _unhandled_input(e: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
+## Right stick: turns the view at a speed (a mouse moves it by a distance, see above).
+func _pad_look(delta: float) -> void:
+	if not InputMap.has_action("look_left"):
+		return
+	var v := Input.get_vector("look_left", "look_right", "look_up", "look_down", pad_deadzone)
+	if v == Vector2.ZERO:
+		pad_held = 0.0
+		return
+	var tilt := minf(v.length() / pad_outer, 1.0)
+	v = v.normalized()
+	pad_held = pad_held + delta if tilt >= 0.98 and absf(v.x) > 0.8 else 0.0
+	var boost := 1.0 + pad_turn_boost * clampf((pad_held - pad_boost_wait) / pad_boost_ease, 0.0, 1.0)
+	v *= pow(tilt, pad_curve) * delta
+	yaw -= v.x * deg_to_rad(pad_turn_speed) * boost * pad_sens.x
+	pitch = clampf(pitch - v.y * deg_to_rad(pad_pitch_speed) * pad_sens.y * (-1.0 if pad_invert else 1.0), -1.45, 1.3)
+
+
 func _process(delta: float) -> void:
 	if remote:
 		if puppet:
 			puppet.frame(delta)
 		return
+	_pad_look(delta)
 	# Camera: follows exactly sideways, a touch softer vertically; no roll, no bob, no shake.
 	var vp := visual_position() + Vector3(0, 0.7, 0)
 	if not cam_y_ok or absf(cam_y - vp.y) > 6.0:
@@ -251,6 +284,7 @@ func _physics_process(delta: float) -> void:
 	var on_floor := is_on_floor()
 
 	var iv := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	var tilt := clampf(iv.length() / pad_full_run, 0.2, 1.0)   # 1 with keys; a half-tilted stick walks
 	if iv.length() > 0.01:
 		wish_dir = (Basis(Vector3.UP, yaw) * Vector3(iv.x, 0, iv.y)).normalized()
 	else:
@@ -313,7 +347,9 @@ func _physics_process(delta: float) -> void:
 			hv = _steer(hv, slide_steer, delta)
 		elif carrying:
 			hv = _steer(hv, ground_steer, delta)
-		hv = _accelerate(hv, wish_dir, mx, ac, delta)
+		if sliding or surface == "ice":
+			tilt = 1.0
+		hv = _accelerate(hv, wish_dir, mx * tilt, ac / tilt, delta)   # walking is slower, not weaker
 		if surface == "ice" and not sliding and wish_dir != Vector3.ZERO and steer_lock <= 0.0:
 			hv = hv.lerp(wish_dir * hv.length(), minf(1.0, ice_carve * delta))
 		if slope:
@@ -356,6 +392,8 @@ func _physics_process(delta: float) -> void:
 	var pre := velocity
 	var pos_before := global_position
 	move_and_slide()
+	if on_floor and step_height > 0.0:
+		_step_up(pos_before, pre, delta)
 	_safety_net(pos_before)
 	var now_floor := is_on_floor()
 	if on_floor and not now_floor and velocity.y <= 0.5:
@@ -390,6 +428,10 @@ func _hotkeys() -> void:
 	for i in ORDER.size():
 		if Input.is_action_just_pressed("el_%d" % (i + 1)) and ORDER[i] != el_name:
 			set_element(ORDER[i])
+	if InputMap.has_action("el_next"):      # controller: step through the elements
+		var turn := int(Input.is_action_just_pressed("el_next")) - int(Input.is_action_just_pressed("el_prev"))
+		if turn != 0:
+			set_element(ORDER[posmod(ORDER.find(el_name) + turn, ORDER.size())])
 	if Input.is_action_just_pressed("toggle_energy"):
 		infinite_energy = not infinite_energy
 	if Input.is_action_just_pressed("respawn"):
@@ -716,6 +758,40 @@ func _box_top(inv: Transform3D, xf: Transform3D, sz: Vector3, pos: Vector3) -> f
 	if t0 > t1:
 		return pos.y - 100.0
 	return start_y - t0
+
+
+## Walk up a low step. A capsule stops dead against a kerb (a 0.15 m lip was enough), so when
+## the ground move was blocked sideways, try the same move raised by step_height and set down
+## again. Only real, walkable ground counts, and speed carries over.
+func _step_up(pos_before: Vector3, vel_before: Vector3, delta: float) -> void:
+	var want := Vector3(vel_before.x, 0, vel_before.z) * delta
+	if want.length() < 0.01 or not is_on_wall():
+		return
+	var got := global_position - pos_before
+	got.y = 0.0
+	if got.dot(want.normalized()) > want.length() * 0.6:
+		return   # not really blocked
+	var xf := global_transform
+	if test_move(xf, Vector3.UP * step_height):
+		return   # no headroom
+	xf.origin += Vector3.UP * step_height
+	var fwd := want.normalized() * maxf(want.length(), 0.3)
+	var hit := KinematicCollision3D.new()
+	if test_move(xf, fwd, hit):
+		fwd = hit.get_travel()
+		if fwd.length() < 0.05:
+			return   # a wall, not a step
+	xf.origin += fwd
+	var down := KinematicCollision3D.new()
+	if not test_move(xf, Vector3.DOWN * step_height, down):
+		return   # nothing to stand on up there
+	if down.get_normal().y < cos(floor_max_angle):
+		return
+	xf.origin += down.get_travel()
+	if xf.origin.y - global_position.y < 0.03:
+		return
+	global_position = xf.origin
+	velocity = Vector3(vel_before.x, maxf(velocity.y, 0.0), vel_before.z)
 
 
 ## The straight line from here to `to` crosses no surface of the map. Rock is a hollow shell to

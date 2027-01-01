@@ -29,13 +29,20 @@ static func structure_visual(visual: Node3D, structure: Node3D, kind: String, si
 	var variant := _count
 	# The piece is placed in the world right after this call, and the ramp needs to know
 	# which way is down, so the mesh is chosen at the end of the frame.
-	(func(): _finish(structure, mi, kind, size, variant)).call_deferred()
-	structure.connect("destroyed", func(_melted): _crumble(visual, structure, mi, size), CONNECT_ONE_SHOT)
+	# The callbacks below hold node ids, not nodes: a piece can be cleared before they run,
+	# and a lambda that captured a node which has been freed logs an error when it is called.
+	var sid := structure.get_instance_id()
+	var mid := mi.get_instance_id()
+	var vid := visual.get_instance_id()
+	(func(): _finish(sid, mid, kind, size, variant)).call_deferred()
+	structure.connect("destroyed", func(_melted): _crumble(vid, sid, mid, size), CONNECT_ONE_SHOT)
 	return true
 
 
-static func _finish(structure: Node3D, mi: MeshInstance3D, kind: String, size: Vector3, variant: int) -> void:
-	if not is_instance_valid(mi) or not is_instance_valid(structure) or not mi.is_inside_tree():
+static func _finish(sid: int, mid: int, kind: String, size: Vector3, variant: int) -> void:
+	var structure := instance_from_id(sid) as Node3D
+	var mi := instance_from_id(mid) as MeshInstance3D
+	if mi == null or structure == null or not mi.is_inside_tree():
 		return
 	var up_local: Vector3 = structure.global_transform.basis.orthonormalized().inverse() * Vector3.UP
 	if kind == "ramp":
@@ -52,9 +59,10 @@ static func _finish(structure: Node3D, mi: MeshInstance3D, kind: String, size: V
 	if kind == "ramp":
 		# Once it has settled, check the guess against where it really is.
 		tw.tween_callback(func():
-			if not is_instance_valid(structure) or structure.dying or not structure.is_inside_tree():
+			var st := instance_from_id(sid) as Node3D    # gone if the ramp crumbled while assembling
+			if st == null or st.dying or not st.is_inside_tree():
 				return
-			var mesh := Mesher.ramp_mesh(size, up_local, variant, _ramp_base(structure, size, structure.global_position))
+			var mesh := Mesher.ramp_mesh(size, up_local, variant, _ramp_base(st, size, st.global_position))
 			if mesh != mi.mesh:
 				mi.mesh = mesh)
 
@@ -86,8 +94,11 @@ static func _ramp_base(structure: Node3D, size: Vector3, rest: Vector3) -> float
 
 ## Columns break into chunks that tip outward, drop and shrink, instead of the default
 ## whole-piece shrink. The visual is moved out of the dying structure so it can outlive it.
-static func _crumble(visual: Node3D, structure: Node3D, mi: MeshInstance3D, size: Vector3) -> void:
-	if not is_instance_valid(visual) or not is_instance_valid(structure) or not visual.is_inside_tree():
+static func _crumble(vid: int, sid: int, mid: int, size: Vector3) -> void:
+	var visual := instance_from_id(vid) as Node3D
+	var structure := instance_from_id(sid) as Node3D
+	var mi := instance_from_id(mid) as MeshInstance3D
+	if visual == null or structure == null or not visual.is_inside_tree():
 		return
 	var holder: Node = structure.get_parent()
 	if holder != null and holder.get_parent() != null:
@@ -100,7 +111,7 @@ static func _crumble(visual: Node3D, structure: Node3D, mi: MeshInstance3D, size
 	holder.add_child(visual)
 	visual.global_transform = xf
 	EarthFx.crumble_burst(holder, xf, size)
-	if not is_instance_valid(mi):
+	if mi == null:
 		visual.queue_free()
 		return
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

@@ -47,7 +47,7 @@ func drive() -> void:
 		state = "refill on the road"
 		busy()
 		release("ability_1")
-		release("move_forward")
+		press("move_forward")      # lean on the wall: a steep road slides back otherwise
 		release("slide")
 		face(c, -0.2, 3.0)
 		if not p.is_on_floor() and p.air_time > 0.4:
@@ -65,8 +65,8 @@ func drive() -> void:
 		if route_len - s < 16.0:
 			want_y = maxf(want_y, (g.y - 1.2) if air_gate(tgt) else (floor_y[tgt] + 0.45))
 		want_y = maxf(want_y, need_y(s + 9.0, CLIMB) + 0.45)
-		want_y = maxf(want_y, minf(_next_need(s + 9.0, next_leg, nxt), g.y + 2.2))
-		var slope := clampf(atan2(want_y - kit.head.y, 5.0), -0.42, 0.42)
+		want_y = maxf(want_y, minf(_next_need(s + 9.0, next_leg, nxt), g.y + 3.2))
+		var slope := clampf(atan2(want_y - kit.head.y, 5.0), -0.45, 0.45)
 		# the kit tilts the road 0.2 rad above where the camera looks
 		turn(heading_to(c), slope - 0.2, 2.0, 3.0)
 		# jammed against something on the road: let go and hop over it
@@ -79,8 +79,10 @@ func drive() -> void:
 		var high: bool = under_me() > 2.5
 		if not high and not elevated and p.energy < 40.0:
 			release("ability_1")       # back on the ground with a low bar: run and refill
-		elif (high or elevated) and p.energy < 27.0 and p.is_on_floor():
-			# low bar in mid-air: wall across the road, stop on it, refill
+		elif not high and early and p.energy < minf(1.45 * (flat_left + next_leg), 88.0):
+			release("ability_1")       # the long climb starts here: stop and fill the bar first
+		elif (high or elevated) and p.energy < minf(27.0, 1.4 * flat_left + 6.0) and p.is_on_floor():
+			# low bar in mid-air, and not enough to finish: wall across the road, stop on it, refill
 			release("ability_1")
 			poke("ability_2")
 			hold_until = tick_n + 375
@@ -126,5 +128,7 @@ func drive() -> void:
 		return
 	state = "run"
 	var want := ground_drive(top)
-	if want >= top - 0.5 and yaw_err(c) < 0.2 and p.energy > 100.0 and p.is_on_floor():
+	# no road for speed where the bar is about to be needed whole for a long climb
+	var saving: bool = floor_y[nxt] - floor_y[tgt] > 0.35 * next_leg
+	if not saving and want >= top - 0.5 and yaw_err(c) < 0.2 and p.energy > 100.0 and p.is_on_floor():
 		press("ability_1")

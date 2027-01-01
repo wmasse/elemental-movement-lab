@@ -147,6 +147,9 @@ func _pillar() -> void:
 			p.velocity.y += 6.0
 			p.no_friction = 0.6
 		p.add_collision_exception_with(s)
+		# If the pillar is destroyed or cleared first, lift the exception as it leaves: the
+		# physics server otherwise keeps the dead body in the list for good (an error a tick).
+		s.tree_exiting.connect(p.remove_collision_exception_with.bind(s))
 		var body_id: int = p.get_instance_id()
 		var s_id: int = s.get_instance_id()
 		# Counted in physics ticks, like the rise itself, so a slow frame cannot end it early.

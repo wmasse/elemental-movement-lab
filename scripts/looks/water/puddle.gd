@@ -56,5 +56,9 @@ func _on_destroyed(_melted: bool) -> void:
 	var natural: bool = structure.lifetime > 0.0 and structure.age >= structure.lifetime - 0.05
 	if natural:
 		return
-	# boiled away
-	WaterFx.steam(structure.get_parent(), structure.global_position, radius * (1.0 - _last_dry * 0.8 if _last_dry > 0.0 else 1.0))
+	# boiled away. The steam goes beside "Structures", not inside it: in there it counted as a
+	# built piece (toward the piece cap) and the sound code took it for a new updraft.
+	var holder: Node = structure.get_parent()
+	if holder.get_parent() != null:
+		holder = holder.get_parent()
+	WaterFx.steam(holder,structure.global_position, radius * (1.0 - _last_dry * 0.8 if _last_dry > 0.0 else 1.0))

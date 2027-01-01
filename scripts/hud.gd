@@ -61,6 +61,7 @@ var help_until := 0.0
 var help_t := 0.0
 var help_lines: Array = []
 var key_label := Callable()   # front end hook (scripts/ui/home/boot.gd): default key text -> the player's binding
+var sentence := Callable()    # same, for key names inside a sentence ("hold Space to rise")
 var energy_shown := 1.0
 var speed_shown := 0.0
 var el_pop := 0.0
@@ -333,7 +334,7 @@ func _draw_badge(main_c: Color, acc_c: Color) -> void:
 		_shape(_para(cx, ey, cw, ch), Color(0, 0, 0, 0), 1.8)
 	var lx := ex + 10 * (cw + 3.0) + 8.0
 	if inf:
-		_text(Vector2(lx, ey + 12), "INFINITE · F", 13, PAPER, 0, 5.0)
+		_text(Vector2(lx, ey + 12), "INFINITE · " + _key("F"), 13, PAPER, 0, 5.0)
 	elif low:
 		_text(Vector2(lx, ey + 12), "LOW", 13, PAPER, 0, 5.0, null, BAD.darkened(0.3))
 
@@ -577,9 +578,10 @@ func _draw_finish(_main_c: Color, _acc_c: Color) -> void:
 
 	# What to chase next, and how to go again.
 	var nxt: Dictionary = mode.next_medal(r["time"])
-	var foot := "BACKSPACE  ·  GO AGAIN"
+	var again := _key("Backspace").to_upper()
+	var foot := again + "  ·  GO AGAIN"
 	if not nxt.is_empty():
-		foot = "%s IS %.2f AWAY   ·   BACKSPACE TO GO AGAIN" % [String(nxt["name"]).to_upper(), r["time"] - nxt["time"]]
+		foot = "%s IS %.2f AWAY   ·   %s TO GO AGAIN" % [String(nxt["name"]).to_upper(), r["time"] - nxt["time"], again]
 	_text(Vector2(cx - SKEW * h * 0.5 + 6, top + h - 11), foot, 12.5, Color(INK.r, INK.g, INK.b, 0.75), 1)
 	_a = 1.0
 
@@ -664,6 +666,10 @@ func _key(text: String) -> String:
 	return key_label.call(text) if key_label.is_valid() else text
 
 
+func _words(text: String) -> String:
+	return sentence.call(text) if sentence.is_valid() else text
+
+
 func _draw_help(main_c: Color) -> void:
 	var right := W - 26.0
 	var bottom := 696.0
@@ -673,12 +679,14 @@ func _draw_help(main_c: Color) -> void:
 		_a = tab_a
 		var label := "CONTROLS"
 		var tw := _tw(label, 13)
-		var w := tw + 52.0
+		var hk := _key("H").get_slice(" / ", 0)
+		var kw := maxf(17.0, _tw(hk, 12) + 8.0)
+		var w := tw + 35.0 + kw
 		var x := right - w
 		_shape(_para(x, bottom - 22, w, 22), PAPER, 1.8)
-		_shape(_para(x + 5, bottom - 18.5, 17, 15), INK, 0.0)
-		_text(Vector2(x + 15.5, bottom - 6.5), "H", 12, PAPER, 1)
-		_text(Vector2(x + 32, bottom - 6), label, 13, INK)
+		_shape(_para(x + 5, bottom - 18.5, kw, 15), INK, 0.0)
+		_text(Vector2(x + 7.0 + kw * 0.5, bottom - 6.5), hk, 12, PAPER, 1)
+		_text(Vector2(x + 15 + kw, bottom - 6), label, 13, INK)
 		_a = 1.0
 	if help_t < 0.02:
 		return
@@ -694,7 +702,7 @@ func _draw_help(main_c: Color) -> void:
 	for l in help_lines:
 		var hh := 20.0
 		if l[2] != "":
-			hh += font.get_multiline_string_size(l[2], HORIZONTAL_ALIGNMENT_LEFT, text_w * s, desc_fs).y / s + 2.0
+			hh += font.get_multiline_string_size(_words(l[2]), HORIZONTAL_ALIGNMENT_LEFT, text_w * s, desc_fs).y / s + 2.0
 		hh += 7.0
 		heights.append(hh)
 		total += hh
@@ -723,7 +731,7 @@ func _draw_help(main_c: Color) -> void:
 		_text(Vector2(kx, y + 14.5), l[1], 14, INK)
 		if l[2] != "":
 			var dx := _row_x(x, top, total, y + 34.0) + pad
-			canvas.draw_multiline_string(font, Vector2(dx, y + 32.0) * s, l[2], HORIZONTAL_ALIGNMENT_LEFT,
+			canvas.draw_multiline_string(font, Vector2(dx, y + 32.0) * s, _words(l[2]), HORIZONTAL_ALIGNMENT_LEFT,
 				text_w * s, desc_fs, -1, _col(Color(INK.r, INK.g, INK.b, 0.72)))
 		y += heights[i]
 	y += 4.0

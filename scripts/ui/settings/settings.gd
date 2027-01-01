@@ -12,11 +12,14 @@ extends RefCounted
 ## hud.gd, time_trial.gd and ult_system.gd for their own keys). The first time an action is
 ## seen its events are remembered as its defaults; the player's changes are kept as an
 ## override per action and written back to the InputMap by apply_binds().
+## Controller buttons are kept apart from keys (pad_binds, section [pad] in the file); their
+## defaults are the table in scripts/input/pad_table.gd. Both work at the same time.
 ##
 ## Automated runs (dev: --run, --selftest, --playtest) never read or write the file and never
 ## touch the window, so tools behave exactly as without this file. `--settings=user://x.cfg`
 ## (after `--`) turns loading and saving back on for a dev run, on that file.
 
+const Pad = preload("res://scripts/input/pad_table.gd")
 const PATH := "user://settings.cfg"
 const BASE_SENS := 0.0025          # player.gd's mouse_sens at 1.0x
 
@@ -25,6 +28,7 @@ const DEFAULTS := {
 	"vol_master": 1.0, "vol_sfx": 1.0, "vol_music": 1.0,
 	"window": "windowed", "res_scale": 1.0, "vsync": true, "fps_cap": 0, "quality": "medium",
 	"home_theme": "a", "element": "earth", "map": "sunwash", "skins": {},
+	"pad_sens": 1.0, "pad_sens_y": 1.0, "pad_deadzone": 0.15, "pad_vibration": true,
 }
 const WINDOW_MODES := ["windowed", "borderless", "fullscreen"]
 const QUALITIES := ["low", "medium", "high"]
@@ -54,6 +58,8 @@ const LATE_DEFAULTS := {
 
 static var values := {}
 static var binds := {}            # action -> [token, token]: the player's overrides
+static var pad_binds := {}        # action -> [token, token]: the player's controller overrides
+static var pad_mode := false      # the last input came from a controller: prompts show its buttons
 static var _defaults := {}        # action -> [token, ...] as first seen in the InputMap
 static var _booted := false
 static var _persist := false
@@ -86,6 +92,9 @@ static func boot(dev: bool) -> void:
 	values["sens"] = clampf(values["sens"], 0.2, 3.0)
 	values["fov"] = clampf(values["fov"], 60.0, 110.0)
 	values["res_scale"] = clampf(values["res_scale"], 0.5, 1.0)
+	values["pad_sens"] = clampf(values["pad_sens"], 0.2, 3.0)
+	values["pad_sens_y"] = clampf(values["pad_sens_y"], 0.2, 3.0)
+	values["pad_deadzone"] = clampf(values["pad_deadzone"], 0.05, 0.4)
 	for k in ["vol_master", "vol_sfx", "vol_music"]:
 		values[k] = clampf(values[k], 0.0, 1.0)
 	if not values["window"] in WINDOW_MODES:
@@ -103,6 +112,11 @@ static func boot(dev: bool) -> void:
 					if t is String and (t == "" or _event(t) != null):
 						clean.append(t)
 				binds[act] = clean
+	if cfg.has_section("pad"):
+		for act in cfg.get_section_keys("pad"):
+			var list = cfg.get_value("pad", act)
+			if list is Array:
+				pad_binds[act] = list.filter(Pad.valid)
 
 
 static func save() -> void:
@@ -113,6 +127,8 @@ static func save() -> void:
 		cfg.set_value("settings", k, values[k])
 	for act in binds:
 		cfg.set_value("keys", act, binds[act])
+	for act in pad_binds:
+		cfg.set_value("pad", act, pad_binds[act])
 	cfg.save(_path)
 
 
@@ -179,10 +195,17 @@ static func apply(key: String) -> void:
 					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		"quality":
 			_apply_quality(tree)
-		"sens", "fov":
-			var scene := tree.current_scene
-			if scene != null and scene.get("player") != null:
-				apply_player(scene.get("player"))
+		"pad_deadzone":
+			_apply_deadzone()
+			_to_player(tree)
+		"sens", "fov", "invert_y", "pad_sens", "pad_sens_y":
+			_to_player(tree)
+
+
+static func _to_player(tree: SceneTree) -> void:
+	var scene := tree.current_scene
+	if scene != null and scene.get("player") != null:
+		apply_player(scene.get("player"))
 
 
 static func apply_player(p) -> void:
@@ -190,6 +213,9 @@ static func apply_player(p) -> void:
 		return
 	p.mouse_sens = BASE_SENS * float(values["sens"])
 	p.cam_fov = float(values["fov"])
+	p.pad_sens = Vector2(values["pad_sens"], float(values["pad_sens"]) * float(values["pad_sens_y"]))
+	p.pad_invert = bool(values["invert_y"])
+	p.pad_deadzone = float(values["pad_deadzone"])
 
 
 ## Graphics preset: anti-aliasing and the sun's shadows. "medium" is the look the game ships
@@ -288,6 +314,8 @@ const HUD_GROUPS := {
 const HUD_SHORT := {"Mouse left": "LMB", "Mouse right": "RMB", "Mouse mid": "MMB"}
 
 static func key_label(text: String) -> String:
+	if pad_mode:
+		return _pad_label(text)
 	if binds.is_empty():
 		return text
 	var base := text
@@ -317,6 +345,74 @@ static func _cap(t: String) -> String:
 	return HUD_SHORT.get(text, text) if text != "" else "-"
 
 
+# ------------------------------------------------------------------ controller prompts
+
+## key_label() while a controller is in use: the button for a key named by its default.
+static func _pad_label(text: String) -> String:
+	var base := text
+	var tail := ""
+	for suffix in [" (hold)", " (tap)"]:
+		if base.ends_with(suffix):
+			base = base.trim_suffix(suffix)
+			tail = suffix
+	match base:
+		"WASD":
+			return "Left stick"
+		"Esc":
+			return "Start"
+		"F1":
+			return "In menu"
+		"1-5":
+			var a := pad_text("el_prev")
+			var b := pad_text("el_next")
+			return "D-pad ← →" if a == "D-pad left" and b == "D-pad right" else "%s, %s" % [a, b]
+	return pad_text(HUD_KEYS[base]) + tail if HUD_KEYS.has(base) else text
+
+
+## Every button bound to an action, "A / LB", or "unbound".
+static func pad_text(act: String) -> String:
+	var caps := []
+	for t in pad_slots(act):
+		if t != "":
+			caps.append(Pad.text(t))
+	return " / ".join(caps) if not caps.is_empty() else "unbound"
+
+
+## One short cap for an action on the device in use: its first key, or its first button.
+## "move" and "look" name the sticks. This is what a prompt ("press {jump}") should show.
+static func cap_text(act: String) -> String:
+	if pad_mode:
+		if act == "move":
+			return "Left stick"
+		if act == "look":
+			return "Right stick"
+		return pad_text(act).get_slice(" / ", 0)
+	if act == "move":
+		return key_label("WASD")
+	if act == "look":
+		return "Mouse"
+	var s := slots(act)
+	return _cap(s[0] if s[0] != "" else s[1]) if s != ["", ""] else "unbound"
+
+
+## Key names inside a sentence ("hold Space to rise") -> button names, while a controller is
+## in use. With keyboard and mouse the sentence comes back unchanged.
+const SENTENCE_KEYS := {"Space": "jump", "Ctrl": "slide", "LMB": "ability_1", "RMB": "ability_2",
+	"V": "ult_guard", "WASD": "move"}
+
+static func sentence(text: String) -> String:
+	if not pad_mode:
+		return text
+	var words := text.split(" ")
+	for i in words.size():
+		var bare := words[i].rstrip(",.;:)")
+		if SENTENCE_KEYS.has(bare):
+			words[i] = cap_text(SENTENCE_KEYS[bare]) + words[i].substr(bare.length())
+		elif bare == "S":
+			words[i] = "Stick back" + words[i].substr(bare.length())
+	return " ".join(words)
+
+
 ## Remember the untouched events of every listed action that exists and has not been seen.
 static func learn_defaults() -> void:
 	if not _blocked.is_empty():
@@ -331,6 +427,7 @@ static func learn_defaults() -> void:
 			if t != "" and not t in list:
 				list.append(t)
 		_defaults[act] = list
+	_apply_pad()
 
 
 ## The two slots shown for an action: the player's override, else its defaults.
@@ -370,8 +467,82 @@ static func reset_binds() -> void:
 	save()
 
 
+## The two controller slots of an action: the player's override, else the default layout.
+static func pad_slots(act: String) -> Array:
+	var src: Array = pad_binds.get(act, Pad.defaults(act))
+	var out := ["", ""]
+	for i in mini(2, src.size()):
+		out[i] = src[i]
+	return out
+
+
+## rebind() for a controller button. Returns the labels of the actions that lost it, or "".
+static func rebind_pad(act: String, slot: int, t: String) -> String:
+	var lost := PackedStringArray()
+	if t != "":
+		for row in Pad.ACTIONS:
+			var other: String = row[0]
+			if Pad.shares(act, other):
+				continue
+			var s := pad_slots(other)
+			for i in 2:
+				if s[i] == t and not (other == act and i == slot):
+					s[i] = ""
+					pad_binds[other] = s
+					if other != act:
+						lost.append(row[1])
+	var mine := pad_slots(act)
+	mine[slot] = t
+	pad_binds[act] = mine
+	apply_binds()
+	save()
+	return ", ".join(lost)
+
+
+static func reset_pad() -> void:
+	pad_binds.clear()
+	apply_binds()
+	save()
+
+
+## Put the controller's buttons and sticks into the InputMap, beside the keys. Safe to repeat.
+static func _apply_pad() -> void:
+	for act in Pad.OWN_ACTIONS:
+		if not InputMap.has_action(act):
+			InputMap.add_action(act)
+	for act in Pad.STICKS:
+		_set_pad_events(act, [Pad.axis(Pad.STICKS[act][0], Pad.STICKS[act][1])])
+	for row in Pad.ACTIONS:
+		var evs := []
+		for t in pad_slots(row[0]):
+			if t != "":
+				evs.append(Pad.event(t))
+		_set_pad_events(row[0], evs)
+	for act in Pad.MENU:
+		_set_pad_events(act, [Pad.event(Pad.MENU[act])])
+	_apply_deadzone()
+
+
+static func _set_pad_events(act: String, evs: Array) -> void:
+	if not InputMap.has_action(act):
+		return      # its owner makes it later; learn_defaults() runs again when the game is built
+	for old in InputMap.action_get_events(act):
+		if old is InputEventJoypadButton or old is InputEventJoypadMotion:
+			InputMap.action_erase_event(act, old)
+	for ev in evs:
+		InputMap.action_add_event(act, ev)
+
+
+## Input.get_vector() takes its round dead zone from the actions. Keys are always fully on,
+## so this does nothing to the keyboard.
+static func _apply_deadzone() -> void:
+	for act in Pad.STICKS:
+		if InputMap.has_action(act):
+			InputMap.action_set_deadzone(act, clampf(float(val("pad_deadzone")), 0.05, 0.4))
+
+
 static func has_overrides() -> bool:
-	return not binds.is_empty()
+	return not binds.is_empty() or not pad_binds.is_empty()
 
 
 ## Write every known action's keys into the InputMap. Main re-adds its default keys on
@@ -390,6 +561,7 @@ static func apply_binds() -> void:
 			var ev := _event(t) if t != "" else null
 			if ev != null:
 				InputMap.action_add_event(act, ev)
+	_apply_pad()
 
 
 ## While a menu is open over the running game, game actions lose their keys (typing must
@@ -402,7 +574,7 @@ static func hold_input() -> void:
 			continue
 		_blocked[act] = InputMap.action_get_events(act)
 		InputMap.action_erase_events(act)
-		if Input.is_action_pressed(act):
+		if Input.get_action_raw_strength(act) > 0.0:      # also a stick resting inside its dead zone
 			Input.action_release(act)
 
 

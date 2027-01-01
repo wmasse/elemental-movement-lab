@@ -1852,9 +1852,7 @@ func course_is_loop() -> bool:
 	return true
 
 
+## Set from full laps run by tools/course_bot_*.gd with each element (62 to 149 s): bronze is
+## within reach of the slowest kit driven carefully, gold asks for a quick kit driven well.
 func course_medals() -> Array:
-	var pts := course_points()
-	var length := 0.0
-	for i in pts.size():
-		length += pts[i].distance_to(pts[(i + 1) % pts.size()])
-	return [snappedf(length / 15.0, 1.0), snappedf(length / 11.0, 1.0), snappedf(length / 7.5, 1.0)]
+	return [75.0, 100.0, 150.0]

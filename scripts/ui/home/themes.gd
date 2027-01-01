@@ -44,7 +44,7 @@ const THEMES := {
 static func pick(saved: String) -> String:
 	var id := saved
 	for a in OS.get_cmdline_user_args():
-		if a.begins_with("--hometheme="):
+		if a.begins_with("--hometheme=") and a.substr(12).to_lower() in IDS:
 			id = a.substr(12).to_lower()
 	return id if id in IDS else "a"
 

@@ -16,6 +16,7 @@ extends Node
 ##
 ## To add a map: write scripts/world/<id>/world.gd and add one line to MAPS.
 
+const Settings = preload("res://scripts/ui/settings/settings.gd")
 const MAPS := [
 	{"id": "sunwash", "name": "Sunwash Basin", "path": "res://scripts/world/world.gd"},
 	{"id": "duskwater", "name": "Duskwater Ruins", "path": "res://scripts/world/duskwater/world.gd"},
@@ -111,6 +112,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_shown += delta
+	if _label != null and Settings.pad_mode:
+		_label.text = display_name(current_id())      # M has no button on a controller
 	if _label != null:
 		_label.modulate.a = clampf(7.0 - _shown, 0.0, 1.0)
 		if _shown > 7.0:
@@ -124,7 +127,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if main != null:
 		var net = main.get("net")
-		if net != null and net.get("online"):
+		if net != null and (net.get("online") or net.get("connecting")):
 			return
 	get_viewport().set_input_as_handled()
 	switch_to(get_tree(), next_id(current_id()))

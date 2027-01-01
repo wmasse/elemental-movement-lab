@@ -9,6 +9,7 @@ extends CanvasLayer
 ## Everything is laid out in 720p design units and scaled to the window, like the HUD.
 
 const Hud = preload("res://scripts/hud.gd")
+const Settings = preload("res://scripts/ui/settings/settings.gd")
 const INK: Color = Hud.INK
 const PAPER: Color = Hud.PAPER
 const PAPER_DIM: Color = Hud.PAPER_DIM
@@ -39,6 +40,7 @@ var toast := ""
 var toast_until := 0.0
 var toast_t := 0.0
 var _error := ""
+var _pad_shown := false       # the device the hints were drawn for
 var _held_events := {}       # action -> its keys / buttons, taken away while the menu is open
 
 
@@ -103,7 +105,7 @@ func _button(parent: Control, text: String, pos: Vector2, size: Vector2, fn: Cal
 	b.text = text
 	b.position = pos
 	b.size = size
-	b.focus_mode = Control.FOCUS_NONE
+	b.focus_mode = Control.FOCUS_ALL          # arrows and a controller can walk this menu
 	b.clip_text = true
 	b.add_theme_font_override("font", font)
 	b.add_theme_font_size_override("font_size", font_size)
@@ -111,7 +113,7 @@ func _button(parent: Control, text: String, pos: Vector2, size: Vector2, fn: Cal
 	b.add_theme_stylebox_override("hover", _box(Color(1.0, 0.84, 0.28), 2.0, SKEW))
 	b.add_theme_stylebox_override("pressed", _box(INK, 2.0, SKEW))
 	b.add_theme_stylebox_override("disabled", _box(PAPER_DIM, 2.0, SKEW))
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("focus", _box(Color(1.0, 0.84, 0.28), 3.0, SKEW))
 	for c in ["font_color", "font_hover_color", "font_focus_color"]:
 		b.add_theme_color_override(c, INK)
 	b.add_theme_color_override("font_pressed_color", PAPER)
@@ -195,6 +197,18 @@ func open_menu() -> void:
 	canvas.mouse_filter = Control.MOUSE_FILTER_STOP   # clicks beside the buttons stay in the menu
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh()
+	_pad_focus()
+
+
+## With a controller something must always be highlighted.
+func _pad_focus() -> void:
+	var f := get_viewport().gui_get_focus_owner()
+	if not open or not Settings.pad_mode or (f != null and f.is_visible_in_tree()):
+		return
+	for b in (online_box if online_box.visible else offline_box).get_children():
+		if b is Button:
+			b.grab_focus()
+			return
 
 
 func close_menu() -> void:
@@ -226,7 +240,7 @@ func _block_input(on: bool) -> void:
 				continue
 			_held_events[act] = InputMap.action_get_events(act)
 			InputMap.action_erase_events(act)
-			if Input.is_action_pressed(act):
+			if Input.get_action_raw_strength(act) > 0.0:      # also a stick resting inside its dead zone
 				Input.action_release(act)
 	else:
 		for act in _held_events:
@@ -243,6 +257,10 @@ func _exit_tree() -> void:
 
 
 func _input(e: InputEvent) -> void:
+	if open and e is InputEventJoypadButton and e.pressed and e.button_index in [JOY_BUTTON_B, JOY_BUTTON_START]:
+		close_menu()
+		get_viewport().set_input_as_handled()
+		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_F1:
 			if open:
@@ -318,6 +336,7 @@ func _refresh() -> void:
 	net.listen_for_games(not in_game)
 	if in_game:
 		_refresh_online()
+		_pad_focus()
 		return
 	if net.connecting:
 		status.text = "Joining %s ..." % net.host_address
@@ -326,6 +345,8 @@ func _refresh() -> void:
 		status.text = _error
 		status.add_theme_color_override("font_color", BAD.darkened(0.2))
 
+	var at := get_viewport().gui_get_focus_owner()
+	var at_key := String(at.get_meta("found", "")) if at != null else ""      # keep the highlighted game
 	for c in found_box.get_children():
 		c.queue_free()
 	var keys: Array = net.found_games.keys()
@@ -336,7 +357,10 @@ func _refresh() -> void:
 		var text := "%s's game   ·   %s   ·   %d of %d" % [g["name"], key, g["players"], net.MAX_PLAYERS]
 		if int(g.get("v", net.PROTOCOL)) != net.PROTOCOL:
 			text = "%s's game   ·   %s   ·   different version" % [g["name"], key]
-		_button(found_box, text, Vector2(0, y), Vector2(474, 28), _join_found.bind(key), 14)
+		var fb := _button(found_box, text, Vector2(0, y), Vector2(474, 28), _join_found.bind(key), 14)
+		fb.set_meta("found", key)
+		if at_key == String(key):
+			fb.grab_focus()
 		y += 32.0
 	found_label.text = "GAMES ON YOUR NETWORK" if not keys.is_empty() else "GAMES ON YOUR NETWORK   (none found yet)"
 
@@ -390,6 +414,9 @@ func _process(delta: float) -> void:
 	var origin := _panel_origin()
 	offline_box.position = origin
 	online_box.position = origin
+	if _pad_shown != Settings.pad_mode:
+		_pad_shown = Settings.pad_mode
+		canvas.queue_redraw()
 	var want := 1.0 if Time.get_ticks_msec() / 1000.0 < toast_until else 0.0
 	var nt := move_toward(toast_t, want, delta * 5.0)
 	if nt != toast_t:
@@ -454,7 +481,7 @@ func _draw() -> void:
 		var pw := PANEL_W + SKEW * PANEL_H - 30.0
 		_poly(_para(x, o.y, pw, PANEL_H, 8.0), Color(wash.r, wash.g, wash.b, 0.9), 0.0)
 		_poly(_para(x, o.y, pw, PANEL_H), PAPER, 3.0)
-		_text(Vector2(o.x + PANEL_W - 60.0, o.y + PANEL_H - 14.0), "F1 opens and closes this", 12,
+		_text(Vector2(o.x + PANEL_W - 60.0, o.y + PANEL_H - 14.0), "B closes this" if Settings.pad_mode else "F1 opens and closes this", 12,
 			Color(INK.r, INK.g, INK.b, 0.55), 2)
 	elif net.online or net.connecting:
 		_draw_roster(wash)
@@ -472,6 +499,7 @@ func _draw() -> void:
 func _draw_roster(wash: Color) -> void:
 	var names: Array = net.player_names()
 	var title := "JOINING ..." if net.connecting else ("HOSTING" if net.hosting else "ONLINE")
+	var open_key := "" if Settings.pad_mode else "F1"
 	var w := maxf(150.0, _tw(title + "   F1", 13) + 40.0)
 	for n in names:
 		w = maxf(w, _tw(n, 14) + 52.0)
@@ -482,7 +510,7 @@ func _draw_roster(wash: Color) -> void:
 	_poly(_para(x, y, w, h), Color(PAPER.r, PAPER.g, PAPER.b, 0.95), 2.2)
 	var ry := y + 19.0
 	_text(Vector2(x + SKEW * (h - 19.0) + 14.0, ry), title, 13, wash.darkened(0.3))
-	_text(Vector2(x + SKEW * (h - 19.0) + w - 12.0, ry), "F1", 12, Color(INK.r, INK.g, INK.b, 0.5), 2)
+	_text(Vector2(x + SKEW * (h - 19.0) + w - 12.0, ry), open_key, 12, Color(INK.r, INK.g, INK.b, 0.5), 2)
 	for i in names.size():
 		ry += 19.0
 		var rx := x + SKEW * (h - (ry - y)) + 14.0

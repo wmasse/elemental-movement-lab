@@ -1,0 +1,246 @@
+extends Node
+## Everything about a controller that is not a plain button -> action binding:
+##   - notices which device was used last (Settings.pad_mode: prompts follow it)
+##   - walks the menus with the d-pad and the left stick, with a repeat while held. Menus see
+##     ordinary ui_up / ui_down / ui_left / ui_right steps, so one push is one step
+##   - light rumble on a few strong moments in the game (settings: "Vibration")
+##   - a controller that is unplugged lets go of everything and opens the pause menu
+## Added by scripts/ui/home/boot.gd, to the home screen and to the game. A, B and Start are
+## handled by the menus themselves; the camera and movement by scripts/player.gd.
+
+const Settings = preload("res://scripts/ui/settings/settings.gd")
+
+const STICK_ON := 0.55             # menu stick: counts as a push above this ...
+const STICK_OFF := 0.35            # ... and as let go below this
+const REPEAT_WAIT := 0.38          # seconds held before a step repeats
+const REPEAT_EVERY := 0.09
+const MOUSE_WAKES := 12.0          # pixels of mouse travel that mean "the mouse is in use"
+const QUIET_MS := 300              # mouse motion ignored after the cursor is grabbed or freed (it jumps)
+const HARD_LANDING := 16.0         # m/s downward; a jump on the flat lands at about 9.5
+const DIRS := {JOY_BUTTON_DPAD_UP: "ui_up", JOY_BUTTON_DPAD_DOWN: "ui_down",
+	JOY_BUTTON_DPAD_LEFT: "ui_left", JOY_BUTTON_DPAD_RIGHT: "ui_right"}
+## What shakes: effect event -> [weak motor, strong motor, seconds].
+const RUMBLE := {"slam": [0.25, 0.55, 0.16], "ult_on": [0.35, 0.3, 0.28], "ult_impact": [0.35, 0.65, 0.25]}
+
+var main
+var device := 0                    # the controller used last
+var last_rumble := []              # the last rumble asked for (for tests)
+
+var _stick := Vector2.ZERO
+var _stick_dir := ""
+var _dpad := ""
+var _dir := ""
+var _repeat := 0.0
+var _root: Node                    # the open menu, or null
+var _wait_centre := false          # a stick held while a menu opens does nothing until let go
+var _mouse_travel := 0.0
+var _mouse_stamp := 0
+var _mouse_mode := -1
+var _quiet_until := 0
+var _body                          # the player whose effects we listen to
+var _fall := 0.0
+var _was_floor := true
+
+
+## Sees every event before any menu can take it. Kept last in the tree by _ready().
+class Watch extends Node:
+	var pad
+	func _input(e: InputEvent) -> void:
+		pad.note(e)
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	Input.joy_connection_changed.connect(_on_connection)
+	if not main.dev:
+		Input.ignore_joypad_on_unfocused_application = true
+	var w := Watch.new()
+	w.name = "PadWatch"
+	w.pad = self
+	w.process_mode = Node.PROCESS_MODE_ALWAYS
+	main.add_child.call_deferred(w)
+
+
+# ------------------------------------------------------------------ which device
+
+func note(e: InputEvent) -> void:
+	if e is InputEventJoypadButton:
+		if e.pressed:
+			device = e.device
+			Settings.pad_mode = true
+	elif e is InputEventJoypadMotion:
+		if absf(e.axis_value) > 0.4:
+			device = e.device
+			Settings.pad_mode = true
+	elif (e is InputEventKey or e is InputEventMouseButton) and e.pressed:
+		Settings.pad_mode = false
+	elif e is InputEventMouseMotion and Settings.pad_mode:
+		var now := Time.get_ticks_msec()
+		if Input.mouse_mode != _mouse_mode:
+			_mouse_mode = Input.mouse_mode
+			_quiet_until = now + QUIET_MS
+		if now < _quiet_until:
+			return
+		if now - _mouse_stamp > 400:
+			_mouse_travel = 0.0
+		_mouse_stamp = now
+		_mouse_travel += e.relative.length()
+		if _mouse_travel > MOUSE_WAKES:
+			_mouse_travel = 0.0
+			Settings.pad_mode = false
+
+
+func _on_connection(_which: int, connected: bool) -> void:
+	if connected:
+		return
+	# Nothing sends the releases any more: let go of whatever was held.
+	_stick = Vector2.ZERO
+	_stick_dir = ""
+	_dpad = ""
+	for act in InputMap.get_actions():
+		if not String(act).begins_with("ui_") and Input.get_action_raw_strength(act) > 0.0:
+			Input.action_release(act)
+	if Settings.pad_mode:
+		var menu = main.get_node_or_null("GameMenu")
+		if menu != null and menu_root() == null:
+			menu.open_menu()
+		if Input.get_connected_joypads().is_empty():
+			Settings.pad_mode = false
+
+
+# ------------------------------------------------------------------ menus
+
+## The open menu's controls, or null while the game is being played.
+func menu_root() -> Node:
+	var home = main.get_node_or_null("Home")
+	if home != null:
+		return home.holder
+	var menu = main.get_node_or_null("GameMenu")
+	if menu != null and menu.open:
+		return menu.holder
+	var net = main.get("net")
+	if net != null and net.get("ui") != null and net.ui.open:
+		return net.ui.stage
+	return null
+
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventJoypadMotion and e.axis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y]:
+		if e.axis == JOY_AXIS_LEFT_X:
+			_stick.x = e.axis_value
+		else:
+			_stick.y = e.axis_value
+		if menu_root() != null:
+			get_viewport().set_input_as_handled()
+	elif e is InputEventJoypadButton and DIRS.has(e.button_index):
+		if e.pressed:
+			_dpad = DIRS[e.button_index]
+		elif _dpad == DIRS[e.button_index]:
+			_dpad = ""
+		if menu_root() != null:
+			get_viewport().set_input_as_handled()
+
+
+func _process(delta: float) -> void:
+	var root := menu_root()
+	var opened := (root != null) != (_root != null)
+	_root = root
+	if root == null:
+		_dir = ""
+		if Input.mouse_mode == Input.MOUSE_MODE_HIDDEN and not Settings.pad_mode:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return
+	if not main.dev:
+		# No cursor lying over the menu while it is driven from the controller.
+		if Settings.pad_mode and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
+			Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+		elif not Settings.pad_mode and Input.mouse_mode == Input.MOUSE_MODE_HIDDEN:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if opened:
+		_wait_centre = true
+	_read_stick()
+	if _wait_centre:
+		if _stick_dir != "" or _dpad != "":
+			return
+		_wait_centre = false
+	var dir := _dpad if _dpad != "" else _stick_dir
+	if dir == "":
+		_dir = ""
+		return
+	if dir != _dir:
+		_dir = dir
+		_repeat = REPEAT_WAIT
+		_step(dir)
+		return
+	_repeat -= delta
+	if _repeat <= 0.0:
+		_repeat = REPEAT_EVERY
+		_step(dir)
+
+
+func _read_stick() -> void:
+	var size := maxf(absf(_stick.x), absf(_stick.y))
+	if size < STICK_OFF:
+		_stick_dir = ""
+	elif size > STICK_ON and _stick_dir == "":
+		if absf(_stick.x) > absf(_stick.y):
+			_stick_dir = "ui_right" if _stick.x > 0.0 else "ui_left"
+		else:
+			_stick_dir = "ui_down" if _stick.y > 0.0 else "ui_up"
+
+
+func _step(dir: String) -> void:
+	var at := get_viewport().gui_get_focus_owner()
+	if at == null or not at.is_visible_in_tree():
+		var first := _first(_root)
+		if first != null:
+			first.grab_focus()
+		return
+	var e := InputEventAction.new()
+	e.action = dir
+	e.pressed = true
+	get_viewport().push_input(e)
+
+
+## The first button of a menu, for when nothing has the focus.
+func _first(n: Node) -> Control:
+	if n is CanvasItem and not n.visible:
+		return null
+	if n is BaseButton and n.focus_mode == Control.FOCUS_ALL and not n.disabled:
+		return n
+	for c in n.get_children():
+		var hit := _first(c)
+		if hit != null:
+			return hit
+	return null
+
+
+# ------------------------------------------------------------------ rumble
+
+func rumble(weak: float, strong: float, seconds: float) -> void:
+	if not Settings.pad_mode or not Settings.val("pad_vibration"):
+		return
+	last_rumble = [weak, strong, seconds]
+	if device in Input.get_connected_joypads():
+		Input.start_joy_vibration(device, weak, strong, seconds)      # does nothing without motors
+
+
+func _on_fx(what: String, _args: Array) -> void:
+	if RUMBLE.has(what):
+		var r: Array = RUMBLE[what]
+		rumble(r[0], r[1], r[2])
+
+
+func _physics_process(_delta: float) -> void:
+	var p = main.get("player")
+	if p == null or not is_instance_valid(p) or get_tree().paused:
+		return
+	if p != _body:
+		_body = p
+		p.fx_fired.connect(_on_fx)
+	var floor_now: bool = p.is_on_floor()
+	if floor_now and not _was_floor and _fall > HARD_LANDING:
+		var k := clampf((_fall - HARD_LANDING) / 24.0, 0.0, 1.0)
+		rumble(0.15 + 0.15 * k, 0.2 + 0.35 * k, 0.1 + 0.08 * k)
+	_was_floor = floor_now
+	_fall = -p.velocity.y if not floor_now else 0.0

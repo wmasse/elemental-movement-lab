@@ -37,6 +37,11 @@ func _ready() -> void:
 	if home_boot != null and home_boot.open_home(self, run_script):
 		return
 
+	# Tutorial hook: the element to teach in this game, or "" for a normal one (scripts/tutorial/).
+	var teach := ""
+	if ResourceLoader.exists("res://scripts/tutorial/launch.gd"):
+		teach = load("res://scripts/tutorial/launch.gd").take()
+
 	# The map: a Node3D script that builds sky, light and all level geometry in _ready().
 	# Optional: func spawn_point() -> Vector3.
 	var world_path := "res://scripts/world/world.gd"
@@ -82,7 +87,7 @@ func _ready() -> void:
 
 	# Game mode. A Node script with `player` and `world` properties.
 	var mode_path := "res://scripts/modes/time_trial.gd"
-	if ResourceLoader.exists(mode_path) and not "--nomode" in OS.get_cmdline_user_args():
+	if ResourceLoader.exists(mode_path) and teach == "" and not "--nomode" in OS.get_cmdline_user_args():
 		mode = load(mode_path).new()
 		mode.set("player", player)
 		mode.set("world", world)
@@ -111,6 +116,13 @@ func _ready() -> void:
 	if home_boot != null:
 		home_boot.game_ready(self)
 
+	if teach != "":
+		var tutorial = load("res://scripts/tutorial/tutorial.gd").new()
+		tutorial.name = "Tutorial"
+		tutorial.main = self
+		tutorial.element = teach
+		add_child(tutorial)
+
 	# Dev: -- --run=res://tools/my_script.gd  runs a capture / test script (see scripts/dev/capture.gd).
 	if run_script != "":
 		var n = load(run_script).new()
@@ -125,7 +137,15 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- input
 
+static var _input_ready := false
+
+
 func _setup_input() -> void:
+	# Defaults go in once per launch: a map reload must not stack duplicate
+	# events or put a default key back after the player rebound it.
+	if _input_ready:
+		return
+	_input_ready = true
 	_key("move_forward", KEY_W)
 	_key("move_back", KEY_S)
 	_key("move_left", KEY_A)
