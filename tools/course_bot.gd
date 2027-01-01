@@ -20,11 +20,12 @@ extends "res://tools/clips/clip_base.gd"
 
 const LEG_LIMIT := 75.0       # seconds allowed per leg
 const RUN_LIMIT := 1200.0     # seconds allowed for the whole run
-const STUCK_AFTER := 5.0      # seconds without getting 2 m closer = one stuck event
+const STUCK_AFTER := 6.0      # seconds without getting 2 m closer = one stuck event
 
 var mode
 var gates: Array = []         # gate centres
 var floor_y: Array = []       # height of the floor under each gate
+var pass_y: Array = []        # lowest the body's centre can be and still go through each gate
 var tgt := 0                  # index of the gate being chased
 var prev_gate := -1           # the gate the leg started from (-1: the restart spot)
 var route: Array = []         # polyline from there to gates[tgt]
@@ -47,6 +48,9 @@ var last_pos := Vector3.ZERO
 var state := ""               # free text set by the element policy, for the log
 var escape_until := 0         # while tick_n is below this the bot backs away instead of driving
 var escape_to := Vector3.ZERO
+var _busy_ticks := 0
+var _detour := Vector3.ZERO
+var _detour_until := 0
 
 
 ## The element this bot plays. Overridden.
@@ -62,6 +66,21 @@ func drive() -> void:
 ## Called when no progress was made for STUCK_AFTER seconds; `n` counts up within a leg.
 func unstick(n: int) -> void:
 	back_off(n)
+
+
+## A key tap: pressed now and let go `n` ticks later, but only if it is not already held, so
+## asking again every tick gives separate presses instead of one endless one.
+func poke(a: String, n := 3) -> void:
+	if not Input.is_action_pressed(a):
+		pulse(a, n)
+
+
+## A policy calls this while it is standing still on purpose (refilling, riding something up),
+## so the wait is not counted as being stuck. Capped: a wait that never ends still shows up.
+func busy() -> void:
+	if _busy_ticks < 900:
+		_busy_ticks += 1
+		leg_best_tick += 1
 
 
 ## Called whenever a new leg starts (after a gate, a death or an assist).
@@ -103,6 +122,8 @@ func run() -> void:
 	for g in gates:
 		var f := ray(g, g + Vector3.DOWN * 14.0)
 		floor_y.append(f.position.y if not f.is_empty() else g.y - 1.5)
+		# standing under the ring counts when the ring is low enough; otherwise it is a gate in the air
+		pass_y.append(maxf(floor_y[-1] + 0.9, g.y - 3.0))
 	var map_id: String = load("res://scripts/world/maps.gd").current_id()
 	var pick := "off" if "--nopickups" in OS.get_cmdline_user_args() else "on"
 	print("BOT begin map=%s el=%s pickups=%s gates=%d length=%.0f medals=%s" % [map_id, element(), pick,
@@ -198,7 +219,7 @@ func _step() -> void:
 	face(escape_to, -0.1, 9.0)
 	press("move_forward")
 	if p.is_on_floor() and tick_n % 30 == 0:
-		pulse("jump", 12)
+		poke("jump", 12)
 
 
 ## Walk away from the gate for a moment, to one side then the other, further each time.
@@ -239,6 +260,7 @@ func _begin_leg() -> void:
 	leg_rescue0 = p.rescues
 	leg_best = remaining()
 	leg_best_tick = tick_n
+	_busy_ticks = 0
 	last_pos = p.global_position
 	leg_started()
 
@@ -388,6 +410,18 @@ func ground_y(x: float, z: float, from_y: float) -> float:
 	return hit.position.y if not hit.is_empty() else -999.0
 
 
+## Metres of air under the body (40 when there is nothing close).
+func under_me() -> float:
+	var at: Vector3 = p.global_position
+	var hit := ray(at, at + Vector3.DOWN * 40.0)
+	return at.y - 0.9 - hit.position.y if not hit.is_empty() else 40.0
+
+
+## True when gate i cannot be taken from its floor (the ring hangs in the air).
+func air_gate(i: int) -> bool:
+	return pass_y[i] > floor_y[i] + 1.0
+
+
 func feet_y() -> float:
 	return p.global_position.y - 0.9
 
@@ -411,6 +445,55 @@ func face(target: Vector3, pitch := -0.12, rate := 7.0) -> void:
 	turn(heading_to(target), pitch, rate, 4.0)
 
 
+## Angle (radians) between this leg and the next one: how hard the turn at the gate is.
+func turn_after_gate() -> float:
+	var a: Vector3 = route[-2]
+	var b: Vector3 = gates[tgt]
+	var c: Vector3 = gates[(tgt + 1) % gates.size()]
+	return absf(Vector2(b.x - a.x, b.z - a.z).angle_to(Vector2(c.x - b.x, c.z - b.z)))
+
+
+## Speed to carry now so the turn at the gate can still be made: `top` on the straight, down
+## toward `slow` close to a sharp corner.
+func corner_speed(top: float, slow := 11.0, brake := 18.0) -> float:
+	var v_gate := lerpf(top, slow, clampf((turn_after_gate() - 0.3) / 0.9, 0.0, 1.0))
+	var left := maxf(hdist(p.global_position, goal()) - 5.0, 0.0)
+	return minf(top, sqrt(v_gate * v_gate + 2.0 * brake * left))
+
+
+## The floor ends within the next moment of travel (a drop of more than `drop` metres).
+func edge_ahead(drop := 3.0) -> bool:
+	var v: Vector3 = p.hv()
+	if v.length() < 1.0:
+		return false
+	var at: Vector3 = p.global_position + v.normalized() * (1.2 + v.length() * 0.3)
+	return ground_y(at.x, at.z, p.global_position.y + 0.5) < feet_y() - drop
+
+
+## Running on the ground, shared by every element: steer at the route, slide to keep speed
+## that a kit gave, ease off for corners, and never run off an edge the route does not take.
+## `may_drop` is for legs that do go over an edge here. Returns the speed it is aiming for.
+func ground_drive(top: float, may_drop := false) -> float:
+	var hs := hspeed()
+	var c := carrot(clampf(hs * 0.6, 6.0, 16.0))
+	face(c)
+	var want := corner_speed(top)
+	var off := yaw_err(c)
+	if not may_drop and edge_ahead():
+		want = minf(want, 2.5 if off > 0.5 else 6.0)
+	if hs > want + 3.0 or (off > 1.0 and hs > 9.0):
+		release("move_forward")
+		release("slide")
+	else:
+		press("move_forward")
+		if hs > 12.5 and off < 0.35:
+			press("slide")
+		else:
+			release("slide")
+	hop_low_walls()
+	return want
+
+
 ## Something solid and steep right in front of the feet, lower than a jump? Then hop it.
 func hop_low_walls() -> bool:
 	if not p.is_on_floor():
@@ -424,7 +507,7 @@ func hop_low_walls() -> bool:
 		return false
 	var high := ray(at + Vector3.UP * 1.5, at + Vector3.UP * 1.5 + dir * (reach + 0.8))
 	if high.is_empty():
-		pulse("jump", 14)
+		poke("jump", 12)
 		return true
 	return false
 
@@ -438,24 +521,39 @@ func fly_point(lead: float, above := 0.8) -> Vector3:
 	return c + Vector3.UP * (above + clampf(err * 0.9, -5.0, 9.0))
 
 
-## A direction to fly in that is not into a wall: the wanted point if the way to it is clear,
-## otherwise the nearest clear direction above or beside it.
-func clear_aim(target: Vector3, look_ahead := 18.0) -> Vector3:
+## Where to fly so as not to fly into a wall: the wanted point if the way to it is clear,
+## otherwise a waypoint from which it is (beside, above or behind whatever is in the way).
+## A chosen waypoint is kept until it is reached or the straight way opens up.
+func clear_aim(target: Vector3) -> Vector3:
 	var at: Vector3 = p.global_position
+	if ray(at, target).is_empty():
+		_detour_until = 0
+		return target
+	if tick_n < _detour_until and at.distance_to(_detour) > 2.0:
+		return _detour
 	var to := target - at
-	var dist := to.length()
-	if dist < 0.5:
-		return target
-	var d := to / dist
-	var reach := minf(dist, look_ahead)
-	if ray(at, at + d * reach).is_empty():
-		return target
-	var flat := Vector3(d.x, 0, d.z)
+	var flat := Vector3(to.x, 0, to.z)
 	flat = flat.normalized() if flat.length() > 0.05 else p.flat_forward()
 	var right := flat.cross(Vector3.UP)
-	for c in [[0.0, 0.5], [0.0, 0.9], [0.0, 1.3], [0.7, 0.4], [-0.7, 0.4], [1.3, 0.3], [-1.3, 0.3], [0.0, 1.55]]:
-		var f: Vector3 = (flat * cos(float(c[0])) + right * sin(float(c[0]))).normalized()
-		var dir: Vector3 = f * cos(float(c[1])) + Vector3.UP * sin(float(c[1]))
-		if ray(at, at + dir * reach).is_empty():
-			return at + dir * maxf(reach, 8.0)
+	for reach in [6.0, 12.0, 20.0, 30.0]:
+		for c in [[0.0, 0.6], [0.0, 1.2], [0.8, 0.3], [-0.8, 0.3], [0.0, 1.57], [1.57, 0.0], [-1.57, 0.0],
+				[1.57, 0.7], [-1.57, 0.7], [2.4, 0.2], [-2.4, 0.2], [3.14, 0.3]]:
+			var f: Vector3 = (flat * cos(float(c[0])) + right * sin(float(c[0]))).normalized()
+			var m: Vector3 = at + (f * cos(float(c[1])) + Vector3.UP * sin(float(c[1]))) * float(reach)
+			if ray(at, m).is_empty() and ray(m, target).is_empty():
+				_detour = m
+				_detour_until = tick_n + 90
+				return m
 	return target
+
+
+## The most the route stands clear of the ground between `from` and `to` metres ahead.
+func air_ahead(from: float, to: float) -> float:
+	var s := route_s()
+	var worst := 0.0
+	var d := from
+	while d <= to:
+		if s + d <= route_len:
+			worst = maxf(worst, route_clearance(s + d))
+		d += 4.0
+	return worst

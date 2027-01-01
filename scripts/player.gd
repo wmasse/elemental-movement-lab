@@ -12,6 +12,9 @@ const ELEMENT_SCRIPTS := {
 	"water": preload("res://scripts/elements/water.gd"),
 }
 const ORDER := ["earth", "ice", "air", "fire", "water"]
+
+## Sound hook (scripts/audio/): every one-shot ability effect of this body, local or remote.
+signal fx_fired(what: String, args: Array)
 const HALF_HEIGHT := 0.9
 
 # ---- base movement tuning (change these to change the feel) ----
@@ -489,6 +492,7 @@ func anim_state() -> Dictionary:
 
 ## Kits report one-shot ability effects here so other players see them (scripts/net/).
 func fx_event(what: String, args: Array = []) -> void:
+	fx_fired.emit(what, args)
 	if not remote:
 		NetHook.fx(self, what, args)
 
@@ -651,7 +655,7 @@ func _leave_box(s: Node3D, sz: Vector3, excepted: Array) -> void:
 			var d: float = (sz[ax] * 0.5 - sgn * l[ax]) / maxf(absf(axis.dot(flat)), 0.3) + 0.45
 			if d < best_d and d <= build_exit_max:
 				var cand: Vector3 = pos + flat * sgn * d
-				if _is_free(cand, excepted):
+				if _is_free(cand, excepted) and _way_clear(cand):
 					best_d = d
 					best = cand
 	if best_d < INF:
@@ -685,7 +689,7 @@ func _free_above(pos: Vector3, max_lift: float, excepted: Array):
 			var top := _box_top(c.global_transform.affine_inverse(), c.global_transform, sz, at)
 			raise = maxf(raise, top + HALF_HEIGHT + 0.02)
 		if not blocked:
-			return at
+			return at if _way_clear(at) else null
 		if raise <= at.y + 0.001 or raise - pos.y > max_lift:
 			return null
 		at = Vector3(pos.x, raise, pos.z)
@@ -714,6 +718,22 @@ func _box_top(inv: Transform3D, xf: Transform3D, sz: Vector3, pos: Vector3) -> f
 	return start_y - t0
 
 
+## The straight line from here to `to` crosses no surface of the map. Rock is a hollow shell to
+## the physics, so a spot inside it looks empty: this is what keeps a move from ending in there.
+func _way_clear(to: Vector3) -> bool:
+	var q := PhysicsRayQueryParameters3D.create(global_position, to, 1)
+	q.exclude = [get_rid()]
+	var space := get_world_3d().direct_space_state
+	for i in 6:
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return true
+		if not hit.collider.is_in_group("structure"):
+			return false
+		q.exclude = q.exclude + [hit.rid]
+	return false
+
+
 func _place(pos: Vector3) -> void:
 	global_position = pos
 	velocity.y = maxf(velocity.y, 0.0)
@@ -738,8 +758,8 @@ func _safety_net(pos_before: Vector3) -> void:
 	# 2. Under the ground or inside solid rock: give it a few ticks, then go to the nearest
 	#    safe ground above.
 	net_tick += 1
-	if net_tick % 6 == 0:
-		# the sideways test costs up to eight rays, so it runs ten times a second
+	if net_tick % 3 == 0:
+		# the sideways test costs up to eight rays, so it runs twenty times a second
 		rock_hits = rock_hits + 1 if _inside_rock(pos) else 0
 	# Also: the core of the body overlapping a solid block of the map (a ruin stone, a beam)
 	# for a sixth of a second. Standing, sliding or squeezing past never does that.

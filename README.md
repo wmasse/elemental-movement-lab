@@ -22,9 +22,15 @@ folder in Godot and press Play.
 Keys: WASD move, Space jump, Ctrl slide, mouse buttons / Q / E abilities, 1-5 change element,
 Backspace restart run, H show controls.
 
+The game opens on a home screen: pick a hero, a skin and a map, change settings and key
+bindings, then Play. Esc in the game opens the pause menu. Settings are kept in
+`user://settings.cfg`. `-- --hometheme=a|b|c` tries the three home screen looks; direct-launch
+flags (`--solo`, `--host`, `--join=`, `--map=`, `--selftest`, `--run=`) skip the home screen.
+
 ## Play together (Windows, 2 to 8 players)
 
-One player hosts, the others join. Everyone needs the same version of the game.
+One player hosts, the others join. Everyone needs the same version of the game: a player
+with a different version is told so and is not let in.
 
 1. **Host:** start the game, type a name, press **Host a game**. The menu then shows the
    addresses to give your friends. Allow the game through Windows Firewall if it asks.
@@ -35,13 +41,18 @@ One player hosts, the others join. Everyone needs the same version of the game.
    did not open the port, the host has to forward **UDP port 24565** to their PC in the router
    settings, or everyone can use a virtual LAN tool. There is no relay server.
 
-F1 opens the menu again at any time (leave, stop hosting, see who is in). Everybody plays on
-the host's map. Built terrain is shared: what one player builds, everyone can stand on, melt,
+F1 opens the menu again at any time (leave, stop hosting, see who is in). The game does not
+pause while the menu is open: your character keeps falling or sliding, it just takes no input.
+If the host leaves, everyone drops back to solo play and keeps what was built; any of them can
+host a new game. Everybody plays on the host's map (a guest on another map switches to it
+when joining; the map cannot be changed in the middle of a game). Built terrain is shared: what one player builds, everyone can stand on, melt,
 freeze or break. Time trials stay personal: each player races their own clock, and restarting
 a run only clears your own builds.
 
-For testing: `-- --host`, `-- --join=IP[:port]`, `--name=X`, `--port=N`, `--solo` (skip the
-menu), `--noupnp`.
+For testing: `-- --host`, `-- --join=IP[:port]`, `--name=X`, `--port=N` (for hosting, and for
+joining when the address has no port), `--solo` (skip the menu), `--noupnp`. A bad connection
+can be simulated per copy with `--netlag=MS --netjitter=MS --netloss=PERCENT` (applied to
+everything that copy sends).
 
 ## Status
 

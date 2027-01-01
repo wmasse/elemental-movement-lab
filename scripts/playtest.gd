@@ -8,6 +8,16 @@ extends Node
 ##   (builds = built-structure robustness; it picks its sites for whichever map is loaded,
 ##    so run it WITHOUT --greybox as well: that is where slopes, overhangs and rock walls are)
 ##   --pt-speed=N     simulate N x faster than real time (default 8, delta stays 1/60)
+##   --map=sunwash|duskwater|cloudrest   which map (a game option; builds works on all three)
+##   --nopickups      (a game option) no map pickups: a Surge pickup on the lane spoils speed numbers
+##   --builds-parts=drops,respawn,foreign,kits,fuzz   parts of the builds group (default all):
+##        drops    a grid over the whole map: drop onto it, bury the body under it, throw it at it
+##        respawn  respawn in the middle of each kit's ability: nothing may stay active
+##        foreign  another player's pieces rising under / into / onto you (no help from your kit)
+##        kits     earth, ice and water building under yourself at every site
+##        fuzz     random inputs for 20 s per kit per site
+##   --builds-site=<name>  --builds-quick  --builds-fuzz-els=earth,ice  --drops-fine
+##   --fire-exploits-only  --ice-turns-only  --water-zip-only   just those new cases
 ##
 ## Every line of output starts with "PT |" so it is easy to grep.
 
@@ -141,6 +151,8 @@ func _sample() -> void:
 			tr_shove = maxf(tr_shove, moved)
 			dbg("moved %.1f m in a tick: %s -> %s (rescues %d)" % [moved, _fmt(tr_prev), _fmt(gp), resc])
 		tr_rescues = resc
+	if debug and tag == "traverse" and sc == "base_run" and Engine.get_physics_frames() % 20 == 0:
+		dbg("pos=%s v=%s real=%s floor=%s surf=%s rescues=%s nofr=%.2f structs=%d" % [_fmt(gp), _fmt(v), _fmt(p.get_real_velocity()), p.is_on_floor(), p.surface, str(p.get("rescues")), p.no_friction, p.structures_root.get_child_count()])
 	tr_prev = gp
 	tr_prev_ok = true
 	tr_prev_speed = sp_now
@@ -332,6 +344,11 @@ func reset(el: String, pos := Vector3(0, 0.95, 0), yaw := 0.0, infinite := false
 	for c in p.structures_root.get_children():
 		c.queue_free()
 	await tick(2)
+	# A time trial that a test started by running through the first gate restarts the run (and
+	# puts the body back on the start line) when the element changes. Not during a test.
+	var tt = main.get("mode")
+	if tt != null and tt.get("state") != null and int(tt.state) != 0:
+		tt.state = 0   # IDLE
 	p.set_element(el)
 	p.infinite_energy = infinite
 	p.energy = p.max_energy
@@ -342,7 +359,11 @@ func reset(el: String, pos := Vector3(0, 0.95, 0), yaw := 0.0, infinite := false
 	p.jump_buffer = 0.0
 	teleport(pos, yaw)
 	p.pitch = -0.25
-	await tick(settle)
+	for i in settle:
+		await tick()
+		if debug and p.global_position.distance_to(pos) > 30.0:
+			print("   dbg RESET undone at settle tick ", i, ": wanted ", pos, " now ", p.global_position, " yaw ", p.yaw, " rescues ", p.get("rescues"), " el ", el)
+			break
 	p.energy = p.max_energy
 
 

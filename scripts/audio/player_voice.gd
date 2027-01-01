@@ -16,21 +16,23 @@ var step_min_speed := 2.0        # m/s: slower than this makes no footsteps
 var stride_base := 1.1           # metres per step standing still...
 var stride_per_speed := 0.17     # ...plus this per m/s (9 m/s run = 2.6 m = 3.4 steps a second)
 var stride_max := 3.6
+var step_rate_max := 4.6         # never more steps a second than this, however fast you are carried
 var ice_step_below := 8.0        # on ice you walk below this speed and skate above it
 var skate_from := 3.0            # m/s where the skate loop starts to fade in
 var skate_full := 18.0
-var jump_min_up := 5.0           # m/s upward when leaving the floor that counts as a jump
+var jump_up := Vector2(5.0, 13.0) # m/s upward when leaving the floor that counts as a jump (more is a launch: the ability's own sound covers it)
 var land_min_air := 0.18         # s in the air before a landing makes a sound
 var land_hard_from := 15.0       # m/s downward: the heavy landing takes over from the soft one
 var land_full := 34.0            # m/s downward at which a landing is at full volume
-var wind_from := 6.0             # m/s: the low wind layer starts here...
-var wind_full := 34.0            # ...and is at full volume here
+var wind_from := 5.0             # m/s: the low wind layer starts here...
+var wind_full := 30.0            # ...and is at full volume here
 var wind_high_from := 17.0       # the bright layer comes in later: it is what "very fast" sounds like
 var wind_high_full := 50.0
 var wind_pitch := Vector2(0.8, 1.35)    # pitch of both layers at 0 and at wind_high_full
 var wind_ground := 0.8           # wind is a little quieter with feet on the floor
 var loop_speed_pitch := 0.18     # ability loops rise this much in pitch by speed_ref
 var speed_ref := 40.0
+var mode_hold := 0.12            # s a kit mode must be gone before it counts as ended (hover flickers at its climb limit)
 var teleport_dist := 12.0        # a move this far in one tick is a respawn, not travel
 
 var audio                         # scripts/audio/audio.gd
@@ -46,6 +48,7 @@ var _prev_pos := Vector3.ZERO
 var _was_sliding := false
 var _el_name := ""
 var _mode_key := ""
+var _mode_gone := 0.0             # s since the running mode was last seen
 var _ult_on := false
 var _ready_stamp := -100000
 var _loops := {}                  # sound name -> audio Loop
@@ -98,7 +101,7 @@ func _loop(name: String):
 	return _loops[name]
 
 
-func _set(name: String, level: float, pitch := 1.0) -> void:
+func _level(name: String, level: float, pitch := 1.0) -> void:
 	var l = _loop(name)
 	if l != null:
 		l.level = level * (db_to_linear(Table.REMOTE_DB) if _remote else 1.0)
@@ -132,7 +135,7 @@ func _physics_process(delta: float) -> void:
 
 	_floor_sounds(delta, on_floor, hspeed)
 	_wind(speed, on_floor)
-	_kit_mode(speed)
+	_kit_mode(delta, speed)
 	_ultimate()
 
 	_was_floor = on_floor
@@ -155,15 +158,17 @@ func _floor_sounds(delta: float, on_floor: bool, hspeed: float) -> void:
 			if surface != "ground":
 				_say(Table.SURFACE_STEP.get(surface, ""), -3.0)
 		_stride = 0.0
-	elif _was_floor and not on_floor and p.velocity.y >= jump_min_up:
+	elif _was_floor and not on_floor and p.velocity.y >= jump_up.x and p.velocity.y <= jump_up.y:
 		_say("jump")
 	_air = 0.0 if on_floor else _air + delta
 
-	# Footsteps: one per stride, and the stride grows with speed.
+	# Footsteps: one per stride, and the stride grows with speed. Only while the player is
+	# running: a body skidding along after a blast has no footsteps.
 	var skating := surface == "ice" and hspeed >= ice_step_below
-	if on_floor and not sliding and not skating and hspeed >= step_min_speed:
+	var running: bool = p.wish_dir != Vector3.ZERO
+	if on_floor and running and not sliding and not skating and hspeed >= step_min_speed:
 		_stride += hspeed * delta
-		var stride := minf(stride_base + stride_per_speed * hspeed, stride_max)
+		var stride := maxf(minf(stride_base + stride_per_speed * hspeed, stride_max), hspeed / step_rate_max)
 		if _stride >= stride:
 			_stride -= stride
 			var step: String = _map_step if surface == "ground" else Table.SURFACE_STEP.get(surface, _map_step)
@@ -172,9 +177,9 @@ func _floor_sounds(delta: float, on_floor: bool, hspeed: float) -> void:
 	if sliding and not _was_sliding:
 		_say("slide_start")
 	_was_sliding = sliding
-	_set("slide_loop", clampf(hspeed / 14.0, 0.35, 1.0) if sliding else 0.0, 0.9 + 0.3 * clampf(hspeed / 30.0, 0.0, 1.0))
+	_level("slide_loop", clampf(hspeed / 14.0, 0.35, 1.0) if sliding else 0.0, 0.9 + 0.3 * clampf(hspeed / 30.0, 0.0, 1.0))
 	var skate := on_floor and surface == "ice" and not sliding
-	_set("ice_skate_loop", smoothstep(skate_from, skate_full, hspeed) if skate else 0.0,
+	_level("ice_skate_loop", smoothstep(skate_from, skate_full, hspeed) if skate else 0.0,
 		0.85 + 0.35 * clampf(hspeed / 34.0, 0.0, 1.0))
 
 
@@ -184,16 +189,21 @@ func _wind(speed: float, on_floor: bool) -> void:
 		return
 	var pitch := lerpf(wind_pitch.x, wind_pitch.y, clampf(speed / wind_high_full, 0.0, 1.0))
 	var ground := wind_ground if on_floor else 1.0
-	_set("wind_low_loop", smoothstep(wind_from, wind_full, speed) * ground, pitch)
-	_set("wind_high_loop", smoothstep(wind_high_from, wind_high_full, speed) * ground, pitch)
+	_level("wind_low_loop", smoothstep(wind_from, wind_full, speed) * ground, pitch)
+	_level("wind_high_loop", smoothstep(wind_high_from, wind_high_full, speed) * ground, pitch)
 
 
-## What the kit is doing right now (its vis_mode): a start sound, a loop, an end sound.
-func _kit_mode(speed: float) -> void:
-	var mode := String(p.el.vis_mode)
+## What the kit is doing right now (the "mode" of its vis()): a start sound, a loop, an end sound.
+func _kit_mode(delta: float, speed: float) -> void:
+	var mode := String(p.el.vis().get("mode", ""))
 	var key := "%s:%s" % [_el_name, mode] if mode != "" else ""
-	if key != _mode_key:
+	if key == _mode_key:
+		_mode_gone = 0.0
+	elif key == "" and _mode_gone < mode_hold:
+		_mode_gone += delta          # maybe only a flicker: keep the loop going a moment longer
+	else:
 		_end_mode(true)
+		_mode_gone = 0.0
 		_mode_key = key
 		var m: Dictionary = Table.MODES.get(key, {})
 		_say(m.get("start", ""))
@@ -226,7 +236,7 @@ func _ultimate() -> void:
 	if on != _ult_on:
 		_ult_on = on
 		_say("ult_start_" + _el_name if on else "ult_end")
-	_set("ult_loop", 1.0 if on else 0.0, Table.ELEMENT_PITCH.get(_el_name, 1.0))
+	_level("ult_loop", 1.0 if on else 0.0, Table.ELEMENT_PITCH.get(_el_name, 1.0))
 
 
 # ---------------------------------------------------------------- one-shot ability effects

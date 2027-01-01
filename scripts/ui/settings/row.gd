@@ -43,7 +43,7 @@ func _shown() -> String:
 	return opts["show"].call(value)
 
 
-func _set(v) -> void:
+func _assign(v) -> void:
 	if kind == "slider":
 		v = clampf(snappedf(v, opts["step"]), opts["lo"], opts["hi"])
 	if v == value:
@@ -56,12 +56,12 @@ func _set(v) -> void:
 func _step(dir: int) -> void:
 	match kind:
 		"toggle":
-			_set(not value)
+			_assign(not value)
 		"choice":
 			var vals: Array = opts["values"]
-			_set(vals[(maxi(vals.find(value), 0) + dir + vals.size()) % vals.size()])
+			_assign(vals[(maxi(vals.find(value), 0) + dir + vals.size()) % vals.size()])
 		"slider":
-			_set(value + dir * opts["step"])
+			_assign(value + dir * opts["step"])
 
 
 func _track() -> Vector2:      # x start and length of the slider bar, in pixels
@@ -100,7 +100,7 @@ func _gui_input(e: InputEvent) -> void:
 func _slide(x: float) -> void:
 	var tr := _track()
 	var k := clampf((x - tr.x) / maxf(tr.y, 1.0), 0.0, 1.0)
-	_set(lerpf(opts["lo"], opts["hi"], k))
+	_assign(lerpf(opts["lo"], opts["hi"], k))
 
 
 func _draw() -> void:
@@ -127,7 +127,7 @@ func _draw() -> void:
 		var cx := (_value_x() / s + w) * 0.5 - 6.0
 		kit.text(self, Vector2(cx, base), shown, 16, ink, 1)
 		if kind == "choice":
-			var a := kit.ink(0.9 if focused else 0.4)
+			var a: Color = kit.ink(0.9 if focused else 0.4)
 			var half: float = maxf(kit.tw(shown, 16) * 0.5 + 22.0, 64.0)
 			for dir in [-1.0, 1.0]:
 				var tip := Vector2(cx + dir * (half + 8.0), h * 0.5)

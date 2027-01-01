@@ -15,6 +15,9 @@ extends Node
 ## Buses: Master > SFX, Music, UI, and Ambience (which feeds SFX, so the SFX volume covers it).
 ## They are made here if missing; volumes belong to the settings menu and are never touched.
 ##
+## Paused (the pause menu stops the scene tree): this node keeps running so menus still
+## click, the two helpers stop watching, and every loop but ambience and music fades out.
+##
 ## Voices: one-shots come from two fixed pools (Table.VOICES_3D + Table.VOICES_2D). When a
 ## pool is busy a new sound cuts off the oldest voice of the lowest priority, if that is not
 ## more important than itself; otherwise it is not played.
@@ -37,9 +40,10 @@ var stats := {"played": 0, "stolen": 0, "dropped": 0, "gapped": 0, "peak_voices"
 
 var _pool_3d: Array[AudioStreamPlayer3D] = []
 var _pool_2d: Array[AudioStreamPlayer] = []
-var _born := {}                    # player -> msec it last started
+var _clock := 0.0                  # game seconds since this node was made
+var _born := {}                    # player -> _clock when it last started
 var _prio := {}                    # player -> priority of what it is playing
-var _last := {}                    # sound name -> msec it last played
+var _last := {}                    # sound name -> _clock when it last played
 var _bag := {}                     # sound name -> takes not yet used this round
 var _loops: Array = []             # Loop
 var _duck := 0.0                   # 1 right after a ducking sound, back to 0 over _duck_time
@@ -58,6 +62,7 @@ class Loop:
 	var rise := 0.15
 	var out := 0.25
 	var bed := false
+	var world := true              # part of the game world: fades out while the game is paused
 
 
 func _ready() -> void:
@@ -76,12 +81,26 @@ func _ready() -> void:
 		_pool_2d.append(p2)
 
 	world_voice = WorldVoice.new()
+	world_voice.process_mode = Node.PROCESS_MODE_PAUSABLE
 	world_voice.audio = self
 	world_voice.main = main
 	add_child(world_voice)
 	if main.player != null:
 		_add_voice(main.player)
 	main.child_entered_tree.connect(_on_main_child)   # remote players join later
+
+
+## Leaving (quit, or a map change reloading the scene). The engine reports every sound still
+## playing at quit as a leaked object, because its mixer thread lets go of a stopped sound only
+## on its next pass. So: stop everything, then give the mixer time for a couple of passes.
+func _exit_tree() -> void:
+	for n in get_children():
+		if n is AudioStreamPlayer or n is AudioStreamPlayer3D:
+			n.stop()
+	for l in _loops:
+		if is_instance_valid(l.node):
+			l.node.stop()
+	OS.delay_msec(100)
 
 
 func _on_main_child(n: Node) -> void:
@@ -91,6 +110,7 @@ func _on_main_child(n: Node) -> void:
 
 func _add_voice(body: Node) -> void:
 	var v := PlayerVoice.new()
+	v.process_mode = Node.PROCESS_MODE_PAUSABLE
 	v.audio = self
 	v.p = body
 	add_child(v)
@@ -165,8 +185,7 @@ func play(name: String, at = null, gain_db := 0.0, pitch_mul := 1.0) -> bool:
 	var d: Dictionary = Table.SOUNDS.get(name, {})
 	if d.is_empty():
 		return false
-	var now := Time.get_ticks_msec()
-	if now - int(_last.get(name, -100000)) < int(float(d.get("gap", 0.04)) * 1000.0):
+	if _clock - float(_last.get(name, -100.0)) < float(d.get("gap", 0.04)):
 		stats.gapped += 1
 		return false
 	var streams := _sound_streams(name)
@@ -189,16 +208,16 @@ func play(name: String, at = null, gain_db := 0.0, pitch_mul := 1.0) -> bool:
 	var pv: float = d.get("pitch", 0.04)
 	node.stream = streams[take]
 	node.bus = d.get("bus", "SFX")
-	node.volume_db = float(d.get("vol", 0.0)) + gain_db + randf_range(-vary, vary)
+	node.volume_db = float(d.get("vol", 0.0)) + Table.TRIM_DB + gain_db + randf_range(-vary, vary)
 	node.pitch_scale = maxf(0.05, pitch_mul * (1.0 + randf_range(-pv, pv)))
 	if at != null:
 		node.unit_size = d.get("reach", 16.0)
 		node.max_distance = d.get("far", 140.0)
 		node.global_position = at
 	node.play()
-	_born[node] = now
+	_born[node] = _clock
 	_prio[node] = prio
-	_last[name] = now
+	_last[name] = _clock
 	if d.has("duck"):
 		duck(d.duck)
 	stats.played += 1
@@ -215,7 +234,7 @@ func _free_voice(pool: Array, prio: int):
 			return v
 		if int(_prio.get(v, 1)) <= prio:
 			if best == null or int(_prio[v]) < int(_prio[best]) \
-					or (int(_prio[v]) == int(_prio[best]) and int(_born[v]) < int(_born[best])):
+					or (int(_prio[v]) == int(_prio[best]) and float(_born[v]) < float(_born[best])):
 				best = v
 	if best != null:
 		best.stop()
@@ -240,10 +259,11 @@ func loop(name: String, parent: Node3D = null, offset := Vector3.ZERO) -> Loop:
 	var d: Dictionary = Table.SOUNDS[name]
 	var l := Loop.new()
 	l.name = name
-	l.db = d.get("vol", 0.0)
+	l.db = float(d.get("vol", 0.0)) + Table.TRIM_DB
 	l.rise = d.get("rise", 0.15)
 	l.out = d.get("out", 0.25)
 	l.bed = d.get("bed", false)
+	l.world = not d.get("bus", "SFX") in ["Ambience", "Music"]
 	if parent != null:
 		var p3 := AudioStreamPlayer3D.new()
 		p3.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
@@ -271,14 +291,16 @@ func drop(l: Loop) -> void:
 
 
 func _process(delta: float) -> void:
+	_clock += delta
 	_duck = maxf(0.0, _duck - delta / _duck_time)
+	var paused := get_tree().paused
 	var sounding := 0
 	for i in range(_loops.size() - 1, -1, -1):
 		var l: Loop = _loops[i]
 		if not is_instance_valid(l.node):
 			_loops.remove_at(i)          # its parent (a remote player, an updraft) is gone
 			continue
-		var want := clampf(l.level, 0.0, 1.0)
+		var want := 0.0 if paused and l.world else clampf(l.level, 0.0, 1.0)
 		l.now = move_toward(l.now, want, delta / maxf(l.rise if want > l.now else l.out, 0.01))
 		if l.now <= 0.0005:
 			if l.node.playing:
@@ -311,4 +333,4 @@ func _process(delta: float) -> void:
 
 ## Add a line to the trace (capture scripts mark what they are doing with this).
 func note(text: String) -> void:
-	trace.append("%8.3f  %s" % [Time.get_ticks_msec() / 1000.0, text])
+	trace.append("%8.3f  %s" % [_clock, text])

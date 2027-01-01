@@ -72,11 +72,7 @@ var l2 := 0.39
 
 
 static func load_glb(path: String) -> Node3D:
-	var doc := GLTFDocument.new()
-	var st := GLTFState.new()
-	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
-		return null
-	return doc.generate_scene(st)
+	return Figure.load_glb(path)
 
 
 func setup(p) -> void:

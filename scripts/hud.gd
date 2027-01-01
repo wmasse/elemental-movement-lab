@@ -41,7 +41,7 @@ const GENERAL := [
 	["WASD", "Move"], ["Space", "Jump"], ["Ctrl / C", "Slide"],
 	["Backspace", "Restart run"],
 	["R", "Respawn"], ["T", "Clear builds"], ["F", "Infinite energy"],
-	["Esc", "Free the mouse"], ["H", "Hide this list"],
+	["Esc", "Menu"], ["H", "Hide this list"],   # Esc: the pause menu (scripts/ui/home/pause.gd)
 	["F1", "Play together"],
 ]
 
@@ -60,6 +60,7 @@ var help_open := false
 var help_until := 0.0
 var help_t := 0.0
 var help_lines: Array = []
+var key_label := Callable()   # front end hook (scripts/ui/home/boot.gd): default key text -> the player's binding
 var energy_shown := 1.0
 var speed_shown := 0.0
 var el_pop := 0.0
@@ -659,6 +660,10 @@ func _parse_help(lines: Array) -> Array:
 	return out
 
 
+func _key(text: String) -> String:
+	return key_label.call(text) if key_label.is_valid() else text
+
+
 func _draw_help(main_c: Color) -> void:
 	var right := W - 26.0
 	var bottom := 696.0
@@ -710,9 +715,10 @@ func _draw_help(main_c: Color) -> void:
 		var rx := _row_x(x, top, total, y + 14.0) + pad
 		var kx := rx
 		if l[0] != "":
-			var kw := _tw(l[0], 12) + 14.0
+			var cap := _key(l[0])
+			var kw := _tw(cap, 12) + 14.0
 			_shape(_para(kx, y + 1, kw, 17), INK, 0.0)
-			_text(Vector2(kx + 9, y + 14), l[0], 12, PAPER)
+			_text(Vector2(kx + 9, y + 14), cap, 12, PAPER)
 			kx += kw + 12.0
 		_text(Vector2(kx, y + 14.5), l[1], 14, INK)
 		if l[2] != "":
@@ -728,8 +734,9 @@ func _draw_help(main_c: Color) -> void:
 		var ry := y + row * 18.0
 		var gx := _row_x(x, top, total, ry + 12.0) + pad + (i % 2) * (text_w * 0.5 + 6.0)
 		var g: Array = GENERAL[i]
-		_text(Vector2(gx, ry + 13), g[0], 12, INK)
-		_text(Vector2(gx + _tw(g[0], 12) + 7, ry + 13), g[1], 11.5, Color(INK.r, INK.g, INK.b, 0.68))
+		var gk := _key(g[0])
+		_text(Vector2(gx, ry + 13), gk, 12, INK)
+		_text(Vector2(gx + _tw(gk, 12) + 7, ry + 13), g[1], 11.5, Color(INK.r, INK.g, INK.b, 0.68))
 	_a = 1.0
 
 

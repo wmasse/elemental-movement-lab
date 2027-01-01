@@ -135,7 +135,7 @@ func _show(which: String, focus_on := "") -> void:
 	page = which
 	_size = canvas.size
 	kit.s = clampf(_size.y / 720.0, 0.6, 3.0)
-	var w := _size.x / kit.s
+	var w: float = _size.x / kit.s
 	holder = Control.new()
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(holder)
@@ -215,7 +215,7 @@ func _draw() -> void:
 	var s := clampf(canvas.size.y / 720.0, 0.6, 3.0)
 	if not open:
 		kit.s = s
-	var w := canvas.size.x / kit.s
+	var w: float = canvas.size.x / kit.s
 	if _fps > 0:
 		kit.text(canvas, Vector2(w * 0.5, 712.0), "%d FPS" % _fps, 12, Hud.PAPER, 1, 4.0)
 	if not open:

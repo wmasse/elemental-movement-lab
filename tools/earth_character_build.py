@@ -14,7 +14,7 @@
 # No automatic (bone heat) weights: the figure is many overlapping shells, which is exactly
 # the case that method fails on. All bones point straight up with zero roll, so every rest
 # basis is the same and the game can pose them with plain model-space rotations.
-# (The previous rigid, one-object-per-part model is kept as earth_character_rigid_backup.glb.)
+# (The previous rigid, one-object-per-part model is kept as earth_rigid_backup.glb.)
 import bpy, bmesh, math, os, sys
 from math import sin, cos, pi, radians
 from mathutils import Vector, Matrix

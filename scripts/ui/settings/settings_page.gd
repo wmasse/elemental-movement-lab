@@ -30,13 +30,15 @@ func setup(the_kit, page_width: float, callbacks: Dictionary) -> void:
 	calls = callbacks
 	var tw := (width - 2.0 * 10.0) / 3.0
 	for i in TABS.size():
-		_tab_buttons.append(kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i, true), 17, "card"))
+		var b: Button = kit.button(self, TABS[i], Vector2(i * (tw + 10.0), 0), Vector2(tw, 36), _show_tab.bind(i), 17, "card")
+		b.focus_entered.connect(_show_tab.bind(i))      # moving along the tabs turns the page
+		_tab_buttons.append(b)
 	_holder = Control.new()
 	_holder.position = Vector2(0, kit.px(52))
 	_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_holder)
 	_back = kit.button(self, "BACK", Vector2(0, HEIGHT - 40.0), Vector2(180, 40), calls["back"], 19, "card")
-	_show_tab(0, false)
+	_fill(0)
 
 
 func first_focus() -> Control:
@@ -58,11 +60,19 @@ func _row(title: String, kind: String, key: String, opts := {}) -> void:
 
 func _changed(v, key: String) -> void:
 	Settings.put(key, v)
+	var audio := get_tree().current_scene.get_node_or_null("Audio")
+	if audio != null:
+		audio.play("ui_move")      # rows are not buttons, so the sound system does not hear them
 	if key == "home_theme" and calls.has("theme"):
 		calls["theme"].call(v)
 
 
-func _show_tab(i: int, focus_it: bool) -> void:
+func _show_tab(i: int) -> void:
+	if i != tab:
+		_fill(i)
+
+
+func _fill(i: int) -> void:
 	tab = i
 	for r in _rows:
 		r.queue_free()
@@ -75,10 +85,11 @@ func _show_tab(i: int, focus_it: bool) -> void:
 			_row("Field of view", "slider", "fov", {"lo": 60.0, "hi": 110.0, "step": 1.0,
 				"show": func(v): return "%d" % int(v)})
 			_row("Show frame rate", "toggle", "show_fps")
-			var names := []
-			for id in Themes.IDS:
-				names.append(Themes.theme(id)["name"])
-			_row("Home screen look", "choice", "home_theme", {"values": Themes.IDS, "names": names})
+			if calls.has("theme"):      # the home screen only: the pause menu cannot show the change
+				var names := []
+				for id in Themes.IDS:
+					names.append(Themes.theme(id)["name"])
+				_row("Home screen look", "choice", "home_theme", {"values": Themes.IDS, "names": names})
 		1:
 			_row("Window", "choice", "window", {"values": Settings.WINDOW_MODES,
 				"names": ["Windowed", "Borderless", "Fullscreen"]})
@@ -105,10 +116,7 @@ func _show_tab(i: int, focus_it: bool) -> void:
 		b.focus_neighbor_right = b.get_path_to(_tab_buttons[(k + 1) % TABS.size()])
 		b.focus_neighbor_bottom = b.get_path_to(_rows[0])
 		b.focus_neighbor_top = b.get_path_to(_back)
-		b.disabled = false
 		b.add_theme_stylebox_override("normal", kit.box(kit.th["ink"] if k == tab else kit.th["paper"], 2.0, kit.SKEW))
 		b.add_theme_stylebox_override("hover", kit.box(kit.th["ink"] if k == tab else kit.th["paper"], 2.0, kit.SKEW))
 		b.add_theme_color_override("font_color", kit.th["paper"] if k == tab else kit.th["ink"])
 		b.add_theme_color_override("font_hover_color", kit.th["paper"] if k == tab else kit.th["ink"])
-	if focus_it:
-		_tab_buttons[tab].grab_focus()

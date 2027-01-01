@@ -1,0 +1,844 @@
+extends Node3D
+## The home screen: title, Play, Play together, hero, map, skins, settings, controls, quit.
+## Opened by scripts/ui/home/boot.gd instead of the game; pressing Play reloads the scene
+## into the game, which frees everything made here.
+##
+## Three swappable looks (scripts/ui/home/themes.gd). The pages and their controls are the
+## same in all three; a theme decides the backdrop, the colours, the button style and where
+## the main menu sits.
+##
+## Layout: 720p design units scaled to the window (like the HUD). Content stays inside a
+## centred frame at most FRAME units wide, so on an ultrawide screen the menu does not
+## stretch to the far edges while the backdrop fills the whole width.
+##
+## Input: arrows / Tab / d-pad move the focus, Enter or A selects, Esc or B goes back, the
+## mouse hovers and clicks the same controls; drag on the picture to turn the hero.
+
+const Settings = preload("res://scripts/ui/settings/settings.gd")
+const Themes = preload("res://scripts/ui/home/themes.gd")
+const Kit = preload("res://scripts/ui/home/kit.gd")
+const Boot = preload("res://scripts/ui/home/boot.gd")
+const Roster = preload("res://scripts/ui/home/roster.gd")
+const Stage = preload("res://scripts/ui/home/stage.gd")
+const SettingsPage = preload("res://scripts/ui/settings/settings_page.gd")
+const ControlsPage = preload("res://scripts/ui/settings/controls_page.gd")
+const Skins = preload("res://scripts/skins/skins.gd")
+const Maps = preload("res://scripts/world/maps.gd")
+const Style = preload("res://scripts/style/style.gd")
+const Hud = preload("res://scripts/hud.gd")
+
+const WORKING_TITLE := ["ELEMENTAL", "MOVEMENT LAB"]
+const FRAME := 1500.0
+const MARGIN := 56.0
+const FOV := 30.0
+const MENU := [
+	["PLAY", "play"], ["PLAY TOGETHER", "together"], ["HERO", "hero"], ["MAP", "map"],
+	["SKINS", "skins"], ["SETTINGS", "settings"], ["CONTROLS", "controls"], ["QUIT", "quit"],
+]
+const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS",
+	"settings": "SETTINGS", "controls": "CONTROLS"}
+## Theme A: where the plinth floats over each map and which way the camera looks (degrees).
+const VIEWS := {
+	"sunwash": {"pos": Vector3(0, 34, 0), "yaw": 238.0},     # dune, spires and the oasis
+	"duskwater": {"pos": Vector3(60, 45, 60), "yaw": 4.0},   # lighthouse and the aqueduct
+	"cloudrest": {"pos": Vector3(0, 52, 0), "yaw": 0.0},     # the pagoda court
+}
+const VIEW_DEFAULT := {"pos": Vector3(0, 40, 0), "yaw": 0.0}   # a map added later, until it gets a view
+
+var main
+var theme_id := "a"
+var th: Dictionary
+var kit
+var page := ""
+var element := "earth"
+var map_id := "sunwash"
+
+var world: Node3D             # theme A: the live map
+var stage                     # the heroes
+var rig: Node3D               # camera pivot at the hero's chest
+var cam: Camera3D
+var ui: CanvasLayer
+var canvas: Control           # hand-drawn plates, title, notes (under the controls)
+var holder: Control           # the current page's controls
+var W := 1280.0               # design width of the window
+var fx := 0.0                 # left edge of the content frame
+var fw := 1280.0              # its width
+var _size := Vector2.ZERO
+var _panel := Rect2()         # the page's paper panel, design units (no size = none)
+var _card := Rect2()          # hero page: the kit card
+var _shot := Vector3(800, 628, 250)    # hero on screen: x, feet y (design units), pixels per metre
+var _cur := Vector3(800, 628, 250)
+var _menu_focus := 0
+var _content: Control         # settings / controls page while shown
+var _thumbs := {}             # map id -> Texture2D or null
+var _kits := {}               # element -> [[keys, name, text], ...]
+var _busy := ""               # text of the "loading" card, while a reload is on its way
+var _status := ""             # Play together: what is wrong with the entry
+var _name_edit: LineEdit
+var _port_edit: LineEdit
+var _addr_edit: LineEdit
+var _drag := false
+var _t := 0.0
+
+
+func _ready() -> void:
+	element = String(Settings.val("element"))
+	if not Roster.HEROES.has(element):
+		element = "earth"
+	map_id = String(Settings.val("map"))
+	if not map_id in Maps.ids():
+		map_id = Maps.ids()[0]
+	Maps.select(map_id)
+	theme_id = Themes.pick(String(Settings.val("home_theme")))
+	th = Themes.theme(theme_id)
+	kit = Kit.new(th)
+	_build_backdrop()
+	_build_stage()
+	Style.setup(self)
+	_build_ui()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var first := Boot.reopen if TITLES.has(Boot.reopen) else "main"
+	Boot.reopen = ""
+	_open(first)
+	_cur = _shot
+	_add_sound()
+	# Loading ahead: scripts/warmup.gd (added by main before this screen opens) compiles the
+	# hero, kit and effect scripts in the background while the player reads these menus.
+
+
+## The game's own sound node, so the menus click and the theme plays here too. It wires
+## every button by itself (scripts/audio/world_voice.gd); only its in-game key sounds
+## (respawn, restart) are switched off, they mean nothing on this screen.
+func _add_sound() -> void:
+	var path := "res://scripts/audio/audio.gd"
+	if not ResourceLoader.exists(path) or DisplayServer.get_name() == "headless":
+		return
+	var audio: Node = load(path).new()
+	audio.name = "Audio"
+	audio.set("main", main)
+	main.add_child(audio)
+	audio.get("world_voice").set_physics_process(false)
+
+
+# ================================================================== the picture
+
+func _build_backdrop() -> void:
+	match th["backdrop"]:
+		"map":
+			world = load(Maps.world_path()).new()
+			world.name = "World"
+			add_child(world)
+		"card":
+			# A painted dusk: the game's own sky shader with a low sun, and a flat ground
+			# wash that the haze fades into the horizon.
+			var horizon := Color(1.0, 0.8, 0.62)
+			var zenith := Color(0.32, 0.42, 0.7)
+			var ground := Color(0.86, 0.6, 0.47)
+			var sun_dir := Vector3(-0.55, 0.42, 0.72)
+			var sm := ShaderMaterial.new()
+			sm.shader = load("res://scripts/world/sky.gdshader")
+			sm.set_shader_parameter("horizon_col", horizon)
+			sm.set_shader_parameter("zenith_col", zenith)
+			sm.set_shader_parameter("ground_col", horizon.lerp(ground, 0.35))
+			sm.set_shader_parameter("cloud_lit", Color(1.0, 0.93, 0.8))
+			sm.set_shader_parameter("cloud_shade", Color(0.8, 0.62, 0.72))
+			sm.set_shader_parameter("sun_col", Color(1.0, 0.95, 0.78))
+			sm.set_shader_parameter("sun_dir", Vector3(0.35, 0.16, -0.9).normalized())
+			_environment(sm, sun_dir, Color(1.0, 0.93, 0.82))
+			Style.set_sky_colors(horizon.lerp(ground, 0.35), zenith)
+			Style.set_haze(0.02, 9.0, 0.96)
+			Style.set_shadow_tint(Color(0.62, 0.56, 0.82))
+			var floor_mi := MeshInstance3D.new()
+			var plane := PlaneMesh.new()
+			plane.size = Vector2(900, 900)
+			floor_mi.mesh = plane
+			floor_mi.material_override = Style.wash_ex(ground, {"variation": 0.6})
+			add_child(floor_mi)
+		_:
+			var pm := ShaderMaterial.new()
+			pm.shader = load("res://scripts/ui/home/paper_sky.gdshader")
+			pm.set_shader_parameter("paper", th["paper"])
+			pm.set_shader_parameter("mark", th["ink"])
+			_environment(pm, Vector3(-0.45, 0.75, 0.6), Color(1.0, 0.98, 0.94))
+			Style.set_sky_colors(th["paper"], th["paper"])
+			Style.set_haze(0.0)
+			Style.set_shadow_tint(Color(0.66, 0.68, 0.84))
+
+
+func _environment(sky_material: ShaderMaterial, sun_dir: Vector3, sun_color: Color) -> void:
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.78, 0.74, 0.88)
+	env.ambient_light_energy = 0.55
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.basis = Basis.looking_at(-sun_dir.normalized(), Vector3.UP)
+	sun.light_color = sun_color
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 40.0
+	add_child(sun)
+
+
+func _build_stage() -> void:
+	stage = Stage.new()
+	stage.base = {"map": "plinth", "card": "none", "paper": "shadow"}[th["backdrop"]]
+	add_child(stage)
+	if world != null:
+		stage.position = VIEWS.get(map_id, VIEW_DEFAULT)["pos"]
+	rig = Node3D.new()
+	rig.position = Vector3(0, 1.0, 0)
+	stage.add_child(rig)
+	cam = Camera3D.new()
+	cam.fov = FOV
+	cam.far = 1500.0
+	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	rig.add_child(cam)
+	cam.make_current()
+	for el in Roster.ORDER:
+		if th["lineup"] or el == element:
+			stage.set_skin(el, Settings.skin_of(el))
+
+
+## Where the hero should stand on screen for the page that is open.
+func _aim_shot() -> void:
+	if page == "main" and th["lineup"]:
+		_shot = Vector3(W * 0.5, 528.0, 126.0)
+	elif page == "main":
+		_shot = Vector3(fx + fw * 0.67, 624.0, 248.0)
+	elif page == "hero":
+		_shot = Vector3((_panel.end.x + _card.position.x) * 0.5, 640.0, 262.0)
+	else:
+		_shot = Vector3((_panel.end.x + fx + fw) * 0.5, 624.0, 236.0)
+	stage.show_hero(element, page == "main" and th["lineup"])
+	stage.spin = 0.45 if page in ["hero", "skins"] else 0.0
+	if stage.spin == 0.0:
+		stage.turn = 0.0 if (page == "main" and th["lineup"]) else 0.35
+
+
+func _place_camera(delta: float) -> void:
+	_cur = _cur.lerp(_shot, minf(1.0, 7.0 * delta))
+	var ppm := _cur.z
+	var dist := 720.0 / (2.0 * tan(deg_to_rad(FOV) * 0.5) * ppm)
+	cam.position = Vector3(-(_cur.x - W * 0.5) / ppm, (_cur.y - 360.0) / ppm - rig.position.y, dist)
+	if world != null:
+		# The live map drifts slowly behind the hero; a slight downward tilt shows more of it.
+		rig.rotation = Vector3(deg_to_rad(-5.0), 0.0, 0.0)
+		stage.rotation.y = deg_to_rad(VIEWS.get(map_id, VIEW_DEFAULT)["yaw"]) + sin(_t * 0.11) * 0.09
+
+
+# ================================================================== the controls
+
+func _build_ui() -> void:
+	ui = CanvasLayer.new()
+	ui.layer = 10
+	add_child(ui)
+	canvas = Control.new()
+	canvas.set_anchors_preset(Control.PRESET_FULL_RECT)
+	canvas.mouse_filter = Control.MOUSE_FILTER_STOP
+	canvas.draw.connect(_draw)
+	canvas.gui_input.connect(_on_canvas_input)
+	ui.add_child(canvas)
+
+
+func _measure() -> void:
+	_size = canvas.size
+	if _size.y < 1.0:
+		_size = Vector2(get_viewport().get_visible_rect().size)
+	kit.s = clampf(_size.y / 720.0, 0.5, 4.0)
+	W = _size.x / kit.s
+	fw = minf(W, FRAME)
+	fx = (W - fw) * 0.5
+
+
+func _open(which: String, focus_back := false) -> void:
+	if holder != null:
+		holder.queue_free()
+	_content = null
+	_name_edit = null
+	page = which
+	_measure()
+	holder = Control.new()
+	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(holder)
+	_panel = Rect2()
+	_card = Rect2()
+	var first: Control
+	if which == "hero":
+		_kits.clear()      # key caps on the kit card follow the bindings
+	match which:
+		"together": first = _page_together()
+		"hero": first = _page_hero()
+		"map": first = _page_map()
+		"skins": first = _page_skins()
+		"settings": first = _page_settings()
+		"controls": first = _page_controls()
+		_: first = _page_main(focus_back)
+	_aim_shot()
+	if first != null:
+		first.grab_focus.call_deferred()
+	canvas.queue_redraw()
+
+
+func _at(x: float, y: float) -> Vector2:
+	return Vector2(_panel.position.x + x, _panel.position.y + y)
+
+
+func _wash() -> Color:
+	var c: Color = Hud.EL[element][0]
+	return Color(c.r, c.g, c.b, 0.9)
+
+
+func _page_main(focus_back: bool) -> Control:
+	var buttons: Array = []
+	if th["menu"] == "block":
+		var bw := 236.0
+		var x0 := (W - (4.0 * bw + 3.0 * 12.0)) * 0.5
+		for i in MENU.size():
+			buttons.append(kit.button(holder, MENU[i][0], Vector2(x0 + (i % 4) * (bw + 12.0), 592.0 + (i / 4) * 50.0),
+				Vector2(bw, 40), _menu.bind(i), 19, "", _wash()))
+		kit.grid(buttons, 4)
+	else:
+		for i in MENU.size():
+			buttons.append(kit.button(holder, MENU[i][0], Vector2(fx + MARGIN + 8.0, 236.0 + i * 48.0),
+				Vector2(300, 40), _menu.bind(i), 21, "", _wash()))
+		kit.chain(buttons)
+	return buttons[_menu_focus if focus_back else 0]
+
+
+func _menu(i: int) -> void:
+	_menu_focus = i
+	match MENU[i][1]:
+		"play":
+			_start({})
+		"quit":
+			get_tree().quit()
+		_:
+			_open(MENU[i][1])
+
+
+func _back() -> void:
+	if page != "main":
+		_open("main", true)
+
+
+func _start(net_request: Dictionary) -> void:
+	Settings.put("element", element)
+	Settings.put("map", map_id)
+	Maps.select(map_id)
+	_busy = "Inking the map ..."
+	canvas.queue_redraw()
+	Boot.start_game(get_tree(), net_request)
+
+
+# ---------------------------------------------------------------- play together
+
+func _page_together() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 476.0, 430.0)
+	var saved_name := "Player"
+	var cfg := ConfigFile.new()
+	if not main.dev and cfg.load("user://multiplayer.cfg") == OK:
+		saved_name = String(cfg.get_value("player", "name", saved_name))
+	kit.label(holder, "One player hosts. Everyone else joins with the host's address.", 13, _at(22, 18), kit.ink(0.7), 430.0)
+	kit.label(holder, "YOUR NAME", 13, _at(22, 66))
+	_name_edit = kit.edit(holder, saved_name, "Player", _at(126, 58), Vector2(220, 34), 16)
+	var host: Button = kit.button(holder, "HOST A GAME", _at(22, 112), Vector2(220, 42), _on_host, 19, "card")
+	kit.label(holder, "PORT", 13, _at(262, 125))
+	_port_edit = kit.edit(holder, "24565", "24565", _at(308, 116), Vector2(92, 34), 5)
+	var join: Button = kit.button(holder, "JOIN", _at(22, 170), Vector2(120, 42), _on_join, 19, "card")
+	_addr_edit = kit.edit(holder, "", "host's address, e.g. 192.168.1.20", _at(160, 174), Vector2(294, 34), 64)
+	_addr_edit.text_submitted.connect(func(_text): _on_join())
+	var find: Button = kit.button(holder, "FIND GAMES ON MY NETWORK", _at(22, 228), Vector2(340, 42), _on_browse, 18, "card")
+	kit.label(holder, "Opens the game with the list of games found on your network. F1 shows it again at any time.", 12,
+		_at(22, 278), kit.ink(0.6), 430.0)
+	var back: Button = kit.button(holder, "BACK", _at(22, 370), Vector2(180, 40), _back, 19, "card")
+	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, back])
+	# Side by side pairs: left / right move between the button and its field.
+	for pair in [[host, _port_edit], [join, _addr_edit]]:
+		pair[0].focus_neighbor_right = pair[0].get_path_to(pair[1])
+		pair[1].focus_neighbor_left = pair[1].get_path_to(pair[0])
+	_status = ""
+	return host
+
+
+func _net_request() -> Dictionary:
+	return {"name": _name_edit.text}
+
+
+func _on_host() -> void:
+	var p := int(_port_edit.text)
+	if p < 1024 or p > 65535:
+		_status = "The port must be a number between 1024 and 65535."
+		canvas.queue_redraw()
+		return
+	var r := _net_request()
+	r["host"] = p
+	_start(r)
+
+
+func _on_join() -> void:
+	if _addr_edit.text.strip_edges() == "":
+		_status = "Type the host's address first."
+		canvas.queue_redraw()
+		_addr_edit.grab_focus()
+		return
+	var r := _net_request()
+	r["join"] = _addr_edit.text.strip_edges()
+	_start(r)
+
+
+func _on_browse() -> void:
+	var r := _net_request()
+	r["browse"] = true
+	_start(r)
+
+
+# ---------------------------------------------------------------- hero
+
+func _kit_lines(el: String) -> Array:
+	if not _kits.has(el):
+		var lines: Array = []
+		var path := "res://scripts/elements/%s.gd" % el
+		if ResourceLoader.exists(path):
+			for l in load(path).new().help():
+				var parts: Array = Roster.split_help(String(l))
+				parts[0] = Settings.key_label(parts[0])
+				lines.append(parts)
+		_kits[el] = lines
+	return _kits[el]
+
+
+## A button with an element mark, a big line and a small line (hero list, skin list).
+func _rich_button(text: String, sub: String, pos: Vector2, size: Vector2, fn: Callable, mark: Callable, sub_width := 0.0) -> Button:
+	var b: Button = kit.button(holder, "", pos, size, fn, 19, "card")
+	var art := Control.new()
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.draw.connect(mark.bind(art))
+	b.add_child(art)
+	var shift: float = kit.SKEW * size.y * 0.5
+	kit.label(b, text, 19, Vector2(64.0 + shift, 7.0))
+	kit.label(b, sub, 12, Vector2(64.0 + shift, 33.0), kit.ink(0.65), sub_width)
+	return b
+
+
+func _page_hero() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 356.0, 452.0)
+	_card = Rect2(fx + fw - MARGIN - 390.0, 96.0, 390.0, 0.0)      # height follows the text
+	var buttons: Array = []
+	var first: Control
+	for i in Roster.ORDER.size():
+		var el: String = Roster.ORDER[i]
+		var h: Dictionary = Roster.HEROES[el]
+		var b := _rich_button(String(h["name"]).to_upper(), "%s  ·  %s" % [el.to_upper(), h["title"]],
+			_at(20, 20 + i * 68.0), Vector2(300, 58), _back, _draw_mark.bind(el))
+		b.focus_entered.connect(_pick_hero.bind(el))
+		buttons.append(b)
+		if el == element:
+			first = b
+	buttons.append(kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _back, 19, "card"))
+	kit.chain(buttons)
+	return first
+
+
+func _draw_mark(art: Control, el: String) -> void:
+	var c: Color = Hud.EL[el][0]
+	var centre := Vector2(34.0 + kit.SKEW * 29.0, 29.0)
+	art.draw_circle(centre * kit.s, 19.0 * kit.s, c, true, -1.0, true)
+	art.draw_arc(centre * kit.s, 19.0 * kit.s, 0.0, TAU, 40, kit.ink(), 2.0 * kit.s, true)
+	kit.glyph(art, el, centre, 11.0, th["paper"])
+
+
+func _pick_hero(el: String) -> void:
+	if el == element:
+		return
+	element = el
+	Settings.put("element", el)
+	stage.set_skin(el, Settings.skin_of(el))
+	stage.turn = 0.35
+	_aim_shot()
+	canvas.queue_redraw()
+
+
+# ---------------------------------------------------------------- skins
+
+func _page_skins() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 396.0, 452.0)
+	var prev: Button = kit.button(holder, "<", _at(20, 20), Vector2(50, 40), _cycle_hero.bind(-1), 20, "card")
+	var next: Button = kit.button(holder, ">", _at(306, 20), Vector2(50, 40), _cycle_hero.bind(1), 20, "card")
+	var buttons: Array = []
+	var first: Control
+	var worn := Settings.skin_of(element)
+	for sk in Skins.list(element):
+		var b := _rich_button(String(sk["name"]).to_upper(), sk["note"], _at(20, 84 + buttons.size() * 88.0),
+			Vector2(346, 76), _back, _draw_swatch.bind(sk["swatch"]), 256.0)
+		b.focus_entered.connect(_pick_skin.bind(sk["id"]))
+		buttons.append(b)
+		if sk["id"] == worn:
+			first = b
+	var back: Button = kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _back, 19, "card")
+	var column: Array = [prev]
+	column.append_array(buttons)
+	column.append(back)
+	kit.chain(column)
+	prev.focus_neighbor_right = prev.get_path_to(next)
+	prev.focus_neighbor_left = prev.get_path_to(next)
+	next.focus_neighbor_left = next.get_path_to(prev)
+	next.focus_neighbor_right = next.get_path_to(prev)
+	next.focus_neighbor_bottom = next.get_path_to(buttons[0])
+	next.focus_neighbor_top = next.get_path_to(back)
+	return first
+
+
+func _draw_swatch(art: Control, swatch: Array) -> void:
+	var y := 14.0
+	for i in swatch.size():
+		kit.poly(art, kit.para(18.0 + kit.SKEW * 30.0, y + i * 17.0, 30.0, 14.0), swatch[i], 1.6)
+
+
+func _pick_skin(id: String) -> void:
+	if Settings.skin_of(element) != id:
+		Settings.set_skin(element, id)
+	stage.set_skin(element, id)
+	canvas.queue_redraw()
+
+
+func _cycle_hero(dir: int) -> void:
+	var i: int = Roster.ORDER.find(element)
+	element = Roster.ORDER[(i + dir + Roster.ORDER.size()) % Roster.ORDER.size()]
+	Settings.put("element", element)
+	stage.set_skin(element, Settings.skin_of(element))
+	_open("skins")
+
+
+# ---------------------------------------------------------------- map
+
+func _thumb(id: String) -> Texture2D:
+	if not _thumbs.has(id):
+		var tex: Texture2D = null
+		var bytes := FileAccess.get_file_as_bytes("res://assets/ui/maps/%s.png" % id)
+		var img := Image.new()
+		if not bytes.is_empty() and img.load_png_from_buffer(bytes) == OK:
+			img.generate_mipmaps()
+			tex = ImageTexture.create_from_image(img)
+		_thumbs[id] = tex
+	return _thumbs[id]
+
+
+func _page_map() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 500.0, 452.0)
+	var buttons: Array = []
+	var first: Control
+	for id in Maps.ids():
+		var b: Button = kit.button(holder, "", _at(20, 20 + buttons.size() * 122.0), Vector2(450, 112), _pick_map.bind(id), 19, "card")
+		var shift: float = kit.SKEW * 56.0
+		var pic := TextureRect.new()
+		pic.texture = _thumb(id)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		pic.position = Vector2(kit.px(20.0 + shift), kit.px(10))
+		pic.size = Vector2(kit.px(164), kit.px(92))
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(pic)
+		var frame := ReferenceRect.new()
+		frame.border_color = th["ink"]
+		frame.border_width = maxf(2.0 * kit.s, 1.0)
+		frame.editor_only = false
+		frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pic.add_child(frame)
+		kit.label(b, Maps.display_name(id).to_upper(), 19, Vector2(198.0 + shift, 12.0))
+		kit.label(b, Roster.MAP_LINES.get(id, ""), 12, Vector2(198.0 + shift, 40.0), kit.ink(0.68), 196.0)
+		if id == map_id:
+			kit.label(b, "CHOSEN", 12, Vector2(198.0 + shift, 86.0), Hud.GOOD.darkened(0.25))
+			first = b
+		buttons.append(b)
+	buttons.append(kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _back, 19, "card"))
+	kit.chain(buttons)
+	return first
+
+
+func _pick_map(id: String) -> void:
+	var changed := id != map_id
+	map_id = id
+	Settings.put("map", id)
+	Maps.select(id)
+	if changed and world != null:
+		# Theme A shows the chosen map behind the menu: load it in.
+		_busy = "Inking the map ..."
+		canvas.queue_redraw()
+		Boot.go_home(get_tree())
+		return
+	_back()
+
+
+# ---------------------------------------------------------------- settings, controls
+
+func _page_settings() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 580.0, SettingsPage.HEIGHT + 44.0)
+	_content = SettingsPage.new()
+	_content.position = Vector2(kit.px(_panel.position.x + 24.0), kit.px(_panel.position.y + 22.0))
+	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_content)
+	_content.setup(kit, 532.0, {"back": _back, "theme": _on_theme})
+	return _content.first_focus()
+
+
+func _on_theme(_id: String) -> void:
+	# A different look has a different backdrop: open the home screen again, on this page.
+	_busy = "Changing the look ..."
+	canvas.queue_redraw()
+	Boot.go_home(get_tree(), "settings")
+
+
+func _page_controls() -> Control:
+	_panel = Rect2(fx + MARGIN, 112.0, ControlsPage.WIDTH + 48.0, ControlsPage.HEIGHT + 44.0)
+	_content = ControlsPage.new()
+	_content.position = Vector2(kit.px(_panel.position.x + 24.0), kit.px(_panel.position.y + 22.0))
+	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_content)
+	_content.setup(kit, {"back": _back})
+	return _content.first_focus()
+
+
+# ================================================================== input, frame
+
+func _input(e: InputEvent) -> void:
+	if e.is_action_pressed("ui_cancel") and _busy == "":
+		_back()
+		get_viewport().set_input_as_handled()
+
+
+func _on_canvas_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
+		_drag = e.pressed
+	elif e is InputEventMouseMotion and _drag:
+		stage.turn = wrapf(stage.turn + e.relative.x * 0.012, -PI, PI)
+
+
+func _process(delta: float) -> void:
+	_t += delta
+	if canvas.size != _size and _busy == "":
+		_open(page)                # the window changed size: lay the page out again
+		_cur = _shot
+	_place_camera(delta)
+	if page == "main" and (th["lineup"] or theme_id == "c"):
+		canvas.queue_redraw()      # name tags follow the figures
+
+
+# ================================================================== drawing
+
+func _rect(r: Rect2, fill: Color, border := 0.0) -> void:
+	canvas.draw_rect(Rect2(r.position * kit.s, r.size * kit.s), fill)
+	if border > 0.0:
+		canvas.draw_rect(Rect2(r.position * kit.s, r.size * kit.s), kit.ink(), false, border * kit.s)
+
+
+func _sheet(r: Rect2) -> void:
+	if theme_id != "c":
+		var w := _wash()
+		_rect(Rect2(r.position + Vector2(8, 8), r.size), w)
+	_rect(r, th["paper"], 3.0 if theme_id != "c" else 2.0)
+
+
+func _draw() -> void:
+	if _busy != "":
+		_rect(Rect2(0, 0, W, 720), th["paper"])
+		kit.text(canvas, Vector2(W * 0.5, 372.0), _busy, 30, kit.ink(), 1, 0.0, kit.slant)
+		return
+	if page == "main":
+		_draw_title()
+		_draw_main()
+	else:
+		var title: String = TITLES[page]
+		var tw: float = kit.tw(title, 34, kit.slant)
+		kit.plate(canvas, fx + MARGIN - 4.0, 44.0, tw + 64.0, 54.0, _wash())
+		kit.text(canvas, Vector2(fx + MARGIN + 34.0, 83.0), title, 34, kit.ink(), 0, 0.0, kit.slant)
+		_sheet(_panel)
+		match page:
+			"hero":
+				_draw_kit_card()
+			"skins":
+				var h: Dictionary = Roster.HEROES[element]
+				kit.text(canvas, _at(198, 48), String(h["name"]).to_upper(), 20, kit.ink(), 1)
+				_draw_nameplate(_shot.x, 664.0, Skins.entry(element, Settings.skin_of(element))["name"], "skin  ·  " + h["name"])
+			"together":
+				if _status != "":
+					kit.text(canvas, _at(22, 340), _status, 14, Hud.BAD.darkened(0.2))
+	_draw_hint()
+
+
+func _on_bg(c := 1.0) -> Color:
+	var col: Color = th["text_on_bg"]
+	return Color(col.r, col.g, col.b, c)
+
+
+func _draw_title() -> void:
+	var centred: bool = th["menu"] == "block"
+	var k := 1.12 if centred else 1.0
+	var w1: float = kit.tw(WORKING_TITLE[0], 64.0 * k, kit.slant)
+	var w2: float = kit.tw(WORKING_TITLE[1], 30.0 * k)
+	var x := (W - w1) * 0.5 if centred else fx + MARGIN + 8.0
+	var y := 104.0 if centred else 112.0
+	# Five washes, one per element, slipped behind the first word.
+	var bw := (w1 + 30.0) / 5.0
+	for i in 5:
+		var c: Color = Hud.EL[Roster.ORDER[i]][0]
+		if theme_id == "c":
+			kit.poly(canvas, kit.para(x - 6.0 + i * bw, y + 8.0 * k + (i % 2) * 3.0, bw + 5.0, 9.0 * k), Color(c.r, c.g, c.b, 0.95), 0.0)
+		else:
+			kit.poly(canvas, kit.para(x - 22.0 + i * bw, y - 52.0 * k + (i % 2) * 7.0, bw + 6.0, 62.0 * k), Color(c.r, c.g, c.b, 0.95), 0.0)
+	if theme_id == "c":
+		kit.text(canvas, Vector2(x, y), WORKING_TITLE[0], 64.0 * k, kit.ink(), 0, 0.0, kit.slant)
+		kit.text(canvas, Vector2(x + 6.0, y + 52.0 * k), WORKING_TITLE[1], 30.0 * k, kit.ink())
+		kit.text(canvas, Vector2(x + w2 + 22.0, y + 50.0 * k), "(working title)", 15, kit.ink(0.6), 0, 0.0, kit.hand)
+	else:
+		kit.text(canvas, Vector2(x, y), WORKING_TITLE[0], 64.0 * k, th["title_fill"], 0, 11.0 * k, kit.slant, th["title_ink"])
+		var px := x + (w1 - w2 - 44.0) * 0.5 if centred else x + 2.0
+		kit.plate(canvas, px, y + 16.0 * k, w2 + 44.0, 42.0 * k, Color(0, 0, 0, 0))
+		kit.text(canvas, Vector2(px + 24.0 + kit.SKEW * 12.0, y + 47.0 * k), WORKING_TITLE[1], 30.0 * k, kit.ink())
+		kit.text(canvas, Vector2(px + w2 + 62.0, y + 44.0 * k), "working title", 13, _on_bg(), 0, 5.0)
+
+
+func _screen(world_point: Vector3) -> Vector2:
+	return cam.unproject_position(world_point) / kit.s
+
+
+func _draw_main() -> void:
+	var h: Dictionary = Roster.HEROES[element]
+	if th["lineup"]:
+		# A name under every figure; the chosen one on a plate.
+		for i in Roster.ORDER.size():
+			var el: String = Roster.ORDER[i]
+			var foot := _screen(stage.global_transform * Vector3((i - 2) * Stage.SPACING, 0, 0.5 if el == element else 0.0))
+			var nm := String(Roster.HEROES[el]["name"]).to_upper()
+			if el == element:
+				var tw: float = kit.tw(nm, 17)
+				kit.plate(canvas, foot.x - tw * 0.5 - 20.0, foot.y + 8.0, tw + 34.0, 28.0, _wash(), th["accent"], 4.0)
+				kit.text(canvas, Vector2(foot.x, foot.y + 28.5), nm, 17, kit.ink(), 1)
+			else:
+				kit.text(canvas, Vector2(foot.x, foot.y + 26.0), nm, 14, _on_bg(), 1, 5.0)
+	elif theme_id == "c":
+		_draw_study(h)
+	else:
+		_draw_nameplate(_shot.x, 664.0, String(h["name"]).to_upper(), h["title"])
+	# Which map Play starts on.
+	var label := "MAP   " + Maps.display_name(map_id).to_upper()
+	var lw: float = kit.tw(label, 14)
+	if theme_id == "c":
+		kit.text(canvas, Vector2(fx + fw - MARGIN, 64.0), label, 14, kit.ink(0.75), 2)
+	else:
+		kit.plate(canvas, fx + fw - MARGIN - lw - 40.0, 44.0, lw + 34.0, 30.0, _wash(), null, 4.0)
+		kit.text(canvas, Vector2(fx + fw - MARGIN - lw - 18.0, 65.0), label, 14, kit.ink())
+
+
+func _draw_nameplate(cx: float, y: float, big: String, small: String) -> void:
+	var wb: float = kit.tw(big, 24)
+	var ws: float = kit.tw(small, 14, kit.slant)
+	var w := wb + ws + 100.0
+	var x := cx - w * 0.5
+	kit.plate(canvas, x, y, w, 40.0, _wash())
+	var c: Color = Hud.EL[element][0]
+	var centre := Vector2(x + 30.0, y + 20.0)
+	canvas.draw_circle(centre * kit.s, 14.0 * kit.s, c, true, -1.0, true)
+	canvas.draw_arc(centre * kit.s, 14.0 * kit.s, 0.0, TAU, 36, kit.ink(), 2.0 * kit.s, true)
+	kit.glyph(canvas, element, centre, 8.0, th["paper"])
+	kit.text(canvas, Vector2(x + 56.0, y + 29.0), big, 24, kit.ink())
+	kit.text(canvas, Vector2(x + 68.0 + wb, y + 28.0), small, 14, kit.ink(0.7), 0, 0.0, kit.slant)
+
+
+## Theme C: pencil notes around the figure, like a costume study.
+func _draw_study(h: Dictionary) -> void:
+	var feet := _screen(stage.global_transform * Vector3.ZERO)
+	var head := _screen(stage.global_transform * Vector3(0, 1.8, 0))
+	var pencil: Color = kit.ink(0.55)
+	# ground line and a height rule
+	kit.line(canvas, feet + Vector2(-190, 6), feet + Vector2(210, 2), pencil, 1.6)
+	var rx := feet.x - 165.0
+	kit.line(canvas, Vector2(rx, head.y), Vector2(rx, feet.y), pencil, 1.4)
+	for k in 5:
+		var ty: float = lerpf(feet.y, head.y, k / 4.0)
+		kit.line(canvas, Vector2(rx - 7.0, ty), Vector2(rx + 7.0, ty), pencil, 1.4)
+	kit.text(canvas, Vector2(rx - 14.0, head.y - 8.0), "1.8 m", 15, pencil, 2, 0.0, kit.hand)
+	# the name, handwritten, with a marker underline in the hero's colour
+	var nm: String = h["name"]
+	var nx := feet.x + 150.0
+	var ny := head.y + 46.0
+	var nw: float = kit.tw(nm, 34, kit.hand)
+	var c: Color = Hud.EL[element][0]
+	kit.poly(canvas, kit.para(nx - 6.0, ny + 6.0, nw + 14.0, 10.0), Color(c.r, c.g, c.b, 0.9), 0.0)
+	kit.text(canvas, Vector2(nx, ny), nm, 34, kit.ink(), 0, 0.0, kit.hand)
+	kit.text(canvas, Vector2(nx + 2.0, ny + 40.0), h["title"], 19, kit.ink(0.75), 0, 0.0, kit.hand)
+	kit.text(canvas, Vector2(nx + 2.0, ny + 66.0), "fig. %d  -  %s" % [Roster.ORDER.find(element) + 1, element], 15, pencil, 0, 0.0, kit.hand)
+	kit.line(canvas, Vector2(nx - 12.0, ny - 8.0), Vector2(feet.x + 74.0, ny + 26.0), pencil, 1.4)
+
+
+func _draw_kit_card() -> void:
+	_card.size.y = _kit_card(false) - _card.position.y + 18.0
+	_sheet(_card)
+	_kit_card(true)
+
+
+## Lay the kit card out (and draw it when `ink_it`); returns the y where its text ends.
+func _kit_card(ink_it: bool) -> float:
+	var h: Dictionary = Roster.HEROES[element]
+	var c: Color = Hud.EL[element][0]
+	var x := _card.position.x + 24.0
+	var y := _card.position.y + 20.0
+	var wide := _card.size.x - 48.0
+	if ink_it:
+		var tag := element.to_upper()
+		var tag_w: float = kit.tw(tag, 13)
+		kit.poly(canvas, kit.para(x - 4.0, y, tag_w + 26.0, 22.0), c, 2.0)
+		kit.text(canvas, Vector2(x + 12.0, y + 16.0), tag, 13, kit.ink())
+		kit.text(canvas, Vector2(x, y + 58.0), String(h["name"]).to_upper(), 32, kit.ink())
+		kit.text(canvas, Vector2(x + 2.0, y + 80.0), h["title"], 16, kit.ink(0.7), 0, 0.0, kit.slant)
+	y += 92.0
+	y += _paragraph(Vector2(x, y), h["role"], 14, kit.ink(), wide, ink_it) + 4.0
+	y += _paragraph(Vector2(x, y), h["story"], 12, kit.ink(0.68), wide, ink_it) + 12.0
+	if ink_it:
+		kit.line(canvas, Vector2(x, y), Vector2(x + wide, y), kit.ink(0.35), 1.6)
+	y += 10.0
+	for l in _kit_lines(element):
+		if ink_it:
+			var key_w: float = kit.tw(l[0], 11) + 18.0
+			kit.poly(canvas, kit.para(x - 2.0, y, key_w, 20.0), th["dim"], 1.6)
+			kit.text(canvas, Vector2(x + 9.0, y + 14.5), l[0], 11, kit.ink())
+			kit.text(canvas, Vector2(x + key_w + 14.0, y + 16.0), l[1], 15, kit.ink())
+		y += 24.0
+		if l[2] != "":
+			y += _paragraph(Vector2(x + 4.0, y), l[2], 11.5, kit.ink(0.68), wide - 4.0, ink_it)
+		y += 8.0
+	return y
+
+
+## Wrapped text; returns its height in design units.
+func _paragraph(pos: Vector2, t: String, size: float, col: Color, width: float, ink_it := true) -> float:
+	var f: Font = kit.font
+	var fs: int = kit.fs(size)
+	if ink_it:
+		canvas.draw_multiline_string(f, Vector2(pos.x, pos.y) * kit.s + Vector2(0, f.get_ascent(fs)), t,
+			HORIZONTAL_ALIGNMENT_LEFT, width * kit.s, fs, -1, col)
+	return f.get_multiline_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, width * kit.s, fs).y / kit.s
+
+
+func _draw_hint() -> void:
+	var t := "Arrows / mouse: choose      Enter: select      Esc: back"
+	if page == "main":
+		t = "Arrows / mouse: choose      Enter: select"
+	elif page in ["hero", "skins"]:
+		t += "      Drag: turn the hero"
+	if theme_id == "c":
+		kit.text(canvas, Vector2(fx + MARGIN + 8.0, 704.0), t, 12, kit.ink(0.6))
+	elif th["menu"] == "block" and page == "main":
+		kit.text(canvas, Vector2(W * 0.5, 706.0), t, 11, _on_bg(0.9), 1, 4.0)
+	else:
+		kit.text(canvas, Vector2(fx + MARGIN + 8.0, 704.0), t, 12, _on_bg(0.95), 0, 4.0)

@@ -63,6 +63,7 @@ static func open_home(main: Node, run_script: String) -> bool:
 static func game_ready(main: Node) -> void:
 	var dev := bool(main.get("dev"))
 	var player = main.get("player")
+	Settings.learn_defaults()      # the actions made by the HUD, the time trial and the ultimates
 	# Skins are kept for every player, also in automated multiplayer runs (costs two
 	# comparisons a frame; wears the default skin unless one was chosen or sent).
 	var keeper: Node = load("res://scripts/skins/skin_keeper.gd").new()
@@ -79,6 +80,9 @@ static func game_ready(main: Node) -> void:
 	var el := String(Settings.val("element"))
 	if player.el_name != el and player.ELEMENT_SCRIPTS.has(el):
 		player.set_element(el)
+	for c in main.get_children():
+		if c.get("key_label") is Callable:
+			c.set("key_label", Settings.key_label)      # the HUD's control list follows rebinding
 	var menu: Node = load("res://scripts/ui/home/pause.gd").new()
 	menu.name = "GameMenu"
 	menu.set("main", main)
@@ -101,15 +105,15 @@ static func _start_net(main: Node) -> void:
 		net.host(int(want["host"]))
 	elif want.has("join"):
 		net.join(String(want["join"]))
-	elif want.has("browse"):
-		net.ui.open_menu.call_deferred()
+	elif want.has("browse") and net.get("ui") != null:
+		net.ui.open_menu.call_deferred()      # net_ui's own menu: the list of games found
 
 
 static func start_game(tree: SceneTree, net_request := {}) -> void:
 	in_game = true
 	pending = net_request
-	NetHook.menu_seen = true      # the home screen replaces the launch menu of net.gd
-	tree.reload_current_scene.call_deferred()
+	NetHook.menu_seen = true      # the home screen replaces net.gd's launch menu
+	_reload(tree)
 
 
 static func go_home(tree: SceneTree, page := "") -> void:
@@ -117,4 +121,9 @@ static func go_home(tree: SceneTree, page := "") -> void:
 	reopen = page
 	tree.paused = false
 	Settings.release_input()
-	tree.reload_current_scene.call_deferred()
+	_reload(tree)
+
+
+## Reload a moment later, so the caller's "loading" card is on screen while the map builds.
+static func _reload(tree: SceneTree) -> void:
+	tree.create_timer(0.05, true, false, true).timeout.connect(tree.reload_current_scene)

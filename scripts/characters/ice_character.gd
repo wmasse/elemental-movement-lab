@@ -102,11 +102,7 @@ var thigh_dir := {"R": Vector3.DOWN, "L": Vector3.DOWN}
 
 
 static func _load_glb(path: String) -> Node3D:
-	var doc := GLTFDocument.new()
-	var st := GLTFState.new()
-	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
-		return null
-	return doc.generate_scene(st)
+	return Figure.load_glb(path)
 
 
 func setup(p) -> void:

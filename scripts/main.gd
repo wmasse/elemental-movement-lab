@@ -24,6 +24,19 @@ func _ready() -> void:
 		if a.begins_with("--run=") or a == "--selftest" or a == "--playtest":
 			dev = true
 
+	# Warm-up hook (performance pass): compiles every hero, kit and effect script and parses
+	# the hero models in the background, so a first use does not stall a frame. Starts behind
+	# the home screen. Guarded: without that file nothing changes.
+	if ResourceLoader.exists("res://scripts/warmup.gd"):
+		add_child(load("res://scripts/warmup.gd").new())
+
+	# Home screen hook (front-end agent): scripts/ui/home/boot.gd opens the home screen
+	# INSTEAD of the game on a normal launch; Play reloads this scene into the game. Never
+	# for automated runs or direct-launch flags (see that file). Guarded: without it nothing changes.
+	var home_boot = load("res://scripts/ui/home/boot.gd") if ResourceLoader.exists("res://scripts/ui/home/boot.gd") else null
+	if home_boot != null and home_boot.open_home(self, run_script):
+		return
+
 	# The map: a Node3D script that builds sky, light and all level geometry in _ready().
 	# Optional: func spawn_point() -> Vector3.
 	var world_path := "res://scripts/world/world.gd"
@@ -82,6 +95,21 @@ func _ready() -> void:
 		net.name = "Net"
 		net.main = self
 		add_child(net)
+
+	# Sound hook (audio agent): one node that makes every sound in the game. It only watches
+	# the player, built pieces, the game mode and the menus. Guarded: without that file
+	# nothing changes.
+	var audio_path := "res://scripts/audio/audio.gd"
+	if ResourceLoader.exists(audio_path):
+		var audio = load(audio_path).new()
+		audio.name = "Audio"
+		audio.main = self
+		add_child(audio)
+
+	# Home screen hook, second half: the game is built. Applies the player's settings, key
+	# bindings, chosen hero and skin, and adds the Esc pause menu (skins only in automated runs).
+	if home_boot != null:
+		home_boot.game_ready(self)
 
 	# Dev: -- --run=res://tools/my_script.gd  runs a capture / test script (see scripts/dev/capture.gd).
 	if run_script != "":

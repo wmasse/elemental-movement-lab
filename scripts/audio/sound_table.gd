@@ -22,6 +22,7 @@ extends RefCounted
 ##   bed    true for the loops that `duck` pushes down
 
 const DIR := "res://assets/audio/"
+const TRIM_DB := 3.0             # overall level: added to every sound (the one knob for "everything louder / quieter")
 const REMOTE_DB := -5.0          # other players' sounds are this much quieter than your own
 const DUCK_DB := -7.0            # how far `duck` pushes the beds down
 const VOICES_3D := 20            # one-shot voices placed in the world
@@ -129,10 +130,10 @@ const SOUNDS := {
 	"ui_back": {f = "ui_back.wav", vol = -8.0, pitch = 0.0, vary = 0.0, bus = "UI"},
 
 	# ---- the bed under everything
-	"amb_sunwash": {f = "amb_sunwash.ogg", vol = -9.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
-	"amb_duskwater": {f = "amb_duskwater.ogg", vol = -10.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
-	"amb_cloudrest": {f = "amb_cloudrest.ogg", vol = -10.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
-	"music_theme": {f = "music_theme.ogg", vol = -15.0, loop = true, bed = true, bus = "Music", rise = 4.0},
+	"amb_sunwash": {f = "amb_sunwash.ogg", vol = -6.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
+	"amb_duskwater": {f = "amb_duskwater.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
+	"amb_cloudrest": {f = "amb_cloudrest.ogg", vol = -7.0, loop = true, bed = true, bus = "Ambience", rise = 2.0},
+	"music_theme": {f = "music_theme.ogg", vol = -13.0, loop = true, bed = true, bus = "Music", rise = 4.0},
 }
 
 ## Map id (scripts/world/maps.gd) -> ambience loop, and the footstep used on that map's own ground.
@@ -144,7 +145,7 @@ const SURFACE_STEP := {"earth": "step_earth", "ice": "step_ice", "water": "step_
 ## One music loop for every map; "" for none.
 const MUSIC := "music_theme"
 
-## What a kit is doing (its vis_mode), as "<element>:<mode>" -> one-shot when it starts, loop
+## What a kit is doing (the "mode" of its vis()), as "<element>:<mode>" -> one-shot when it starts, loop
 ## while it lasts, one-shot when it ends. Any of the three may be left out.
 const MODES := {
 	"earth:slam": {start = "earth_slam_start", loop = "earth_slam_loop"},

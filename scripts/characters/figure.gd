@@ -22,6 +22,25 @@ extends RefCounted
 ##   "lines": bool (true)     false = leave the outline weight alone
 
 static var _cache := {}
+static var _scenes := {}     # model path -> PackedScene of the parsed file
+
+
+## A fresh copy of a hero model. The .glb is parsed once; every later call (changing hero,
+## another player picking the same one) instantiates the packed result, which shares the
+## meshes, skins and materials. Nothing in them may be edited in place: use overrides.
+static func load_glb(path: String) -> Node3D:
+	var packed: PackedScene = _scenes.get(path)
+	if packed != null:
+		return packed.instantiate()
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	if doc.append_from_file(ProjectSettings.globalize_path(path), st) != OK:
+		return null
+	var scene := doc.generate_scene(st)
+	packed = PackedScene.new()
+	if scene != null and packed.pack(scene) == OK:
+		_scenes[path] = packed
+	return scene
 
 
 static func _is_wash(m) -> bool:

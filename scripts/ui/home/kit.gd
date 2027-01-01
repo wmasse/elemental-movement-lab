@@ -80,10 +80,11 @@ func label(parent: Control, text: String, size: float, pos: Vector2, col = null,
 	l.add_theme_font_size_override("font_size", fs(size))
 	l.add_theme_color_override("font_color", col if col != null else th["ink"])
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if width > 0.0:
-		l.size = Vector2(px(width), 0)
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(l)
+	if width > 0.0:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(px(width), 0)
+		l.size = Vector2(px(width), 0)
 	return l
 
 

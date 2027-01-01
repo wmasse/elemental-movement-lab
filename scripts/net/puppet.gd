@@ -77,6 +77,7 @@ static func pack(pl) -> Array:
 		flags |= 2
 	if pl.infinite_energy:
 		flags |= 4
+	flags |= (int(pl.get_meta("skin", 0)) & 0xFF) << 8   # chosen skin (scripts/skins/): bits 8-15
 	var a := [
 		Time.get_ticks_msec(), pl.global_position, pl.velocity, pl.model.rotation.y, pl.yaw, pl.pitch,
 		flags, maxi(0, SURFACES.find(pl.surface)), pl.air_time, pl.wish_dir,
@@ -180,6 +181,7 @@ func push(a: Array) -> void:
 	var flags: int = a[6]
 	p.sliding = flags & 2 != 0
 	p.infinite_energy = flags & 4 != 0
+	p.set_meta("skin", (flags >> 8) & 0xFF)   # scripts/skins/skin_keeper.gd puts it on the figure
 	p.surface = SURFACES[a[7]]
 	p.air_time = a[8]
 	p.wish_dir = a[9]
@@ -217,6 +219,7 @@ func fx(el_name: String, what: String, a: Array) -> void:
 		return
 	if p.el_name != el_name:
 		p.set_element(el_name)
+	p.fx_fired.emit(what, a)   # sound hook (scripts/audio/)
 	# ULTIMATES / PICKUPS hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
 	if what.begins_with("ult_"):
 		if ResourceLoader.exists("res://scripts/ultimates/remote.gd"):

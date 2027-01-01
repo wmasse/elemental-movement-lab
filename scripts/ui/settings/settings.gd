@@ -257,9 +257,9 @@ static func _event(t: String) -> InputEvent:
 static func token_text(t: String) -> String:
 	if t.begins_with("m:"):
 		match int(t.substr(2)):
-			MOUSE_BUTTON_LEFT: return "Left mouse"
-			MOUSE_BUTTON_RIGHT: return "Right mouse"
-			MOUSE_BUTTON_MIDDLE: return "Middle mouse"
+			MOUSE_BUTTON_LEFT: return "Mouse left"
+			MOUSE_BUTTON_RIGHT: return "Mouse right"
+			MOUSE_BUTTON_MIDDLE: return "Mouse mid"
 			MOUSE_BUTTON_WHEEL_UP: return "Wheel up"
 			MOUSE_BUTTON_WHEEL_DOWN: return "Wheel down"
 			MOUSE_BUTTON_XBUTTON1: return "Mouse 4"
@@ -273,8 +273,54 @@ static func token_text(t: String) -> String:
 	return ""
 
 
+## What the HUD's control list prints for a key it names by its default ("LMB", "Q / Shift",
+## "Ctrl / C", "WASD", "1-5" ...): the keys the player has bound now. Text it does not know,
+## and everything while no key has been rebound, comes back unchanged.
+const HUD_KEYS := {
+	"LMB": "ability_1", "RMB": "ability_2", "Q / Shift": "ability_3", "Q": "ability_3", "E": "ability_4",
+	"Space": "jump", "Ctrl / C": "slide", "Ctrl": "slide", "X": "ultimate", "V": "ult_guard",
+	"Backspace": "restart_run", "R": "respawn", "T": "clear_builds", "F": "toggle_energy", "H": "toggle_help",
+}
+const HUD_GROUPS := {
+	"WASD": ["move_forward", "move_left", "move_back", "move_right"],
+	"1-5": ["el_1", "el_2", "el_3", "el_4", "el_5"],
+}
+const HUD_SHORT := {"Mouse left": "LMB", "Mouse right": "RMB", "Mouse mid": "MMB"}
+
+static func key_label(text: String) -> String:
+	if binds.is_empty():
+		return text
+	var base := text
+	var tail := ""
+	for suffix in [" (hold)", " (tap)"]:
+		if base.ends_with(suffix):
+			base = base.trim_suffix(suffix)
+			tail = suffix
+	if HUD_GROUPS.has(base):
+		var changed := false
+		var caps := []
+		for act in HUD_GROUPS[base]:
+			changed = changed or binds.has(act)
+			caps.append(_cap(slots(act)[0]))
+		return " ".join(caps) if changed else text
+	if not HUD_KEYS.has(base) or not binds.has(HUD_KEYS[base]):
+		return text
+	var caps := []
+	for t in slots(HUD_KEYS[base]):
+		if t != "":
+			caps.append(_cap(t))
+	return (" / ".join(caps) if not caps.is_empty() else "unbound") + tail
+
+
+static func _cap(t: String) -> String:
+	var text := token_text(t)
+	return HUD_SHORT.get(text, text) if text != "" else "-"
+
+
 ## Remember the untouched events of every listed action that exists and has not been seen.
 static func learn_defaults() -> void:
+	if not _blocked.is_empty():
+		return      # a menu holds the keys: what the InputMap shows now is not the default
 	for row in ACTIONS:
 		var act: String = row[0]
 		if _defaults.has(act) or not InputMap.has_action(act):

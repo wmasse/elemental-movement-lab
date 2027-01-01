@@ -10,8 +10,8 @@ const Settings = preload("res://scripts/ui/settings/settings.gd")
 const WIDTH := 716.0
 const HEIGHT := 452.0
 const ROW_H := 30.0
-const LABEL_W := 146.0
-const SLOT_W := 94.0
+const LABEL_W := 136.0
+const SLOT_W := 99.0
 const COL_W := 350.0
 
 var kit
@@ -64,10 +64,6 @@ func setup(the_kit, callbacks: Dictionary) -> void:
 
 func first_focus() -> Control:
 	return _slots[0][0]
-
-
-func listening() -> bool:
-	return _listen >= 0
 
 
 func _hint() -> void:

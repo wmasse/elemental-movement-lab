@@ -142,14 +142,16 @@ func _net_tick(delta: float) -> void:
 	_peer_count = n
 	if _tell_in > 0.0:
 		_tell_in -= delta
-		if _tell_in <= 0.0 and n > 0 and is_instance_valid(pickups):
-			var list := []
-			for i in pickups.items.size():
-				if pickups.items[i].left > 0.0:
-					list.append(i)
-					list.append(float(pickups.items[i].left))
-			if not list.is_empty():
-				p.fx_event("ult_picks", list)
+		if _tell_in <= 0.0 and n > 0:
+			if is_instance_valid(pickups):
+				var list := []
+				for i in pickups.items.size():
+					if pickups.items[i].left > 0.0:
+						list.append(i)
+						list.append(float(pickups.items[i].left))
+				if not list.is_empty():
+					p.fx_event("ult_picks", list)
+			# Re-announce a running ult to a late joiner even when pickups are off.
 			if ult != null:
 				p.fx_event("ult_on", [float(ult.time_left)])
 

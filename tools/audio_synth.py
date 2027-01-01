@@ -84,15 +84,6 @@ def pink(d):
     return y / (np.std(y) + 1e-12)
 
 
-def brown(d):
-    x = white(d)
-    X = np.fft.rfft(x)
-    f = np.fft.rfftfreq(len(x), 1.0 / SR)
-    X /= np.maximum(f, 20.0)
-    y = np.fft.irfft(X, len(x))
-    return y / (np.std(y) + 1e-12)
-
-
 def wander(d, rate, lo=0.0, hi=1.0):
     """Smooth random curve between lo and hi that wraps round (for loops). rate: wiggles per second."""
     y = filt(white(d), "lp", rate, 3)
@@ -244,9 +235,14 @@ def _window_rms_max(x, win=0.05):
     return np.sqrt(np.max(c[w:] - c[:-w]) / w + 1e-20)
 
 
+LOW_CUT_SHOT = 40.0    # Hz: below this is rumble no speaker plays; it only eats headroom
+LOW_CUT_LOOP = 90.0    # loops run all the time, so they stay out of the bass where the hits live
+
+
 def finish_shot(x, d, loud_db=-15.0, peak_db=-1.0, fade_out=0.02):
-    """Trim to d, fade the ends, bring the loudest 50 ms to loud_db and keep peaks under peak_db."""
-    x = fit(x, d).copy()
+    """Cut the rumble, trim to d, fade the ends, bring the loudest 50 ms to loud_db and keep
+    peaks under peak_db."""
+    x = fit(filt(np.concatenate([x, np.zeros(n_of(0.2))]), "hp", LOW_CUT_SHOT, 2), d).copy()
     x -= np.mean(x)
     fi, fo = n_of(0.001), n_of(min(fade_out, d * 0.4))
     x[:fi] *= np.linspace(0, 1, fi)
@@ -259,8 +255,12 @@ def finish_shot(x, d, loud_db=-15.0, peak_db=-1.0, fade_out=0.02):
     return x
 
 
-def finish_loop(x, rms_db=-20.0, peak_db=-3.0):
+def finish_loop(x, rms_db=-20.0, peak_db=-3.0, low_cut=LOW_CUT_LOOP):
     x = x - np.mean(x, axis=0)
+    if x.ndim == 1:
+        x = filt(x, "hp", low_cut, 2)
+    else:
+        x = np.stack([filt(x[:, c], "hp", low_cut, 2) for c in range(x.shape[1])], axis=1)
     x = x * 10 ** (rms_db / 20) / np.sqrt(np.mean(x ** 2) + 1e-20)
     peak = np.max(np.abs(x))
     cap = 10 ** (peak_db / 20)
@@ -390,7 +390,7 @@ def land_soft(i):
 def land_hard(i):
     d = 0.55
     b = padded(d)
-    put(b, drive(tone(ramp(0.3, rng.uniform(85, 100), 36)) * decay(0.3, 0.26), 2.0), 0.0, 1.0)
+    put(b, drive(tone(ramp(0.3, rng.uniform(110, 125), 50)) * decay(0.3, 0.26), 2.0), 0.0, 1.0)
     put(b, filt(white(0.02), "hp", 1500, 2) * decay(0.02, 0.012, 0.0005), 0.0, 0.6)
     put(b, sweep(white(0.2), ramp(0.2, 1500, 300), "bp", 0.8) * decay(0.2, 0.14, 0.002), 0.0, 0.7)
     for _ in range(9):   # grit kicked up
@@ -432,9 +432,9 @@ def ice_skate_loop():
 @sound("wind_low_loop.ogg")
 def wind_low_loop():
     d = 8.0
-    body = sweep(pink(d), wander(d, 0.6, 260, 620), "lp", 2) * (0.75 + 0.25 * wander(d, 1.4))
-    buffet = filt(brown(d), "lp", 120, 2) * (0.4 + 0.6 * wander(d, 3.0))
-    return finish_loop(body / np.std(body) + 0.5 * buffet / np.std(buffet))
+    body = sweep(pink(d), wander(d, 0.6, 380, 1000), "bp", 0.55) * (0.75 + 0.25 * wander(d, 1.4))
+    buffet = filt(pink(d), "bp", 160, 0.9) * (0.4 + 0.6 * wander(d, 3.0))    # air thumping past the ears
+    return finish_loop(body / np.std(body) + 0.3 * buffet / np.std(buffet))
 
 
 @sound("wind_high_loop.ogg")
@@ -453,7 +453,7 @@ def earth_build(i):
     d = 0.8
     b = padded(d)
     rise = 0.42
-    rumble = filt(brown(rise + 0.1), "lp", 170, 2) * bell_env(rise + 0.1, 0.75, 1.3)
+    rumble = filt(pink(rise + 0.1), "lp", 260, 2) * bell_env(rise + 0.1, 0.75, 1.3)
     put(b, rumble / np.std(rumble), 0.0, 0.5)
     grind = sweep(white(rise), ramp(rise, 160, rng.uniform(480, 620)), "bp", 1.2) * bell_env(rise, 0.7, 1.2)
     put(b, grind / np.std(grind), 0.0, 0.35)
@@ -480,7 +480,7 @@ def earth_slam_start():
 @sound("earth_slam_loop.ogg")
 def earth_slam_loop():
     d = 3.0
-    roar = filt(brown(d), "lp", 380, 2) * (0.7 + 0.3 * np.sin(2 * np.pi * 18 * tt(d)))
+    roar = filt(pink(d), "bp", 420, 0.6) * (0.7 + 0.3 * np.sin(2 * np.pi * 18 * tt(d)))
     air = sweep(white(d), wander(d, 1.0, 700, 1300), "bp", 0.8) * (0.6 + 0.4 * wander(d, 4.0))
     return finish_loop(roar / np.std(roar) + 0.5 * air / np.std(air))
 
@@ -489,10 +489,10 @@ def earth_slam_loop():
 def earth_slam_land():
     d = 1.5
     b = padded(d)
-    put(b, drive(tone(ramp(0.7, 68, 30)) * decay(0.7, 0.6), 2.5), 0.0, 1.0)
+    put(b, drive(tone(ramp(0.6, 98, 44)) * decay(0.6, 0.55), 2.5), 0.0, 1.0)
     put(b, filt(white(0.03), "hp", 1400, 2) * decay(0.03, 0.015, 0.0004), 0.0, 0.7)
     put(b, sweep(white(0.5), ramp(0.5, 1800, 200), "bp", 0.7) * decay(0.5, 0.35, 0.002), 0.0, 0.7)
-    rumble = filt(brown(1.0), "lp", 150, 2) * decay(1.0, 0.9, 0.01)
+    rumble = filt(pink(1.0), "lp", 240, 2) * decay(1.0, 0.9, 0.01)
     put(b, rumble / np.std(rumble), 0.0, 0.35)
     for _ in range(26):   # rubble settling
         at = rng.uniform(0.03, 1.0) ** 1.4
@@ -704,7 +704,7 @@ def air_updraft_loop():
     d = 4.0
     t = tt(d)
     col = sweep(white(d), wander(d, 0.75, 700, 1500), "bp", 0.9) * (0.7 + 0.3 * np.sin(2 * np.pi * 3.0 * t))
-    low = filt(pink(d), "lp", 300, 2) * (0.6 + 0.4 * wander(d, 1.5))
+    low = filt(pink(d), "bp", 350, 0.7) * (0.6 + 0.4 * wander(d, 1.5))
     whistle = sweep(white(d), wander(d, 0.5, 1900, 2600), "bp", 14.0) * wander(d, 1.0)
     return finish_loop(col / np.std(col) + 0.4 * low / np.std(low) + 0.25 * whistle / np.std(whistle))
 
@@ -728,12 +728,12 @@ def fire_jet_start():
 
 
 def _jet(d, cut, flutter, roar_hz, hiss):
-    body = filt(pink(d) + 0.6 * brown(d), "lp", cut, 2)
+    body = filt(pink(d), "lp", cut, 2)
     body *= 0.6 + 0.4 * wander(d, flutter)
     t = tt(d)
     ph = loop_phase(roar_hz * (1.0 + 0.03 * (wander(d, 6.0) - 0.5)))
     roar = sum(np.sin(ph * k) / k for k in range(1, 7))
-    roar = filt(roar, "lp", 420, 2) * (0.7 + 0.3 * wander(d, 8.0))
+    roar = filt(roar, "lp", 700, 2) * (0.7 + 0.3 * wander(d, 8.0))
     high = filt(white(d), "bp", 4200, 0.9) * (0.5 + 0.5 * wander(d, 12.0))
     return body / np.std(body) + 0.45 * roar / np.std(roar) + hiss * high / np.std(high)
 
@@ -741,7 +741,7 @@ def _jet(d, cut, flutter, roar_hz, hiss):
 @sound("fire_jet_loop.ogg")
 def fire_jet_loop():
     d = 4.0
-    x = _jet(d, 1300, 25.0, 86.0, 0.22)
+    x = _jet(d, 2200, 25.0, 98.0, 0.35)
     _pops(x, 30, 0, d, 0.5 * np.std(x) * 4, True)
     return finish_loop(x)
 
@@ -749,7 +749,7 @@ def fire_jet_loop():
 @sound("fire_hover_loop.ogg")
 def fire_hover_loop():
     d = 4.0
-    x = _jet(d, 700, 9.0, 64.0, 0.1)
+    x = _jet(d, 1200, 9.0, 82.0, 0.18)
     x *= 0.75 + 0.25 * np.sin(2 * np.pi * 11.0 * tt(d))   # the putter of a thruster holding you up
     return finish_loop(x)
 
@@ -757,7 +757,7 @@ def fire_hover_loop():
 @sound("fire_burn_loop.ogg")
 def fire_burn_loop():
     d = 3.0
-    x = _jet(d, 2600, 38.0, 118.0, 0.5)
+    x = _jet(d, 3600, 38.0, 131.0, 0.6)
     scream = sweep(white(d), wander(d, 1.5, 1500, 2100), "bp", 8.0) * (0.6 + 0.4 * wander(d, 5.0))
     return finish_loop(x + 0.35 * scream / np.std(scream))
 
@@ -789,7 +789,7 @@ def _explosion(d, boom_hz, boom_len, body_len, debris):
     put(b, white(0.01) * decay(0.01, 0.008, 0.0003), 0.0, 1.0)
     put(b, drive(tone(ramp(boom_len, boom_hz, boom_hz * 0.42)) * decay(boom_len, boom_len * 0.9), 3.0), 0.0, 1.0)
     put(b, sweep(white(body_len), ramp(body_len, 4500, 260, 0.6), "lp", 2) * decay(body_len, body_len * 0.8, 0.002), 0.0, 0.9)
-    tail = filt(brown(d * 0.8), "lp", 220, 2) * decay(d * 0.8, d * 0.7, 0.02)
+    tail = filt(pink(d * 0.8), "lp", 320, 2) * decay(d * 0.8, d * 0.7, 0.02)
     put(b, tail / np.std(tail), 0.02, 0.3)
     _pops(b, debris, 0.05, d * 0.7, 0.35)
     return b
@@ -798,7 +798,7 @@ def _explosion(d, boom_hz, boom_len, body_len, debris):
 @sound("fire_blast.wav")
 def fire_blast():
     d = 1.1
-    return finish_shot(reverb(_explosion(d, 84, 0.45, 0.5, 22), 0.5, 0.15, 3500), d, -12)
+    return finish_shot(reverb(_explosion(d, 105, 0.45, 0.5, 22), 0.5, 0.15, 3500), d, -12)
 
 
 # ---------------------------------------------------------------- water
@@ -1070,7 +1070,7 @@ def _ult_start(flavour):
     b = padded(d)
     hit = 0.3
     put(b, sweep(white(hit), ramp(hit, 300, 5000, 1.5), "bp", 1.0) * np.linspace(0, 1, n_of(hit)) ** 2.5, 0.0, 0.7)
-    put(b, drive(tone(ramp(0.6, 75, 34)) * decay(0.6, 0.55), 2.5), hit, 1.0)
+    put(b, drive(tone(ramp(0.6, 98, 44)) * decay(0.6, 0.55), 2.5), hit, 1.0)
     put(b, white(0.008) * decay(0.008, 0.006, 0.0003), hit, 0.6)
     flavour(b, hit)
     return finish_shot(reverb(b, 0.8, 0.22, 5000), d + 0.3, -12, fade_out=0.15)
@@ -1080,7 +1080,7 @@ def _ult_start(flavour):
 def ult_start_earth():
     def fl(b, hit):
         put(b, modal([98, 147, 233, 311, 466], [1.1, 0.9, 0.6, 0.4, 0.25], [1, 0.8, 0.5, 0.35, 0.2], 1.2), hit, 0.8)   # a stone gong
-        r = filt(brown(1.2), "lp", 160, 2) * decay(1.2, 1.1, 0.02)
+        r = filt(pink(1.2), "lp", 260, 2) * decay(1.2, 1.1, 0.02)
         put(b, r / np.std(r), hit, 0.35)
         for _ in range(20):
             put(b, rock_grain(150, 700, rng.uniform(0.04, 0.09)), hit + rng.uniform(0.02, 1.0) ** 1.3, rng.uniform(0.1, 0.35))
@@ -1135,12 +1135,12 @@ def ult_loop():
     d = 6.0
     t = tt(d)
     drone = np.zeros(len(t))
-    for f, a in ((73.42, 1.0), (73.42 * 1.5, 0.6), (146.83, 0.5), (146.83 * 1.004, 0.5), (220.0, 0.25)):
+    for f, a in ((110.0, 0.7), (146.83, 1.0), (146.83 * 1.004, 0.8), (220.0, 0.7), (293.66, 0.45), (440.0, 0.2)):
         f = round(f * d) / d    # whole number of cycles, so the drone meets itself at the loop point
         drone += a * np.sin(2 * np.pi * f * t)
     drone *= 0.75 + 0.25 * np.sin(2 * np.pi * 0.5 * t)
     shimmer = sweep(white(d), wander(d, 0.7, 3500, 6500), "bp", 2.0) * (0.4 + 0.6 * wander(d, 2.0))
-    pulse = filt(pink(d), "bp", 300, 1.0) * (0.5 + 0.5 * np.sin(2 * np.pi * 2.0 * t)) ** 2
+    pulse = filt(pink(d), "bp", 500, 1.0) * (0.5 + 0.5 * np.sin(2 * np.pi * 2.0 * t)) ** 2
     return finish_loop(drone / np.std(drone) + 0.3 * shimmer / np.std(shimmer) + 0.35 * pulse / np.std(pulse))
 
 
@@ -1176,7 +1176,7 @@ def ult_fire_dive():
 @sound("ult_impact.wav")
 def ult_impact():
     d = 2.2
-    return finish_shot(reverb(_explosion(d, 70, 0.9, 1.0, 50), 1.0, 0.22, 3000), d + 0.3, -11, fade_out=0.2)
+    return finish_shot(reverb(_explosion(d, 90, 0.9, 1.0, 50), 1.0, 0.22, 3000), d + 0.3, -11, fade_out=0.2)
 
 
 # ---------------------------------------------------------------- ambience beds and music (stereo)
@@ -1195,7 +1195,7 @@ def amb_sunwash():
     gust = wander(d, 0.2) ** 3
 
     def side():
-        low = sweep(pink(d), wander(d, 0.15, 220, 480), "lp", 2) * (0.5 + 0.5 * swell)
+        low = sweep(pink(d), wander(d, 0.15, 300, 800), "bp", 0.5) * (0.5 + 0.5 * swell)
         sand = sweep(white(d), wander(d, 0.3, 2800, 4800), "bp", 1.0) * gust    # sand hissing over rock
         return low / np.std(low) + 0.3 * sand / (np.std(sand) + 1e-9)
     return finish_loop(stereo(side), -24)
@@ -1217,7 +1217,7 @@ def amb_duskwater():
             f0 = rng.uniform(600, 1500)
             put(drips, plip(f0, f0 * 1.9, 0.04), rng.uniform(0, d), rng.uniform(0.3, 0.8), True)
         drips = reverb(drips, 1.2, 0.8, 5000, wrap=True)
-        air = filt(brown(d), "lp", 200, 2)
+        air = filt(pink(d), "bp", 250, 0.6)
         return water / np.std(water) + 0.06 * bugs + 0.9 * drips + 0.4 * air / np.std(air)
     return finish_loop(stereo(side), -24)
 
@@ -1274,7 +1274,7 @@ def music_theme():
         return reverb(x, 2.2, 0.35, 4500, wrap=True)
     t = tt(d)
     breath = np.sin(0.5 * np.pi * np.clip(np.minimum(t / 3.0, (d - t) / 4.0), 0.0, 1.0)) ** 2
-    return finish_loop(stereo(side) * breath[:, None], -22, -4)
+    return finish_loop(stereo(side) * breath[:, None], -22, -4, 60.0)
 
 
 # ---------------------------------------------------------------- run
