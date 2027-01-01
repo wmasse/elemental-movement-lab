@@ -6,6 +6,8 @@ extends "res://tools/skin_check.gd"
 ##   the same with                                 --role=b --el=fire --skin=3        (joins)
 ## Each acts once while the other takes pictures: <tag>_<who acts>_<ability>_<n>.png, seen from the
 ## OTHER copy. --simple switches "Other players' skin effects" to Simple first.
+## --late: nothing of that; a builds everything its skin dresses BEFORE b joins, then both take the same
+## picture of it (<tag>_late_a.png, <tag>_late_b.png) and print which skins the pieces carry.
 ## The copies wait for each other through small files in --out: use a fresh --tag for every run.
 
 const Worn = preload("res://scripts/skins/worn.gd")
@@ -55,6 +57,8 @@ func run() -> void:
 	main.net.my_name = role
 	if role == "a":
 		main.net.host(int(arg("port")))
+		if "--late" in OS.get_cmdline_user_args():
+			await _build_all()
 		flag("hosting")
 	else:
 		await await_flag("hosting")
@@ -70,6 +74,10 @@ func run() -> void:
 	var o = them()
 	print("SEES ", role, ": element ", o.el_name, " skin ", o.get_meta("skin", 0), " parts ", o.get_meta("skin_parts", 0),
 		" wears '", o.character.get_meta("skin_wears", ""), "' effects '", Worn.tag(Worn.of(o)), "'")
+	if "--late" in OS.get_cmdline_user_args():
+		await _late()
+		finish()
+		return
 	for who in ["a", "b"]:
 		if who == role:
 			for s in DO[el]:
@@ -84,6 +92,35 @@ func run() -> void:
 	await await_flag("end_" + ("b" if role == "a" else "a"))
 	await wait(0.3)
 	finish()
+
+
+func _build_all() -> void:
+	await wait(1.0)
+	await reset()
+	for s in {"ice": ["path", "wall", "sheet"], "earth": ["ramp", "pillar"], "air": ["updraft"], "water": ["puddle"], "fire": []}[el]:
+		await _act(s)
+		if s == "path":
+			teleport(ground(SPOT.x, SPOT.z + 7.0))
+			await wait(0.3)
+	await wait(0.5)
+
+
+func _late() -> void:
+	_hud(false)
+	var codes := {}
+	for s in player().structures_root.get_children():
+		if s.has_meta("skin_code"):
+			var k := "%s skin %d" % [s.get("kind"), s.get_meta("skin_code")]
+			codes[k] = codes.get(k, 0) + 1
+	print("SEES ", role, " late, pieces: ", codes)
+	var at := ground(SPOT.x - 8.0, SPOT.z + 4.0, 0.0)
+	teleport(ground(SPOT.x + 10.0, SPOT.z + (14.0 if role == "a" else 17.0)))
+	free_camera(at + Vector3(5.0, 7.0, -14.0), at, 60.0)
+	await wait(0.5)
+	await shot("%s/%s_late_%s.png" % [out, tag, role])
+	flag("end_" + role)
+	await await_flag("end_" + ("b" if role == "a" else "a"))
+	await wait(0.3)
 
 
 func _act(s: String) -> void:

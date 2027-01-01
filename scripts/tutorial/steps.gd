@@ -131,8 +131,8 @@ const STEPS := {
 			"prop": "pillar", "mark": "prop", "hint": "Aim at the top of the pillar, from a few steps away"},
 		{"say": "Five rings, like stones across a stream. Flow", "need": ["line"], "at": "line", "mark": "ring",
 			"hint": "Swing from the gate frames, and let go as you rise. {respawn} starts the run again"},
-		{"say": "Press {ultimate}, then {move}. The deep has eight arms", "need": ["ult"], "at": "circle", "charge": true,
-			"hint": "{jump} climbs, {slide} sinks. The stones are there to hold"},
+		{"say": "Press {ultimate}, then look far and press {ability_1}. The deep has eight arms", "need": ["ult"], "at": "circle", "charge": true,
+			"hint": "Each press throws an arm where you look. Throw again before you land, and it goes faster"},
 	],
 }
 

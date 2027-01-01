@@ -15,7 +15,7 @@ examples: read both folders and both build scripts first, they are the quickest 
 |---|---|
 | `tools/skin_<id>_build.py` | Blender script: the body parts |
 | `tools/skin_<id>_audio.py` | the sounds |
-| `assets/skins/<id>/` | `<id>.glb`, sounds, `card_<section>.png` (all made by tools) |
+| `assets/skins/<id>/` | `<id>.glb`, sounds, `card_<section>.png`, `clip_<section>.ogv` (all made by tools) |
 | `scripts/skins/<element>/<id>/skin.gd` | the skin: what it swaps, colours, hooks, words (extends `scripts/skins/skin.gd`: every field is explained there) |
 | `.../rig.gd` | moving extras, one per wearer (extends `scripts/skins/rig.gd`) |
 | `.../fx.gd`, `.../*.gdshader` | its effects |
@@ -92,11 +92,24 @@ N = 3 + the place in the element's list (0 normal, 1-2 dyes, 3-6 legendary, 7 my
 the ultimate from the player's camera and from the side. Open every picture. Expect five to ten rounds.
 `--cards` at the end writes the pictures for the skins page; list them in `previews`, then run `--import` again.
 
+**7b. Moving pictures.** When the effects are final, one command films every ability and the ultimate for the skins page:
+```
+godot --path . --fixed-fps 60 -- --run=res://tools/skin_check.gd --map=sunwash --nopickups --el=<element> --skin=<N> --out=<folder> --clips
+      [--only=ult]
+godot --headless --path . --import
+```
+- It writes `assets/skins/<id>/clip_<section>.ogv` (Theora, 576x384, 30 pictures a second, no sound, 1 to 4 s, loops). Nothing to add in
+  `skin.gd`: the page plays `clip_x.ogv` over `card_x.png`. A skin without clips goes on showing its still pictures.
+- It needs `ffmpeg` with libtheora on the PATH (only to make them, not to play them). About a minute and 2 to 2.5 MB a skin.
+- The single frames stay in `<folder>/clip_<id>_<section>/`: look through them. Lengths and cameras are in `CLIPS` in `tools/skin_check.gd`;
+  an ability that needs another view for one element gets its own line, `"<section>_<element>"`.
+- Film again after every change to the look.
+
 **8. Verify.**
 ```
 godot --path . -- --home --run=res://tools/skin_page_check.gd --el=<element> --skin=<N> --out=<folder>
 godot --path . -- --run=res://tools/skin_mp_check.gd --map=sunwash --nopickups --noupnp --port=<your port> --out=<folder> --tag=x1 --role=a --el=<element> --skin=<N>
-godot ... the same with --role=b --el=fire --skin=3          (start both; once more with --simple and a new --tag)
+godot ... the same with --role=b --el=fire --skin=3          (start both; once more with --simple, once with --late, each with a new --tag)
 godot --path . -- --run=res://tools/skin_crowd_check.gd --map=sunwash --nopickups --noupnp --port=<your port> --els=<element> --skins=0,<N> --out=<folder>
 godot --headless --path . -- --selftest --map=<sunwash|duskwater|cloudrest|training>      and  -- --selftest --greybox
 ```
@@ -110,7 +123,8 @@ godot --headless --path . -- --selftest --map=<sunwash|duskwater|cloudrest|train
 - [ ] The element reads at once in the other players' view; dark effects have a bright edge on dark ground
 - [ ] Nothing fills the wearer's screen: big effects near the lens fade (`near` in `totality/eclipse.gdshader`), wide back pieces stay under 0.9 m and do not cover the aim point (the camera is 3.8 m behind)
 - [ ] Intro starts and ends cleanly; picking another skin halfway leaves nothing behind
-- [ ] Built pieces keep the skin on the other machine, also for somebody who joins later
+- [ ] Built pieces keep the skin on the other machine, also for somebody who joins later (`--late`: compare the two pictures)
+- [ ] Clips made last, after the final look; each one plays and loops on the skins page
 - [ ] "Simple" shows the body in the skin and the normal effects
 - [ ] No errors or warnings in any log; self-tests pass
 - [ ] Listened to: no clicks at the ends, loops close, not louder than the normal kit
@@ -123,6 +137,13 @@ godot --headless --path . -- --selftest --map=<sunwash|duskwater|cloudrest|train
 - A fresh shader colour that looks washed out is usually a linear / sRGB mix-up.
 - The .glb files are read raw by the game. The installer script marks them so; a hand-made export does not and shows no heroes at all.
 - Long output paths fail on Windows in the sound writer: `skin_audio.build` already works from inside the folder.
+- Air (from Moth Hour): `made("air:updraft", node)` gives the holder; the drawing script with `_hoops` and `_col_mat` is its last child. `made("air:ult", node)` gives the cyclone itself. Exchange a record's mesh, `material_override` and `mat` and the normal script goes on fading and moving it.
+- Air: the sails under the arms belong to no group. Exchange `character.mat_membrane` in the rig's `start()` and give it back in `_exit_tree()` (call `super()` there).
+- Air: the glide has no effect hook. Its ribbons and wisps come through `shaders` / `palette_in` (`ribbon`); the rest is the rig's (`w_glide`).
+- Pieces the rig turns must not be in the baked shadow (it stands still): cut them out of `<Hero>_Shadow` in the build script and let their own mesh cast (`moth_hour/rig.gd` start()).
+- `sheet()` with a whole row in one point loses its normal there and a vertex lands at the origin: a black thread from the face to the floor. Start at 10 %.
+- Hair-thin teeth and strands turn to solid ink from a few metres away. Model a comb as one plate with a saw edge.
+- To film an ultimate from outside as others see it, set `cyclone.own_view = false` first: the wearer's own view is thinned out.
 
 ## Mythics
 
@@ -304,3 +325,29 @@ Always keeps: covered head, calm oval mask, long drop-shaped robe, wide sleeves,
 - Inkfathom's coral colourway and Keepwalker's blue could read as another element. Effects keep the element's own colour at the edge.
 - Totality's dark flames on dark ground.
 - Wide pieces (Moth Hour wings, Goldmend halo, Rose Window halo, Brain Freeze dish) may block the view now that the camera is closer. Cap back pieces to a tested width and fade them when the camera is near.
+
+## Lessons from water (Last Light)
+
+The water hooks (`water:kit`, `water:geyser`, `water:ring`, `water:ult`, the palette and own shaders) work as written.
+- Mended in `rig.gd`: `mode` was always empty for water (its kit answers in `vis()`, not in `vis_mode`). It is now "swing" / "zip", also on remote players.
+- Sael's skeleton faces the other way: front is -y in Blender, +z in the game, and +x is the left hand. Build facing +y like the others:
+  `H.turn_around()` right after `S.begin`, again before `S.finish`, and turn the pivots in `S.PIECES` too (`tools/skin_last_light_build.py`).
+  In the rig, bowing forward is a positive turn round x, and the right arm goes up sideways with a negative turn round z.
+- Another rope instead of the tendril: a child of the kit that reads `tendril.hand / tip / _p1 / _p2 / bez()`. Take the tube away with
+  `tendril._tube.mesh = null`, because `_show()` switches `visible` on again every frame. Count links from the far end and they stand still in the world.
+- New MultiMesh instances start as all zeros and draw nothing, even when the shader places every vertex itself: set `Transform3D.IDENTITY` on each.
+- The mud round a puddle has a `c_sky` too: give it back with `palette_in["mud"]` when the palette changes that name.
+- No `top_level` nodes on a moving hero (they run ahead of the drawn body at speed): keep the child and turn only its basis.
+- `turn_bone` on an arm carries the sleeve's cloth along stiffly: turn the first cloth bone (`c_tailR_0`) back by the same angle.
+- "Simple": moving extras that belong to an ability (light beams, a thrown prop) must look at `Worn.of(player) == null` themselves.
+- `skin_check.gd` and the other tools do not make the `--out` folder: create it first.
+
+
+## Lessons from earth (Keepwalker)
+- The pillar hook is also asked for the ultimate's ridge: those come as `earth_pillar` with `size.x` 4.0 (a pillar is 3.2). Draw them as something that joins up; `skin.gd` of `keepwalker` splits the two by size.
+- Pillars get a quarter turn at the end of the frame for variety. For a wall that must stay in line, undo it from `made("earth:pillar", node)` with a deferred call (see `made` in `keepwalker/skin.gd`).
+- Stone Tide's wave has no mesh hook: in `made("earth:ult", wave)` put your own mesh in `wave._mi.mesh` and name your shader `wave`. Keep the uniforms scroll, amount, crest, wave_len, f_min; rows must divide `wave._period` evenly or the seam shows. Under the hero the top must be exactly `crest`.
+- Own pillar, ramp and wall meshes need the vertex data of `looks/earth/earth_mesh.gd` and the instance uniforms build, crumble, rise, wet in your `earth_rock` shader. `keepwalker/mason.gd` is a small builder for it that can be copied.
+- The body's outline hull welds points that meet: if the left and right leg touch in the rest pose, a dark sheet appears between them when they move apart. Leave a few millimetres.
+- Concave outlines in `H.plate` shade badly once in the game: build badges from rectangles.
+- Big parts that travel beside the hero can stand in front of the clip camera: hide them when the lens is within about 4 m.

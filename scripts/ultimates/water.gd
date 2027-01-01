@@ -1,31 +1,46 @@
 extends "res://scripts/ultimates/base.gd"
-## WATER ultimate: "EIGHT ARMS". Eight octopus arms grow from Sael's back and CARRY her: she
-## hangs low between the arms that are planted, and every bit of speed comes from their pulls.
+## WATER ultimate: "EIGHT ARMS", aimed. Eight octopus arms grow from Sael's back. Every press of
+## LMB THROWS one at the point she is looking at and HAULS her there, hard. Nothing moves her
+## unless she throws: the speed is hers.
 ##
-## How it moves (one closed-loop velocity controller, scaled by how many arms are holding):
-##   - The arms plant on real surfaces within `reach`: the ground ahead, walls, arches, builds.
-##     They work in two alternating groups of four on a beat (`beat` seconds): a group is thrown
-##     ahead, grips, and hauls; the body surges (`speed_hi`), glides and sags (`speed_lo`) until
-##     the other group lands. An arm lets go when its hold has passed behind its place in the
-##     stride, is out of reach or out of sight, and waits cocked for its group's next beat.
-##   - WASD steers with full authority: the target velocity is always where the keys point
-##     (camera-relative), sideways drift is cancelled hard, releasing the keys stops her.
-##   - Her height comes from the holds: over ground she hangs `stand` m above it (dipping on
-##     every pull); over a gap she hangs between the holds on either side; against a wall the
-##     arms climb it (push into it, or look up and press W) and carry her over the top.
-##   - Nothing in reach = no grip = ordinary falling. The arms never fly her: she cannot rise
-##     above what they hold. Space is a LEAP (the arms shove off; they catch what they can reach
-##     again on the way down). Ctrl / C presses her flat to the ground.
-## Her normal kit stays: swing and zip cost nothing and are stronger while the arms are out.
+##   LMB (press)   throw an arm where you look (reach `reach`, far past a tendril). It sticks to
+##                 anything: rock, ground, builds. Looking at open sky, the nearest surface in a
+##                 widening cone catches it, so a press never whiffs while anything is in reach.
+##                 The arm shoots out, snaps taut and hauls: a kick at once, then `pull_accel`
+##                 up to the pull's speed. It lets go by itself as she passes the hold.
+##   chain         every pull aims a little faster than she is already going (`chain_step`, up to
+##                 `speed_max`), and nothing slows her between pulls: throw again before landing
+##                 and the speed builds. A throw while another arm still holds pulls between the
+##                 two for a moment (`overlap`): a slingshot round a corner.
+##   LMB (hold)    winds the pull: the longer it is held the harder it hauls (`wind_bonus`); let
+##                 go of the button and the arm lets go too and flings her on (`wind_fling`).
+##   RMB           every arm lets go now (momentum kept).
+##   WASD          steers with full authority: in the air the whole of her speed turns toward the
+##                 keys (`air_turn`), S brakes, and during a pull the keys push her sideways.
+##   Space         the arms shove off whatever is under or beside her: a leap.
+##   V (hold)      guard: the idle arms fold into a shield in front of her.
+##   the end       a last fling along her way (`end_fling`).
+## Her tendril is put away while the arms are out (the button throws arms); the geyser is free.
 ##
-## Three feels to try: set STYLE below, or start the game with `-- --waterult=stride|scramble|swing`.
+## Two feels to try: set STYLE below, or start the game with `-- --waterult=yank|sling`.
+##   yank   straight hard pulls: her whole velocity is bent onto the line to the hold
+##   sling  the arm is an elastic rope being reeled in: sideways speed is kept, so she swings
+##          round the hold and when she lets go matters
 ##
-## Guard (hook for a future mode, no combat here): hold RMB while not zipping, or V. All but
-## `guard_keep` arms fan into a shield in front of her; `shield` is an Area3D other code can
-## query, and blocks(from, to) says whether a segment is stopped by the shield or by an arm.
+## What grapples in other games taught this (see the sources in the agent report): the throw is
+## nearly instant and never fails (Flinthook), velocity is blended onto the pull and not snapped
+## (Echo Point Nova), the hold lets go by itself once passed or looked away from and all momentum
+## is kept (Apex, Echo Point Nova, Flinthook), walls are vaulted and not hit (Spider-Man), the
+## field of view opens with speed.
 ##
-## Other players' machines run a second copy of this object on her remote body (mirror mode):
-## the same arms plant by the same rules round that body, steered by its velocity.
+## The arms that are not hauling trail behind her at speed, brace on nearby surfaces when she is
+## slow (for looks only: they carry nothing), and slam down when she lands.
+##
+## Guard (hook for a future mode, no combat here): `shield` is an Area3D other code can query, and
+## blocks(from, to) says whether a segment is stopped by the shield or by an idle arm.
+##
+## Other players' machines run a second copy of this object on her remote body (mirror mode). The
+## thrown arms travel as effect events: "ult_arm" [arm, point, normal] and "ult_let" [arm].
 
 const Arms = preload("res://scripts/looks/ult_water/arms.gd")
 
@@ -34,114 +49,115 @@ enum { FREE, THROW, HOLD, GUARD }
 const SHIELD_LAYER := 1 << 8      # physics layer 9: "ultimate shields" (nothing collides with it by default)
 
 # ---- THE FEEL: which variant (the owner's choice) ----
-const STYLE_STRIDE := "stride"        # heavy octopus stride: four arms land, she surges and sags (default)
-const STYLE_SCRAMBLE := "scramble"    # fast scramble: short quick steps, nearly even speed, very low
-const STYLE_SWING := "swing"          # swing-biased: long arms go for walls and arches and she swings under them
-const STYLE := STYLE_STRIDE
+const STYLE_YANK := "yank"
+const STYLE_SLING := "sling"
+const STYLE := STYLE_YANK
 const STYLES := {
-	"stride": {},
-	"scramble": {"beat": 0.15, "speed_lo": 24.0, "speed_hi": 29.0, "stand": 0.7, "bob": 0.12, "reach": 7.0,
-		"pull_accel": 60.0, "glide_decel": 20.0, "fov_pull": 0.6, "side_scale": 0.85},
-	"swing": {"beat": 0.3, "speed_lo": 16.0, "speed_hi": 27.0, "reach": 9.0, "reach_high": 17.0, "high_bias": 1.0,
-		"pendulum": true, "stand": 1.2, "leap_up": 14.0},
+	"yank": {},
+	"sling": {"sling": true, "pull_accel": 80.0, "kick": 6.0, "pass_dist": 3.0, "chain_step": 5.0, "overspeed_drag": 45.0},
 }
 
 # ---- how long ----
 var ult_duration := 10.0          # s
 
-# ---- the stride ----
-var reach := 9.0                  # m: how far an arm reaches for a hold
-var reach_high := 0.0             # m: extra-long reach for holds overhead (swing style), 0 = same as reach
-var high_bias := 0.0              # 1: front and middle arms look for overhead holds first (swing style)
-var pendulum := false             # swing style: hanging under overhead holds with no ground below, she swings
-var beat := 0.28                  # s between one group of arms landing and the other
-var speed_hi := 27.0              # m/s just after a pull
-var speed_lo := 16.0              # m/s she has sagged to by the time the next group lands
-var pull_accel := 85.0            # m/s^2 while the arms haul (at full grip)
-var glide_decel := 26.0           # m/s^2 she loses between pulls
-var drive_fade := 0.9             # the pull fades over this share of the beat
-var steer_accel := 95.0           # m/s^2 cancelling sideways drift: the turn authority
-var brake_accel := 48.0           # m/s^2 to a stop when no key is held
-var side_scale := 1.0             # how wide the arms plant (1 = wide octopus stance)
-var hold_slack := 1.1             # an arm keeps its hold until it is this many times its reach away
-var throw_min := 0.07             # s: shortest / longest flight of an arm to its hold
-var throw_max := 0.15
-var tip_speed := 70.0             # m/s: how fast an arm flies to its hold
-var grip_full := 2.0              # arms holding for full strength
-var guard_speed_mult := 0.55      # movement speed while the shield is up
-var end_slick := 0.6              # s of low ground friction after the ult ends (momentum carries)
-var fov_pull := 1.6               # deg of FOV kick on each pull
+# ---- the throw ----
+var reach := 85.0                 # m: how far an arm is thrown (a tendril reaches 48)
+var cooldown := 0.12              # s between throws
+var press_buffer := 0.15          # s a press made during the cooldown is remembered
+var throw_speed := 300.0          # m/s: how fast the tip flies out
+var throw_min := 0.05             # s: shortest / longest flight of the arm to its hold
+var throw_max := 0.16
+var cone := [4.0, 8.0, 13.0, 19.0, 26.0, 34.0, 44.0]   # deg off the crosshair searched when it is on nothing
+var cone_rays := [6, 8, 8, 10, 10, 12, 12]
 
-# ---- her height ----
-var stand := 1.05                 # m: feet above the ground under her (she hangs between the arms)
-var crouch := 0.25                # m: the same while Ctrl / C is held
-var bob := 0.28                   # m: she dips this much on each pull
-var floor_reach := 2.6            # m below the hang height that still counts as ground under her
-var height_gain := 8.0            # 1/s: vertical speed asked for per metre off the wanted height
-var rise_max := 12.0              # m/s the arms lift her at most
-var sink_max := 10.0              # m/s they let her down at most
-var lift_accel := 85.0            # m/s^2
-var climb_speed := 13.0           # m/s up (or down) a wall
-var climb_latch := 0.5             # s she stays in the climb after last touching the wall (rounding an overhang)
-var ledge_out := 7.0              # m/s she is pushed out from under an overhang, to go round its lip
-var above_wall_hold := 0.6        # m: she can be hauled this far above a hold on a wall or ceiling
-var gap_sag := 0.5                # m: over a gap she hangs this far below the level of her holds
-var ceiling_gain := 4.0           # 1/s: upward speed allowed per metre of room left under what the holds allow
-var max_speed := 40.0             # m/s: anything above this bleeds off
-var overspeed_drag := 16.0        # m/s^2
+# ---- the pull ----
+var sling := false                # the "sling" variant (see the top)
+var kick := 10.0                  # m/s given at once when the arm grips
+var pull_accel := 125.0           # m/s^2 toward the hold
+var turn_boost := 1.3             # ... and this much more again when the hold is square to her way (turns are as hard as starts)
+var look_off := 0.15              # looking further from the hold than this (dot product) lets it go
+var speed_base := 38.0            # m/s a pull from a standstill reaches (a swing tops out at 30-34)
+var chain_step := 4.5             # m/s a pull adds to the speed she already has
+var speed_max := 58.0             # m/s the chain builds to
+var overlap := 0.3                # s the previous arm keeps pulling after a new one grips
+var pass_dist := 4.0              # m from the hold at which the arm lets go
+var hold_off := 1.0               # m off the surface she is hauled to
+var hold_time_max := 2.6          # s an arm hauls at most
+var pull_steer := 11.0            # m/s sideways the keys ask for during a pull
+var wind_delay := 0.18            # s the button must stay down before it winds (a tap is a tap)
+var wind_time := 0.55             # s to a full wind
+var wind_bonus := 9.0             # m/s a full wind adds to the pull
+var wind_fling := 7.0             # m/s a full wind adds along her way when the button is let go
+var arrive_keep := 0.96           # share of her speed kept when the hold deflects her (a wall, the ground)
+var arrive_push := 4.0            # m/s off that surface
+var vault_max := 24.0             # m/s upward at most when a wall throws her over itself
+var skim := 1.3                   # m: while hauled she is kept this far above the ground
+var guard_speed_mult := 0.75      # pulls are this strong while the shield is up
+var sling_reel := 0.6             # sling: the rope shortens at this share of the pull's speed
+var sling_lift := 0.55            # sling: share of gravity the arm carries
+
+# ---- between pulls ----
+var air_turn := 3.6               # rad/s her speed turns toward the keys in the air
+var air_brake := 42.0             # m/s^2 with S
+var overspeed_drag := 14.0        # m/s^2 above speed_max + wind_bonus
+var slick := 0.25                 # s of low ground friction kept topped up while she runs fast on the ground
+var end_fling := 8.0              # m/s along her way when the ult ends
+var end_slick := 0.8              # s of low ground friction after it
 
 # ---- the leap ----
-var leap_up := 12.0               # m/s
-var leap_forward := 5.0           # m/s added along the keys
-var leap_cooldown := 0.7          # s
-var leap_free := 0.45             # s the arms stay off after a leap (at most; they grab again once she is falling)
+var leap_up := 15.0               # m/s
+var leap_forward := 6.0           # m/s added along the keys
+var leap_cooldown := 0.5          # s
+var leap_reach := 2.4             # m: ground this close under her feet can be shoved off
 
-# ---- swing style ----
-var swing_pump := 16.0            # m/s^2 along the keys while swinging
-var swing_reel := 3.0             # m/s the holding arms shorten while she swings (W held)
-var swing_max := 32.0             # m/s
+# ---- the idle arms (looks only) ----
+var brace_reach := 6.5            # m: an idle arm braces on a surface this near
+var brace_below := 24.0           # m/s: above this the idle arms trail instead
+var brace_gap := 0.09             # s between one idle arm planting and the next
 
-# ---- her normal kit while the arms are out (multipliers / replacements on scripts/elements/water.gd) ----
-var kit_free := {"attach_cost": 0.0, "swing_drain": 0.0, "zip_drain": 0.0}
-var kit_scale := {"swing_accel": 1.7, "swing_max_speed": 1.3, "zip_speed": 1.25, "zip_blend": 1.5,
-	"rope_reel_speed": 1.6, "release_fwd_cap": 1.3}
+# ---- her normal kit while the arms are out ----
+var kit_off := {"tendril_range": 0.0, "geyser_cost": 0.0}     # the tendril is put away, the geyser is free
 
 # ---- guard ----
-var guard_keep := 3               # arms that keep holding while the rest shield
 var shield_dist := 2.1            # m in front of her
 var shield_radius := 1.9          # m
-var arm_block_radius := 0.45      # m: a free arm stops things passing this close to it
-
-# Where each arm plants in the stride, as [share of the sweep ahead of her, metres to the side]:
-# front pair, mid-front pair, mid-rear pair, rear pair (even = left, odd = right).
-const PLANT := [[1.0, 1.5], [1.0, 1.5], [0.86, 3.3], [0.86, 3.3], [0.7, 3.5], [0.7, 3.5], [0.55, 1.9], [0.55, 1.9]]
-const GROUP := [0, 1, 1, 0, 0, 1, 1, 0]        # diagonal groups, like a trot
-const REST_ANGLE := [25.0, 25.0, 70.0, 70.0, 115.0, 115.0, 160.0, 160.0]   # deg off forward, standing still
-const REST_RADIUS := 3.1
+var arm_block_radius := 0.45      # m: an idle arm stops things passing this close to it
 
 var arms                           # scripts/looks/ult_water/arms.gd
 var shield: Area3D
 var guarding := false
-var grip := 0.0
+var grip := 0.0                    # 0..1: how hard she is being hauled (animation, HUD)
 var style := STYLE
-var drive := 0.0                   # 1 just after a pull, fading over the beat
-var holding := 0
+var holding := 0                   # arms hauling right now
+var links := 0                     # pulls chained without touching down
 var _state := PackedInt32Array()
 var _anchor := PackedVector3Array()
 var _normal := PackedVector3Array()
-var _timer := PackedFloat32Array()
-var _rope := PackedFloat32Array()      # swing style: length of each hold when it was taken
-var _fwd := Vector3.FORWARD            # horizontal direction of travel the stride is laid out along
-var _moving := false
-var _beat_t := 0.0
-var _group := 0
-var _los_i := 0
-var _climb_t := 0.0
-var _ledge_t := 0.0
-var _wall_n := Vector3.ZERO           # the wall she is pressed against (zero: none)
+var _timer := PackedFloat32Array()     # THROW: flight left. FREE: wait before bracing again
+var _pull := PackedByteArray()         # 1: a thrown arm that hauls. 0: an idle arm bracing for looks
+var _held := PackedFloat32Array()      # s since it gripped
+var _fade := PackedFloat32Array()      # >= 0: a newer arm has gripped, this one lets go when it runs out
+var _rope := PackedFloat32Array()      # sling: rope length
+var _goal := PackedFloat32Array()      # m/s this pull hauls to
+var _cur := -1                         # the newest thrown arm
+var _btn := false                      # the button has been down ever since it was thrown
+var _btn_t := 0.0
+var _wind := 0.0
+var _cool := 0.0
+var _buffer := 0.0
 var _leap_cd := 0.0
-var _leap_t := 0.0                     # > 0: in a leap, arms off
-var _pulse := 0.0                      # for the FOV kick and the dip
+var _pulse := 0.0                      # 1 when an arm grips, fading: FOV punch, stretch
+var _antic := 0.0                      # 1 when an arm is thrown, fading: the FOV dips before the punch
+var _stuck := 0.0
+var _los_t := 0.0
+var _brace_t := 0.0
+var _since_pull := 9.0
+var _was_floor := true
+var _fall := 0.0
+var _pull_dir := Vector3.ZERO          # where she is being hauled (zero: not)
+var _stretch := 0.0
+var _model_scale := Vector3.ONE
+var _face := Vector3.FORWARD           # way she is going (for the idle arms)
 var _ended := false
 var mirror := false                # running on another player's copy (multiplayer): arms only, no control
 
@@ -151,7 +167,7 @@ func title() -> String:
 
 
 func help() -> String:
-	return "X  Eight Arms: octopus arms carry you. WASD to stride, push into a wall to climb it, Space leaps, Ctrl lies flat, RMB or V to shield"
+	return "X  Eight Arms: LMB throws an arm where you look and hauls you there. Chain throws to build speed, hold LMB to wind the pull, RMB lets go, Space leaps, V shields"
 
 
 func duration() -> float:
@@ -174,21 +190,28 @@ func start() -> void:
 	_anchor.resize(N)
 	_normal.resize(N)
 	_timer.resize(N)
+	_pull.resize(N)
+	_held.resize(N)
+	_fade.resize(N)
 	_rope.resize(N)
+	_goal.resize(N)
 	for i in N:
 		_state[i] = FREE
-		_timer[i] = 0.1 + 0.02 * i     # the first throws come right after the burst
-	_beat_t = 0.12
-	_fwd = p.flat_forward()
+		_timer[i] = 0.45 + 0.05 * i       # the arms unfurl first
+		_fade[i] = -1.0
+	_face = p.flat_forward()
 	arms = Arms.new()
 	arms.setup(p)
 	p.add_child(arms)
 	arms.burst()
+	_model_scale = p.model.scale
 	mirror = p.get("remote") == true
 	if mirror:
 		return            # another player's copy: only the arms are drawn, nothing is changed
-	override_kit(kit_free)
-	scale_kit(kit_scale)
+	var kit = p.el
+	if kit.get("mode") != null and kit.mode != 0 and kit.has_method("_release"):
+		kit._release()                     # mid-swing: the tendril lets go, her momentum stays
+	override_kit(kit_off)
 
 	shield = Area3D.new()
 	shield.name = "UltShield"
@@ -206,9 +229,7 @@ func start() -> void:
 	shield.add_child(cs)
 	shield.top_level = true
 	p.add_child(shield)
-	# standing on the ground: a small hop so the arms have room to take her weight
-	if p.is_on_floor():
-		p.velocity.y = maxf(p.velocity.y, 4.5)
+	_was_floor = p.is_on_floor()
 
 
 func end(clean: bool) -> void:
@@ -221,11 +242,24 @@ func end(clean: bool) -> void:
 	if is_instance_valid(shield):
 		shield.queue_free()
 	guarding = false
+	if is_instance_valid(p) and is_instance_valid(p.model):
+		p.model.scale = _model_scale
 	if is_instance_valid(arms):
 		if clean:
-			arms.retract()
 			if not mirror:
+				# the last fling: along her way, a little toward where she looks, a little up
+				var v: Vector3 = p.velocity
+				var look: Vector3 = p.cam_forward()
+				var dir := look
+				if v.length() > 4.0:
+					dir = (v.normalized() * 0.65 + look * 0.35).normalized()
+				dir = (dir + Vector3.UP * 0.28).normalized()
+				p.velocity = v + dir * end_fling
 				p.no_friction = maxf(p.no_friction, end_slick)
+				arms.pull(1.0)
+				_sound("launch_water", p.global_position, -2.0, 1.0)
+				_rumble(0.3, 0.5, 0.2)
+			arms.retract()
 		else:
 			arms.queue_free()
 
@@ -239,222 +273,508 @@ func anim_state() -> Dictionary:
 
 
 func fov_kick() -> float:
-	return fov_pull * _pulse * clampf(p.velocity.length() / speed_hi, 0.0, 1.0)
+	var sp: float = p.velocity.length()
+	return 2.6 * _pulse - 1.6 * _antic + 4.0 * smoothstep(34.0, speed_max, sp)
+
+
+## For scripted players (tools/ult_water_measure.gd): can an arm be thrown, and how far.
+func bot_hint() -> Dictionary:
+	return {"ready": _cool <= 0.0 and active, "holding": holding + _flying(), "reach": reach, "links": links}
+
+
+func _flying() -> int:
+	var n := 0
+	for i in N:
+		if _state[i] == THROW and _pull[i] == 1:
+			n += 1
+	return n
 
 
 # ---------------------------------------------------------------- physics
 
 func physics(delta: float) -> void:
+	_cool -= delta
+	_buffer -= delta
 	_leap_cd -= delta
-	_leap_t -= delta
-	_pulse = maxf(0.0, _pulse - delta * 3.5)
+	_brace_t -= delta
+	_since_pull += delta
+	_pulse = maxf(0.0, _pulse - delta * 3.2)
+	_antic = maxf(0.0, _antic - delta * 9.0)
 	var pos: Vector3 = p.global_position
-	if mirror:
-		# another player's arms: laid out along where that body is going
-		var rv: Vector3 = p.velocity
-		var rh := Vector3(rv.x, 0.0, rv.z)
-		_moving = rh.length() > 2.5 or absf(rv.y) > 3.0
-		if rh.length() > 2.5:
-			_fwd = rh.normalized()
-		var rising: bool = rv.y > 3.0 and rh.length() < 6.0
-		_wall_n = Vector3.ZERO
-		if rising:
-			# going up with hardly any way on: that body is climbing whatever stands in front of it
-			var face: Vector3 = p.model.global_transform.basis * Vector3.FORWARD
-			var wh: Dictionary = p.ray(pos, pos + face * 2.5)
-			if not wh.is_empty() and absf(wh.normal.y) < 0.5:
-				_wall_n = Vector3(wh.normal.x, 0.0, wh.normal.z).normalized()
-		_update_arms(delta, pos, rv.normalized() if rv.length() > 2.5 else Vector3.ZERO, rising)
-		return
-	var kit = p.el
-	var kit_mode: int = kit.mode if "mode" in kit else 0
-	var want_guard: bool = Input.is_action_pressed("ult_guard") \
-			or (Input.is_action_pressed("ability_2") and kit_mode != 2)
-	_set_guard(want_guard)
-
-	# ---- what the player asks for ----
-	var look: Vector3 = p.cam_forward()
-	var right: Vector3 = p.flat_forward().cross(Vector3.UP)
-	var iv := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
-	var wish3 := look * -iv.y + right * iv.x
-	var has_input := wish3.length() > 0.05
-	var amount := minf(iv.length(), 1.0)
-	var wish_n := wish3.normalized() if has_input else Vector3.ZERO
-	var wish_h := Vector3(wish3.x, 0.0, wish3.z)
-	if wish_h.length() > 0.05:
-		wish_h = wish_h.normalized()
-		_fwd = wish_h
-	else:
-		wish_h = Vector3.ZERO
-	_moving = has_input
-	# pushing into a wall, or looking up it: the arms climb
-	var blocked := false
-	_climb_t -= delta
-	if has_input and p.is_on_wall():
-		var wn: Vector3 = p.get_wall_normal()
-		if wn.dot(wish_h) < -0.45 and absf(wn.y) < 0.5:
-			_climb_t = climb_latch
-			_wall_n = Vector3(wn.x, 0.0, wn.z).normalized()
-	if not has_input or _climb_t <= 0.0 or _wall_n.dot(wish_h) > -0.2:
-		_climb_t = 0.0
-		_wall_n = Vector3.ZERO
-	else:
-		blocked = true        # still on that wall (a moment off it, rounding a ledge, does not end the climb)
-	var under_ledge: bool = blocked and p.is_on_ceiling()
-	var climb_intent := has_input and (blocked or wish_n.y > 0.3)
-
-	_update_arms(delta, pos, wish_n, climb_intent)
-
-	var wall_hold := false
-	var y_max := -INF              # how high the holds can carry her (body centre)
-	var hold_y := 0.0              # mean height of the holds
-	var stand_now := crouch if Input.is_action_pressed("slide") else stand
-	for i in N:
-		if _state[i] == HOLD:
-			var a: Vector3 = _anchor[i]
-			hold_y += a.y
-			if _normal[i].y > 0.6:
-				y_max = maxf(y_max, a.y + p.HALF_HEIGHT + stand + 0.4)
-			else:
-				wall_hold = true
-				y_max = maxf(y_max, a.y + above_wall_hold)
-	grip = clampf(holding / grip_full, 0.0, 1.0)
-	if holding > 0:
-		hold_y /= holding
-
-	if kit_mode != 0:
-		return            # swinging or zipping: her own rope does the work (boosted, see kit_scale)
-	if grip <= 0.0:
-		return            # nothing to hold: ordinary falling
-
 	var v: Vector3 = p.velocity
-
-	# ---- the leap: every arm shoves off ----
-	if Input.is_action_just_pressed("jump") and _leap_cd <= 0.0:
-		_leap_cd = leap_cooldown
-		_leap_t = leap_free
-		v.y = maxf(v.y, leap_up)
-		v += wish_h * leap_forward
-		for i in N:
-			if _state[i] == HOLD or _state[i] == THROW:
-				_state[i] = FREE
-				_timer[i] = 0.0
-				arms.let_go(i)
-		holding = 0
-		grip = 0.0
-		arms.pull(1.0)
-		p.velocity = v
+	if v.length() > 2.5:
+		_face = v.normalized()
+	if mirror:
+		_land(delta, pos, v)
+		_grip_arrivals(pos)
+		_mirror_let_go(delta, pos)
+		_brace(delta, pos, v)
+		_count()
 		return
+	_set_guard(Input.is_action_pressed("ult_guard"))
+	var look: Vector3 = p.cam_forward()
+	var wish: Vector3 = p.wish_dir
+	var on_floor: bool = p.is_on_floor()
 
-	var floor_y := _floor_y(pos, v)
-	var on_ground := not is_nan(floor_y)
-
-	# ---- swing style: hanging under overhead holds with nothing below, she is a pendulum ----
-	if pendulum and wall_hold and not on_ground and not climb_intent:
-		_swing(delta, pos, wish_h, has_input)
-		return
-
-	# ---- along the ground (or the wall): speed comes from the pulls ----
-	drive = maxf(0.0, drive - delta / maxf(beat * drive_fade, 0.05))
-	var speed := lerpf(speed_lo, speed_hi, drive) * amount * (guard_speed_mult if guarding else 1.0)
-	var hv := Vector3(v.x, 0.0, v.z)
-	var climbing := climb_intent and y_max > pos.y + 0.3
-	if has_input and wish_h != Vector3.ZERO:
-		var want := speed
-		if climbing and wish_n.y > 0.3:
-			want *= Vector3(wish_n.x, 0.0, wish_n.z).length()     # looking up a wall: most of the pull goes upward
-		var along := hv.dot(wish_h)
-		var side := hv - wish_h * along
-		side = side.move_toward(Vector3.ZERO, steer_accel * grip * delta)
-		if along < want:
-			along = minf(along + (pull_accel if along >= 0.0 else brake_accel + pull_accel) * grip * delta, want)
+	# ---- the button: throw, wind, let go ----
+	if Input.is_action_just_pressed("ability_1"):
+		_buffer = press_buffer
+	if _buffer > 0.0 and _cool <= 0.0:
+		_buffer = 0.0
+		_throw(pos, look)
+	if _btn:
+		if Input.is_action_pressed("ability_1") and _cur >= 0 and _state[_cur] != FREE and _pull[_cur] == 1:
+			_btn_t += delta
+			_wind = clampf((_btn_t - wind_delay) / wind_time, 0.0, 1.0)
 		else:
-			along = maxf(along - glide_decel * delta, want)
-		hv = wish_h * along + side
-	else:
-		hv = hv.move_toward(Vector3.ZERO, brake_accel * grip * delta)
-	if under_ledge:
-		_ledge_t = 0.25
-	_ledge_t -= delta
-	if _ledge_t > 0.0 and blocked:
-		hv = _wall_n * ledge_out          # under an overhang: out from the wall, to go round its lip
-	v.x = hv.x
-	v.z = hv.z
+			_btn = false
+			if _wind > 0.0 and _cur >= 0 and _state[_cur] == HOLD and _pull[_cur] == 1:
+				# the button was held and is let go: so is the hold, with a fling along her way
+				if v.length() > 1.0:
+					v += v.normalized() * wind_fling * _wind
+				_let_go(_cur)
+				_pulse = maxf(_pulse, 0.6 * _wind)
+				_sound("launch_water", pos, -4.0, 1.1)
+			_wind = 0.0
+	if Input.is_action_just_pressed("ability_2"):
+		for i in N:
+			if _pull[i] == 1 and (_state[i] == HOLD or _state[i] == THROW):
+				_let_go(i)
 
-	# ---- height: she hangs from what the arms hold ----
-	var vy := 0.0
-	var dip := bob * _pulse
-	if on_ground:
-		var ty: float = floor_y + p.HALF_HEIGHT + stand_now - dip
-		vy = clampf((ty - pos.y) * height_gain, -sink_max, rise_max)
-		if climbing:
-			vy = maxf(vy, climb_speed * (maxf(wish_n.y, 0.0) if not blocked else 1.0))
-	elif wall_hold:
-		if climbing:
-			vy = climb_speed * (1.0 if blocked else wish_n.y)
-		elif has_input:
-			vy = climb_speed * minf(wish_n.y, 0.0)       # looking down a wall: she is let down it
-	else:
-		# holds on the ground only and none of it under her: she hangs across the gap
-		var ty2: float = hold_y + p.HALF_HEIGHT + stand_now - gap_sag
-		vy = clampf((ty2 - pos.y) * height_gain, -sink_max, rise_max)
-	vy = minf(vy, maxf((y_max - pos.y) * ceiling_gain, -sink_max))
-	v.y = move_toward(v.y, vy, lift_accel * grip * delta)
-	if not p.is_on_floor():
-		v.y += p.gravity * kit.gravity_scale() * grip * delta     # the arms carry her weight
+	# ---- arms landing: the grip ----
+	var gripped := _grip_arrivals(pos)
+	for i in gripped:
+		var to: Vector3 = _target(i) - pos
+		var d := to.length()
+		var dir := to / maxf(d, 0.01)
+		var sp := v.length()
+		_goal[i] = minf(maxf(sp, speed_base) + chain_step, maxf(speed_max, sp)) * (guard_speed_mult if guarding else 1.0)
+		_rope[i] = d
+		var along := v.dot(dir)
+		v += dir * clampf(_goal[i] - along, 0.0, kick)
+		if on_floor:
+			v.y = maxf(v.y, 5.0)         # off the ground, so it cannot hold her back
+		links = links + 1 if (_since_pull < 1.5 and not on_floor) else 1
+		_pulse = 1.0
+		_rumble(0.25 + 0.2 * _speed_k(sp), 0.45 + 0.3 * _speed_k(sp), 0.12)
+
+	# ---- the haul ----
+	v = _haul(delta, pos, v, look, wish, on_floor)
+	_count()
+	grip = move_toward(grip, 1.0 if holding > 0 else 0.0, delta * 8.0)
+	if holding > 0:
+		_since_pull = 0.0
+		arms.pull(0.7 + 0.3 * _wind)
+
+	# ---- between pulls: the keys steer all of her speed ----
+	var hv := Vector3(v.x, 0.0, v.z)
+	if holding == 0 and not on_floor and wish != Vector3.ZERO and hv.length() > 6.0:
+		var ang := hv.signed_angle_to(wish, Vector3.UP)
+		if absf(ang) < 2.3:
+			hv = hv.rotated(Vector3.UP, clampf(ang, -air_turn * delta, air_turn * delta))
+		else:
+			hv = hv.move_toward(Vector3.ZERO, air_brake * delta)
+		v.x = hv.x
+		v.z = hv.z
+	if on_floor and hv.length() > 12.0:
+		p.no_friction = maxf(p.no_friction, slick)      # the idle arms skate her along: the ground keeps no speed
+		if links > 0 and holding == 0 and _since_pull > 0.5:
+			links = 0
+
+	# ---- the leap: the arms shove off what is under or beside her ----
+	if Input.is_action_just_pressed("jump") and _leap_cd <= 0.0:
+		var off := Vector3.ZERO
+		if on_floor or not p.ray(pos, pos + Vector3.DOWN * (p.HALF_HEIGHT + leap_reach)).is_empty():
+			off = Vector3.UP
+		elif p.is_on_wall():
+			off = (p.get_wall_normal() * 0.6 + Vector3.UP).normalized()
+		if off != Vector3.ZERO:
+			_leap_cd = leap_cooldown
+			v.y = maxf(v.y, 0.0)
+			v += off * leap_up
+			if off.y > 0.99:
+				v.y = maxf(minf(v.y, leap_up + 6.0), leap_up)
+			v += wish * leap_forward
+			arms.slam(p.feet(), off, 0.8)
+			arms.pull(1.0)
+			_pulse = maxf(_pulse, 0.7)
+			_sound("launch_water", pos, -3.0, 1.15)
+			_rumble(0.25, 0.45, 0.14)
 
 	var total := v.length()
-	if total > max_speed:
-		v *= move_toward(total, max_speed, overspeed_drag * delta) / total
+	var cap := speed_max + wind_bonus + 3.0
+	if total > cap:
+		v *= move_toward(total, cap, overspeed_drag * delta) / total
 	p.velocity = v
+	_land(delta, pos, v)
+	_brace(delta, pos, v)
+
+
+func _speed_k(sp: float) -> float:
+	return clampf((sp - speed_base) / maxf(speed_max - speed_base, 1.0), 0.0, 1.0)
+
+
+## Where an arm hauls her to: a little off the surface it holds.
+func _target(i: int) -> Vector3:
+	return _anchor[i] + _normal[i] * hold_off
+
+
+func _count() -> void:
+	holding = 0
+	for i in N:
+		if _state[i] == HOLD and _pull[i] == 1:
+			holding += 1
+
+
+## Thrown arms whose flight is over take hold. Returns the ones that gripped this tick.
+func _grip_arrivals(_pos: Vector3) -> Array:
+	var got := []
+	for i in N:
+		if _state[i] == THROW:
+			_timer[i] -= get_physics_dt()
+			if _timer[i] <= 0.0:
+				_state[i] = HOLD
+				_held[i] = 0.0
+				_fade[i] = -1.0
+				if _pull[i] == 1:
+					got.append(i)
+					# the arm before it keeps pulling for a moment: the slingshot
+					for k in N:
+						if k != i and _pull[k] == 1 and _state[k] == HOLD and _fade[k] < 0.0:
+							_fade[k] = overlap
+					_sound("water_attach", _anchor[i], 1.0, 0.9 + 0.35 * _speed_k(p.velocity.length()))
+		elif _state[i] == FREE:
+			_timer[i] -= get_physics_dt()
+	return got
+
+
+func get_physics_dt() -> float:
+	return 1.0 / float(Engine.physics_ticks_per_second)
+
+
+## The thrown arms haul. Returns her new velocity.
+func _haul(delta: float, pos: Vector3, v: Vector3, look: Vector3, wish: Vector3, on_floor: bool) -> Vector3:
+	var sum := Vector3.ZERO
+	var goal := 0.0
+	var wsum := 0.0
+	_los_t -= delta
+	var check := _los_t <= 0.0
+	if check:
+		_los_t = 0.1
+	for i in N:
+		if _state[i] != HOLD or _pull[i] != 1:
+			continue
+		_held[i] += delta
+		var w := 1.0
+		if _fade[i] >= 0.0:
+			_fade[i] -= delta
+			if _fade[i] <= 0.0:
+				_let_go(i)
+				continue
+			w = _fade[i] / overlap
+		var to: Vector3 = _target(i) - pos
+		var d := to.length()
+		var dir := to / maxf(d, 0.01)
+		var sp := v.length()
+		var vn := v / maxf(sp, 0.01)
+		var tied := i == _cur and _btn and _wind > 0.0      # held on purpose: only the button lets go
+		# ---- letting go ----
+		var let := false
+		var arrived := false
+		if d < pass_dist:
+			let = true
+			arrived = true
+		elif _held[i] > hold_time_max:
+			let = true
+		elif sling:
+			if not tied and _held[i] > 0.25 and (vn.dot(dir) < -0.15 or look.dot(dir) < -0.5):
+				let = true           # swung past it, or looking away from it
+		elif _held[i] > 0.12 and sp > 8.0 and vn.dot(dir) < 0.0:
+			let = true               # past it
+		elif not tied and _held[i] > 0.15 and look.dot(dir) < look_off:
+			let = true               # she has looked away: she is not held to a line she no longer wants
+		if not let and check:
+			# the hold is gone (a build crumbled), or rock has come between her and it
+			var a: Vector3 = _anchor[i]
+			var n: Vector3 = _normal[i]
+			if p.ray(a + n * 0.4, a - n * 0.4).is_empty():
+				let = true
+			elif d > 3.0 and not p.ray(pos, pos + to * ((d - 1.2) / d)).is_empty():
+				_held[i] += 0.25         # hauled against a corner: not for long
+				if p.get_real_velocity().length() < 5.0:
+					let = true
+					v.y = maxf(v.y, 9.0)     # up and over what she is pressed against
+		if let:
+			if arrived:
+				v = _deflect(i, v, look)
+			_let_go(i)
+			continue
+		sum += dir * w
+		goal += (_goal[i] + (wind_bonus * _wind if i == _cur else 0.0)) * w
+		wsum += w
+		if sling:
+			_rope[i] = maxf(_rope[i] - _goal[i] * sling_reel * delta, 2.5)
+			if d > _rope[i]:
+				var out := -v.dot(dir)
+				if out > 0.0:
+					# taut: what would carry her away is bent round the hold, speed kept
+					var spd := v.length()
+					var tang := v + dir * out
+					if tang.length() > 0.1:
+						v = v.lerp(tang.normalized() * spd, 1.0 - exp(-18.0 * delta))
+	_pull_dir = Vector3.ZERO
+	if wsum <= 0.0:
+		_stuck = 0.0
+		return v
+	var dirc := sum.normalized()
+	goal /= wsum
+	_pull_dir = dirc
+	var side := wish - dirc * wish.dot(dirc)
+	if not on_floor:
+		v.y += p.gravity * p.el.gravity_scale() * delta * (sling_lift if sling else 1.0)    # the arm carries her
+	if sling:
+		if v.dot(dirc) < goal:
+			v += dirc * pull_accel * delta
+		v += side * pull_steer * 2.5 * delta
+		var spd2 := v.length()
+		if spd2 > goal + 4.0:
+			v *= move_toward(spd2, goal + 4.0, 30.0 * delta) / spd2
+	else:
+		var off := 1.0 - (v.normalized().dot(dirc) if v.length() > 1.0 else 1.0)
+		v = v.move_toward(dirc * goal + side * pull_steer, pull_accel * (1.0 + turn_boost * minf(off, 1.0)) * delta)
+	# skim: hauled along the ground she is kept off it
+	var down: Dictionary = p.ray(pos, pos + Vector3.DOWN * (p.HALF_HEIGHT + skim))
+	if not down.is_empty() and down.normal.y > 0.3:
+		var deficit: float = skim - (pos.y - p.HALF_HEIGHT - down.position.y)
+		var want := deficit * 6.0
+		if v.y < want:
+			v.y = move_toward(v.y, want, 110.0 * delta)
 	p.no_friction = maxf(p.no_friction, 0.2)
 	p.steer_lock = maxf(p.steer_lock, 0.1)
+	return v
 
 
-## Height of the ground she hangs over (NAN: none within reach). Also read a little ahead, so a
-## rising slope, a step or a low build lifts her before she meets it.
-func _floor_y(pos: Vector3, v: Vector3) -> float:
-	var depth: float = p.HALF_HEIGHT + stand + floor_reach
-	var best := NAN
-	var hit: Dictionary = p.ray(pos, pos + Vector3.DOWN * depth)
-	if not hit.is_empty() and hit.normal.y > 0.35:
-		best = hit.position.y
-	var ahead := Vector3(v.x, 0.0, v.z) * 0.14
-	if ahead.length() > 0.8:
-		var top := pos + Vector3.UP * 1.2
-		if p.ray(pos, top).is_empty() and p.ray(top, top + ahead).is_empty():
-			var h2: Dictionary = p.ray(top + ahead, top + ahead + Vector3.DOWN * (depth + 1.2))
-			if not h2.is_empty() and h2.normal.y > 0.35:
-				var y2: float = h2.position.y
-				if is_nan(best) or y2 > best:
-					best = y2
+## She has reached the hold with speed: the surface turns her along itself and not to a stop. A
+## wall met head-on throws her where she looks along it, or up and over.
+func _deflect(i: int, v: Vector3, look: Vector3) -> Vector3:
+	var n: Vector3 = _normal[i]
+	var sp := v.length()
+	var into := -v.dot(n)
+	if sp < 1.0 or into <= 0.0:
+		return v
+	var t := v + n * into
+	if t.length() < sp * 0.5:
+		var want := look + Vector3.UP * 0.9
+		want -= n * want.dot(n)
+		if want.length() < 0.1:
+			want = Vector3.UP - n * n.y
+		t = want
+	if t.length() < 0.01:
+		return v
+	var out := t.normalized() * sp * arrive_keep + n * arrive_push
+	out.y = minf(out.y, maxf(vault_max, v.y))
+	return out
+
+
+func _let_go(i: int) -> void:
+	if _state[i] == FREE:
+		return
+	var was_pull := _pull[i] == 1
+	_state[i] = FREE
+	_pull[i] = 0
+	_fade[i] = -1.0
+	_timer[i] = 0.35 if was_pull else randf_range(0.08, 0.2)
+	if is_instance_valid(arms):
+		arms.let_go(i)
+	if was_pull:
+		if i == _cur:
+			_cur = -1
+		if not mirror:
+			p.fx_event("ult_let", [i])
+			_sound("water_release", p.global_position, -3.0, 1.0)
+
+
+# ---------------------------------------------------------------- the throw
+
+func _throw(pos: Vector3, look: Vector3) -> void:
+	_cool = cooldown
+	_antic = 1.0
+	var found := _find_hold(pos, look)
+	var i := _pick_arm(pos, found.position if found.ok else pos + look * 10.0)
+	if i < 0:
+		return
+	if _state[i] != FREE:
+		_let_go(i)
+	if not found.ok:
+		# nothing anywhere in reach (open sky over the void): the arm lashes out and comes back
+		arms.lash(i, look, 26.0)
+		_timer[i] = 0.5
+		_sound("water_cast", pos, 0.0, 1.2)
+		return
+	var at: Vector3 = found.position
+	_anchor[i] = at
+	_normal[i] = found.normal
+	_pull[i] = 1
+	_state[i] = THROW
+	_fade[i] = -1.0
+	_timer[i] = clampf(pos.distance_to(at) / throw_speed, throw_min, throw_max)
+	_cur = i
+	_btn = true
+	_btn_t = 0.0
+	_wind = 0.0
+	arms.latch(i, at, found.normal, _timer[i], 1.0)
+	p.fx_event("ult_arm", [i, at, found.normal])
+	_sound("water_cast", pos, 0.0, 1.25)
+
+
+## The arm to throw: an idle one on the side the hold is on, front pairs first.
+func _pick_arm(pos: Vector3, at: Vector3) -> int:
+	var right: Vector3 = p.flat_forward().cross(Vector3.UP)
+	var side := 1 if (at - pos).dot(right) >= 0.0 else 0
+	var best := -1
+	var best_score := -INF
+	for i in N:
+		if _pull[i] == 1 and (_state[i] == THROW or _state[i] == HOLD):
+			continue
+		var score := 0.0
+		score += 4.0 if i % 2 == side else 0.0
+		score -= float(i >> 1)
+		score += 1.0 if _state[i] == FREE else 0.0
+		if score > best_score:
+			best_score = score
+			best = i
 	return best
 
 
-## Swing style: she hangs from her highest holds like a weight on ropes. Gravity acts, the ropes
-## only stop her moving away, W pumps along the keys and reels the arms in a little.
-func _swing(delta: float, pos: Vector3, wish_h: Vector3, has_input: bool) -> void:
-	var v: Vector3 = p.velocity
-	if has_input:
-		v += wish_h * swing_pump * delta
+## What the arm catches: what the crosshair is on; failing that the surface nearest to the
+## crosshair in a widening cone; failing that anything at all in reach.
+func _find_hold(pos: Vector3, look: Vector3) -> Dictionary:
+	var aim: Dictionary = p.aim_ray(reach)
+	if not aim.is_empty():
+		return {"ok": true, "position": aim.position, "normal": aim.normal}
+	var eye := pos + Vector3.UP * 0.6
+	var right := look.cross(Vector3.UP)
+	if right.length() < 0.05:
+		right = p.flat_forward().cross(Vector3.UP)
+	right = right.normalized()
+	var up := right.cross(look).normalized()
+	for r in cone.size():
+		var ang := deg_to_rad(cone[r])
+		var n: int = cone_rays[r]
+		var best := {}
+		var best_score := -INF
+		for k in n:
+			var az := TAU * (float(k) + 0.5 * (r % 2)) / float(n)
+			var dir := (look * cos(ang) + (right * cos(az) + up * sin(az)) * sin(ang)).normalized()
+			var hit: Dictionary = p.ray(eye, eye + dir * reach)
+			if hit.is_empty():
+				continue
+			var d: float = eye.distance_to(hit.position)
+			if d < 5.0:
+				continue
+			# the far ones and the high ones first: they carry her furthest
+			var score := minf(d, 50.0) + 14.0 * dir.y
+			if score > best_score:
+				best_score = score
+				best = hit
+		if not best.is_empty():
+			return {"ok": true, "position": best.position, "normal": best.normal}
+	# anything at all: the ground ahead and below, then all round
+	var flat: Vector3 = p.flat_forward()
+	var nearest := {}
+	var nd := INF
+	for pitch in [-25.0, -50.0, -80.0, 20.0, 60.0]:
+		for yaw in [0.0, 60.0, -60.0, 120.0, -120.0, 180.0]:
+			var pr := deg_to_rad(pitch)
+			var dir2 := flat.rotated(Vector3.UP, deg_to_rad(yaw)) * cos(pr) + Vector3.UP * sin(pr)
+			var h2: Dictionary = p.ray(eye, eye + dir2 * reach)
+			if not h2.is_empty():
+				var d2: float = eye.distance_to(h2.position) * (1.0 + absf(yaw) / 120.0)
+				if d2 < nd:
+					nd = d2
+					nearest = h2
+		if not nearest.is_empty():
+			return {"ok": true, "position": nearest.position, "normal": nearest.normal}
+	return {"ok": false, "position": Vector3.ZERO, "normal": Vector3.UP}
+
+
+# ---------------------------------------------------------------- the idle arms (looks only)
+
+## Slow, or standing: the arms that haul nothing brace on what is near, like an octopus at rest.
+## They carry no weight and move nothing.
+func _brace(_delta: float, pos: Vector3, v: Vector3) -> void:
+	var sp := v.length()
+	var fwd := Vector3(_face.x, 0.0, _face.z)
+	fwd = fwd.normalized() if fwd.length() > 0.1 else p.flat_forward()
+	var rgt := fwd.cross(Vector3.UP)
+	var moving := sp > 2.5
+	# letting go: out of reach, left behind, too fast
 	for i in N:
-		if _state[i] != HOLD or _normal[i].y > 0.6:
+		if _state[i] != HOLD or _pull[i] == 1:
 			continue
-		if has_input:
-			_rope[i] = maxf(_rope[i] - swing_reel * delta, 2.0)
 		var to: Vector3 = _anchor[i] - pos
-		var d := to.length()
-		if d > _rope[i] and d > 0.01:
-			var n := to / d
-			var out := v.dot(n)
-			if out < 0.0:
-				v -= n * out                       # taut: no moving further away
-			v += n * minf((d - _rope[i]) * 12.0, 20.0) * delta * 10.0
-	var total := v.length()
-	if total > swing_max:
-		v *= swing_max / total
-	p.velocity = v
-	p.steer_lock = maxf(p.steer_lock, 0.1)
+		if to.length() > brace_reach * 1.15 or sp > brace_below + 4.0 or (moving and to.dot(fwd) < -2.2):
+			_let_go(i)
+	if guarding:
+		# an arm that has finished hauling goes back into the shield
+		for i in N:
+			if _state[i] == FREE and _timer[i] <= 0.0:
+				_state[i] = GUARD
+				arms.guard(i, true)
+		return
+	if sp > brace_below or _brace_t > 0.0:
+		return
+	for k in N:
+		var i := (k * 3 + 1) % N
+		if _state[i] != FREE or _timer[i] > 0.0:
+			continue
+		var side := -1.0 if i % 2 == 0 else 1.0
+		var pair := i >> 1
+		var lead := v * 0.16
+		lead.y = 0.0
+		var ahead: float = [2.6, 1.2, -0.4, -1.8][pair] if moving else [2.0, 0.8, -0.8, -2.0][pair]
+		var q: Vector3 = pos + lead + fwd * ahead + rgt * side * [1.5, 2.9, 3.1, 1.8][pair]
+		var chest := pos + Vector3.UP * 0.2
+		var hit := {}
+		if p.ray(chest, q + Vector3.UP * 1.0).is_empty():
+			hit = p.ray(q + Vector3.UP * 1.0, q + Vector3.DOWN * 4.5)
+		if hit.is_empty():
+			hit = p.ray(chest, chest + (rgt * side + fwd * 0.3 * ahead + Vector3.UP * 0.25).normalized() * brace_reach)
+		if hit.is_empty():
+			_timer[i] = 0.25
+			continue
+		var d: float = pos.distance_to(hit.position)
+		if d < 1.3 or d > brace_reach:
+			_timer[i] = 0.25
+			continue
+		_anchor[i] = hit.position
+		_normal[i] = hit.normal
+		_pull[i] = 0
+		_state[i] = THROW
+		_timer[i] = clampf(d / 60.0, 0.07, 0.16)
+		arms.latch(i, hit.position, hit.normal, _timer[i], 0.0)
+		_brace_t = brace_gap
+		return
+
+
+## Landing: every idle arm slams down.
+func _land(delta: float, pos: Vector3, v: Vector3) -> void:
+	var floor_now: bool
+	if mirror:
+		floor_now = not p.ray(pos, pos + Vector3.DOWN * (p.HALF_HEIGHT + 0.25)).is_empty()
+	else:
+		floor_now = p.is_on_floor()
+	if floor_now and not _was_floor and _fall > 7.0:
+		var k := clampf(_fall / 26.0, 0.35, 1.0)
+		var g: Dictionary = p.ray(pos, pos + Vector3.DOWN * (p.HALF_HEIGHT + 1.0))
+		arms.slam(g.position if not g.is_empty() else p.feet(), g.normal if not g.is_empty() else Vector3.UP, k)
+		if not mirror:
+			_rumble(0.2 + 0.2 * k, 0.3 + 0.4 * k, 0.16)
+			_pulse = maxf(_pulse, 0.5 * k)
+	_was_floor = floor_now
+	_fall = maxf(-v.y, 0.0) if not floor_now else 0.0
+	if delta <= 0.0:
+		return
 
 
 func _set_guard(on: bool) -> void:
@@ -465,222 +785,106 @@ func _set_guard(on: bool) -> void:
 		p.fx_event("ult_guard", [on])      # other players see the shield (scripts/ultimates/remote.gd)
 	if is_instance_valid(shield):
 		shield.monitorable = on
-	if not on:
-		for i in N:
-			if _state[i] == GUARD:
-				_state[i] = FREE
-				_timer[i] = 0.0
-				arms.guard(i, false)
-
-
-# ---------------------------------------------------------------- the arms
-
-## Sweep of one arm's hold along the ground at the current speed: where it plants ahead of her
-## minus where it lets go behind.
-func _sweep() -> float:
-	var sp: float = maxf(Vector3(p.velocity.x, 0.0, p.velocity.z).length(), speed_lo * 0.6)
-	return clampf(0.65 * sp * 2.0 * beat, 2.5, reach * 0.85)
-
-
-func _update_arms(delta: float, pos: Vector3, wish_n: Vector3, climb_intent: bool) -> void:
-	var fwd := _fwd
-	var rgt := fwd.cross(Vector3.UP)
-	var sweep := _sweep()
-	var landed := false
-	holding = 0
-	var busy := 0
 	for i in N:
-		_timer[i] -= delta
-		if _state[i] == THROW and _timer[i] <= 0.0:
-			_state[i] = HOLD
-			_rope[i] = maxf(pos.distance_to(_anchor[i]), 2.0)
-			landed = true
-		if _state[i] == HOLD:
-			holding += 1
-		if _state[i] == HOLD or _state[i] == THROW:
-			busy += 1
-	if landed:
-		# a group has gripped: this is the pull
-		drive = 1.0
-		_pulse = 1.0
-		arms.pull(1.0)
-
-	# Guard: the arms with the worst holds leave them and join the shield.
-	if guarding:
-		var keep := 0
-		for i in N:
-			if _state[i] == HOLD or _state[i] == THROW:
-				keep += 1
-				if keep > guard_keep:
-					if _state[i] == HOLD:
-						holding -= 1
-					busy -= 1
-					_state[i] = GUARD
-					arms.guard(i, true)
-			elif _state[i] == FREE and keep >= guard_keep:
-				_state[i] = GUARD
-				arms.guard(i, true)
-
-	# ---- letting go ----
-	_los_i = (_los_i + 1) % N
-	for i in N:
-		if _state[i] != HOLD:
-			continue
-		var to: Vector3 = _anchor[i] - pos
-		var d := to.length()
-		var far := reach_high if (reach_high > reach and _normal[i].y < 0.6) else reach
-		var let := d > far * hold_slack
-		if not let and i == _los_i and d > 1.0:
-			# line of sight: an arm does not hold round a corner
-			let = not p.ray(pos, pos + to * ((d - 0.5) / d)).is_empty()
-		if not let and _moving and holding > 1:
-			if _normal[i].y > 0.6 or not climb_intent:
-				# spent: the hold has passed behind this arm's place in the stride
-				var along := to.dot(fwd)
-				var line: float = sweep * (PLANT[i][0] - 1.0)
-				if pendulum and _normal[i].y < 0.6:
-					line = -far * 0.45
-				let = along < line or absf(to.dot(rgt)) > reach * 0.85
-			else:
-				# climbing: each pair keeps its hold above a level of its own (front pair highest)
-				let = to.y < 2.6 - 1.3 * (i >> 1)
-		if let:
+		if on:
+			if _pull[i] == 1 and (_state[i] == HOLD or _state[i] == THROW):
+				continue                    # the arms that haul keep hauling
+			_state[i] = GUARD
+			_pull[i] = 0
+			arms.guard(i, true)
+		elif _state[i] == GUARD:
 			_state[i] = FREE
-			_timer[i] = 0.05
-			holding -= 1
-			busy -= 1
-			arms.let_go(i)
-
-	# ---- the beat: one group is thrown at new holds ----
-	if _leap_t > 0.0 and p.velocity.y > 1.0:
-		return            # in a leap: arms off until she is coming down
-	_beat_t -= delta
-	var tick := false
-	if _beat_t <= 0.0:
-		_beat_t = beat * (1.0 if _moving else 1.5)
-		_group = 1 - _group
-		tick = true
-	var urgent := 1 if busy < 2 else 0      # hardly holding anything: take a hold at once, beat or not
-	for k in N:
-		var i := (k * 3 + _group) % N       # walk the arms in a mixed order
-		if _state[i] != FREE or _timer[i] > 0.0:
-			continue
-		var mine: bool = tick and GROUP[i] == _group
-		if not mine:
-			if urgent <= 0:
-				continue
-			urgent -= 1
-		var found := _find_hold(i, pos, fwd, rgt, sweep, wish_n, climb_intent)
-		if found.is_empty():
-			_timer[i] = 0.06
-			continue
-		_anchor[i] = found.position
-		_normal[i] = found.normal
-		var travel := clampf(pos.distance_to(found.position) / tip_speed, throw_min, throw_max)
-		_state[i] = THROW
-		_timer[i] = travel + 0.012 * (i >> 1)       # the pairs land a beat apart, not as one slap
-		busy += 1
-		arms.latch(i, found.position, found.normal, _timer[i])
+			_timer[i] = 0.1
+			arms.guard(i, false)
 
 
-## A new hold for arm i, or {} when nothing is in reach.
-##   moving    its place in the stride ahead of her: the ground there (a slope, a step, a build,
-##             the far side of a gap), or whatever wall stands in the way, higher up for the
-##             front arms; nothing below at all: a wall or arch to the side
-##   climbing  up the wall first
-##   still     its place on a ring round her
-func _find_hold(i: int, pos: Vector3, fwd: Vector3, rgt: Vector3, sweep: float, wish_n: Vector3, climb_intent: bool) -> Dictionary:
-	var side := -1.0 if i % 2 == 0 else 1.0
-	var pair := i >> 1
-	var chest := pos + Vector3.UP * 0.2
-	var flat_to: Vector3
-	if _moving:
-		# aimed at where its place will be when the arm lands, and measured from where she will be
-		var lead: Vector3 = (p.velocity * 0.13).limit_length(4.0)
-		lead.y = 0.0
-		flat_to = fwd * (sweep * PLANT[i][0]) + rgt * (side * PLANT[i][1] * side_scale) + lead
-		pos += lead
-	else:
-		var ang := deg_to_rad(REST_ANGLE[i]) * -side
-		flat_to = p.flat_forward().rotated(Vector3.UP, ang) * REST_RADIUS
-	var dist := flat_to.length()
-	var dir := flat_to / maxf(dist, 0.01)
-	# pressed against a wall: straight up it, each pair to its own height, spread sideways; above
-	# its top, onto the top
-	if _wall_n != Vector3.ZERO:
-		var h: float = [5.5, 4.0, 2.4, 0.9][pair]
-		var along_wall: Vector3 = _wall_n.cross(Vector3.UP) * (side * [1.1, 2.6, 3.0, 1.6][pair])
-		var from: Vector3 = chest + Vector3.UP * h + along_wall + _wall_n * 0.3
-		if not p.ray(chest, from).is_empty():
-			# an overhang above her: round its lip, from further out
-			var out2 := chest + _wall_n * 2.6
-			from += _wall_n * 2.6
-			if not p.ray(chest, out2).is_empty() or not p.ray(out2, from).is_empty():
-				from = Vector3.INF
-		if from != Vector3.INF:
-			var hc: Dictionary = p.ray(from, from - _wall_n * 5.5)
-			if _ok(hc, pos, reach):
-				return hc
-			if hc.is_empty():
-				var over2: Vector3 = from - _wall_n * 2.2
-				var ht: Dictionary = p.ray(over2, over2 + Vector3.DOWN * (h + 1.0))
-				if _ok(ht, pos, reach):
-					return ht
-	# overhead first (climbing, or the swing style): up along her heading, fanned out by pair
-	if (climb_intent or high_bias > 0.0) and pair < 3:
-		var far := reach_high if reach_high > reach else reach
-		var pitch := deg_to_rad([62.0, 40.0, 22.0][pair])
-		var up_dir := (dir * cos(pitch) + Vector3.UP * sin(pitch)).normalized()
-		var hu: Dictionary = p.ray(chest, chest + up_dir * far)
-		if _ok(hu, pos, far):
-			return hu
-		if climb_intent and hu.is_empty():
-			# the wall ends below that: reach over its top
-			var over := chest + up_dir * minf(far, reach * 0.8)
-			var ho: Dictionary = p.ray(over, over + Vector3.DOWN * reach * 0.8)
-			if _ok(ho, pos, reach):
-				return ho
-	# something standing in the way of its place in the stride
-	var hw: Dictionary = p.ray(chest, chest + dir * (dist + 0.8))
-	if not hw.is_empty():
-		if _ok(hw, pos, reach):
-			return hw
-		dist = 0.0        # right against it: only the holds to the side are left
-	# the ground at its place
-	var top := chest + dir * dist + Vector3.UP * 0.8
-	var depth: float = p.HALF_HEIGHT + stand + 4.5
-	if dist > 0.0:
-		var hg: Dictionary = p.ray(top, top + Vector3.DOWN * depth)
-		if _ok(hg, pos, reach):
-			return hg
-	if not _moving:
-		return {}
-	# nothing below its place (a gap, a cliff): the far side, for the front arms ...
-	if pair == 0 and dist > 0.0:
-		var far_top := chest + dir * (reach * 0.82) + Vector3.UP * 0.8
-		if p.ray(top, far_top).is_empty():
-			var hf: Dictionary = p.ray(far_top, far_top + Vector3.DOWN * depth)
-			if _ok(hf, pos, reach * 1.02):
-				return hf
-	# ... or a wall or arch to its side
-	var out := (fwd * 0.45 + rgt * side * 0.85 + Vector3.UP * 0.3).normalized()
-	var hs: Dictionary = p.ray(chest, chest + out * reach)
-	if _ok(hs, pos, reach):
-		return hs
-	# ... or the ground beside her
-	var near := chest + rgt * (side * 2.4) - fwd * (0.6 * pair) + Vector3.UP * 0.8
-	if p.ray(chest, near).is_empty():
-		var hn: Dictionary = p.ray(near, near + Vector3.DOWN * depth)
-		if _ok(hn, pos, reach):
-			return hn
-	return {}
+# ---------------------------------------------------------------- feedback
+
+func _sound(name: String, at: Vector3, gain_db: float, pitch: float) -> void:
+	var root: Node = p.get_parent()
+	var audio = root.get_node_or_null("Audio") if root != null else null
+	if audio != null and audio.has_method("play"):
+		if mirror:
+			audio.play(name, at, gain_db - 5.0, pitch)
+		else:
+			audio.play(name, null, gain_db, pitch)
 
 
-func _ok(hit: Dictionary, pos: Vector3, far: float) -> bool:
-	if hit.is_empty():
-		return false
-	var d: float = pos.distance_to(hit.position)
-	return d > 1.1 and d <= far
+func _rumble(weak: float, strong: float, seconds: float) -> void:
+	if mirror:
+		return
+	var root: Node = p.get_parent()
+	var pad = root.get_node_or_null("Pad") if root != null else null
+	if pad != null and pad.has_method("rumble"):
+		pad.rumble(weak, strong, seconds)
+
+
+# ---------------------------------------------------------------- other players' copies
+
+## Effect events of this ult arriving from the player whose copy `body` is (see remote.gd).
+## Nothing in `a` is trusted.
+static func remote_fx(body, what: String, a: Array) -> bool:
+	var h = body.get_node_or_null("UltMirror")
+	if h == null or h.get("ult") == null or h.get("ending") == true or not h.ult.has_method("net_arm"):
+		return true
+	match what:
+		"ult_arm":
+			if a.size() == 3 and typeof(a[0]) == TYPE_INT and typeof(a[1]) == TYPE_VECTOR3 and typeof(a[2]) == TYPE_VECTOR3 \
+					and a[0] >= 0 and a[0] < N and a[1].is_finite() and a[2].is_finite() and a[2].length() > 0.5:
+				h.ult.net_arm(a[0], a[1], a[2].normalized())
+		"ult_let":
+			if a.size() == 1 and typeof(a[0]) == TYPE_INT and a[0] >= 0 and a[0] < N:
+				h.ult.net_let(a[0])
+	return true
+
+
+func net_arm(i: int, at: Vector3, n: Vector3) -> void:
+	if not mirror or not is_instance_valid(arms):
+		return
+	var d: float = p.global_position.distance_to(at)
+	if d > reach * 1.6:
+		return
+	if _state[i] != FREE:
+		_let_go(i)
+	_anchor[i] = at
+	_normal[i] = n
+	_pull[i] = 1
+	_state[i] = THROW
+	_timer[i] = clampf(d / throw_speed, throw_min, throw_max)
+	arms.latch(i, at, n, _timer[i], 1.0)
+	_antic = 1.0
+
+
+func net_let(i: int) -> void:
+	if mirror and _pull[i] == 1:
+		_let_go(i)
+
+
+## A copy lets go by itself too, should the message be lost: passed, or held too long.
+func _mirror_let_go(delta: float, pos: Vector3) -> void:
+	var any := false
+	for i in N:
+		if _state[i] == HOLD and _pull[i] == 1:
+			_held[i] += delta
+			any = true
+			if _held[i] > hold_time_max + 1.0 or pos.distance_to(_anchor[i]) < 1.5:
+				_let_go(i)
+	grip = move_toward(grip, 1.0 if any else 0.0, delta * 8.0)
+	_pull_dir = Vector3.ZERO
+	if any:
+		arms.pull(0.8)
+		var sum := Vector3.ZERO
+		for i in N:
+			if _state[i] == HOLD and _pull[i] == 1:
+				sum += (_anchor[i] - pos).normalized()
+		_pull_dir = sum.normalized()
+
+
+## Someone just joined (ult_system.gd calls this for a moment): where the arms hold right now.
+func announce() -> void:
+	for i in N:
+		if _pull[i] == 1 and _state[i] == HOLD:
+			p.fx_event("ult_arm", [i, _anchor[i], _normal[i]])
 
 
 # ---------------------------------------------------------------- visuals
@@ -690,18 +894,32 @@ func frame(delta: float) -> void:
 		return
 	var look: Vector3 = p.cam_forward()
 	var centre: Vector3 = p.visual_position() + Vector3.UP * 0.3 + look * shield_dist
+	var sp: float = p.velocity.length()
 	arms.guard_on = guarding
-	arms.move_dir = _fwd
-	arms.moving = move_toward(arms.moving, 1.0 if (_moving and active) else 0.0, delta * 5.0)
+	arms.move_dir = _face
+	arms.moving = move_toward(arms.moving, clampf(sp / 9.0, 0.0, 1.0) if active else 0.0, delta * 5.0)
+	arms.trail = move_toward(arms.trail, smoothstep(14.0, 30.0, sp) if active else 0.0, delta * 4.0)
+	arms.strain = _wind
 	arms.update(delta, look, centre)
 	if is_instance_valid(shield) and guarding:
 		shield.global_transform = Transform3D(Basis.looking_at(look, Vector3.UP), centre)
+	# the stretch: hauled, her body draws out along the pull
+	var want := 0.0
+	if active and _pull_dir != Vector3.ZERO:
+		want = 0.1 + 0.1 * _pulse + 0.06 * _wind
+	_stretch = lerpf(_stretch, want, 1.0 - exp(-14.0 * delta))
+	if is_instance_valid(p.model):
+		if _stretch > 0.003 and _pull_dir != Vector3.ZERO:
+			var l: Vector3 = (p.model.global_transform.basis.orthonormalized().inverse() * _pull_dir).abs()
+			p.model.scale = _model_scale * (Vector3.ONE + l * _stretch - (Vector3.ONE - l) * _stretch * 0.4)
+		else:
+			p.model.scale = _model_scale
 
 
 # ---------------------------------------------------------------- blocking (hook for future modes)
 
 ## Is something travelling in a straight line from `from` to `to` stopped by the arms?
-## Shield up: the disc in front of her. Otherwise: any arm that is not holding rock.
+## Shield up: the disc in front of her. Otherwise: any arm that is not hauling.
 func blocks(from: Vector3, to: Vector3) -> bool:
 	if not active or not is_instance_valid(arms):
 		return false
@@ -715,7 +933,7 @@ func blocks(from: Vector3, to: Vector3) -> bool:
 			if hit.distance_to(centre) <= shield_radius:
 				return true
 	for i in N:
-		if _state[i] == HOLD or _state[i] == THROW:
+		if _pull[i] == 1 and (_state[i] == HOLD or _state[i] == THROW):
 			continue
 		var seg: Array = arms.segment(i)
 		if seg.is_empty():

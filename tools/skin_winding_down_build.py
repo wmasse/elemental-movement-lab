@@ -163,13 +163,41 @@ def build():
                 return loc + V(nrm.x * 0.4, 1, nrm.z * 0.4).normalized() * h
         return V(x, HC.y, HC.z + z)
 
+    # The eyes are painted shut; in her ultimate and for the last turn of the intro they open
+    # (rig.gd): "lids" is the closed line with its lashes, "eye_L/R" the lit eye with a keyhole in it.
+    for sx, tag in ((1, "L"), (-1, "R")):
+        ex, ez = sx * 0.035, 0.002
+        pv = HEAD + (on(ex, ez, 0.0) - HEAD) * HEAD_SCALE
+        S.piece("eye_" + tag, "head", pv)
+        eye = Part("open_eye_" + tag, "head", line=0.0, ao=0.0, scale=sc)
+
+        def almond(rx, up, down, lift=0.0):        # the outer corner sits higher
+            out = []
+            for k in range(20):
+                a = 2 * pi * k / 20
+                c, s = cos(a), sin(a)
+                out.append((ex + rx * c, ez + (up if s > 0 else down) * s * (1 - 0.25 * abs(c)) + 0.16 * sx * rx * c + lift))
+            return out
+        disc = lambda x, z, r, n=18: [(x + r * cos(2 * pi * k / n), z + r * sin(2 * pi * k / n)) for k in range(n)]
+        plate(eye, almond(0.0285, 0.0245, 0.0205), on, 0.0036, "hollow", cuts=1)
+        plate(eye, almond(0.0235, 0.0190, 0.0160), on, 0.0050, "mint_hot", cuts=1)
+        plate(eye, disc(ex, ez + 0.0045, 0.0052, 12), on, 0.0064, "hollow", cuts=0)
+        plate(eye, [(ex - 0.0018, ez + 0.004), (ex - 0.0042, ez - 0.0105), (ex + 0.0042, ez - 0.0105), (ex + 0.0018, ez + 0.004)], on, 0.0064, "hollow", cuts=0)
+        top = [(ex + 0.0300 * cos(a), ez + 0.0255 * sin(a) * (1 - 0.25 * abs(cos(a))) + 0.16 * sx * 0.03 * cos(a)) for a in [pi * k / 8 for k in range(9)]]
+        S.line_on(eye, top, 0.0036, "paint", on, 0.0060)
+        for a, ln in ((0.35, 0.020), (0.75, 0.018), (1.15, 0.014)):       # lashes, fanned to the outside
+            x, z = ex + sx * 0.030 * cos(a), ez + 0.0255 * sin(a) * (1 - 0.25 * cos(a)) + 0.16 * 0.03 * cos(a)
+            S.line_on(eye, [(x, z), (x + sx * ln * 0.5 * cos(a), z + ln * 0.45 * sin(a + 0.2)), (x + sx * ln * cos(a), z + ln * sin(a + 0.35))], 0.0023, "paint", on, 0.0056)
+    S.piece("lids", "head", HEAD + (on(0.035, 0.002, 0.0) - HEAD) * HEAD_SCALE)
+    lids = Part("lids", "head", line=0.0, ao=0.2, scale=sc)
+    H.group("head")
     paint = Part("face_paint", "head", line=0.0, ao=0.2, scale=sc)
     for sx in (1, -1):
         lid = [(sx * (0.012 + 0.0115 * k), 0.002 - 0.0125 * sin(pi * (k + 0.3) / 4.6) + 0.002 * k) for k in range(5)]
-        S.line_on(paint, lid, 0.0036, "paint", on, 0.0022)
+        S.line_on(lids, lid, 0.0036, "paint", on, 0.0022)
         for k, (dx, dz) in enumerate(((0.008, -0.017), (0.013, -0.015), (0.017, -0.011), (0.0185, -0.004))):       # lashes
             x, z = lid[1 + min(k, 3)]
-            S.line_on(paint, [(x, z), (x + sx * dx * 0.55, z + dz * 0.7), (x + sx * dx, z + dz)], 0.0021, "paint", on, 0.0022)
+            S.line_on(lids, [(x, z), (x + sx * dx * 0.55, z + dz * 0.7), (x + sx * dx, z + dz)], 0.0021, "paint", on, 0.0022)
         S.line_on(paint, [(sx * 0.014, 0.034), (sx * 0.03, 0.045), (sx * 0.05, 0.043), (sx * 0.06, 0.034)], 0.0024, "paint", on, 0.002)      # brow, a little worried
         S.line_on(paint, [(sx * 0.016, 0.014), (sx * 0.034, 0.0215), (sx * 0.054, 0.013)], 0.0016, "mint", on, 0.002)                     # lid paint
         circ = [(sx * 0.047 + 0.0155 * cos(2 * pi * k / 14), -0.034 + 0.0145 * sin(2 * pi * k / 14)) for k in range(14)]

@@ -67,7 +67,7 @@ func _process(d: float) -> void:
 	if player != null and is_instance_valid(player):
 		velocity = player.velocity
 		on_floor = bool(player.remote_anim.get("on_floor", false)) if player.remote else player.is_on_floor()
-		mode = String(player.el.vis_mode) if player.el != null else ""
+		mode = String(player.el.vis().get("mode", "")) if player.el != null else ""      # (water has no vis_mode)
 		if player.remote:
 			var bird = player.get_node_or_null("UltFireRemote")
 			var mirror = player.get_node_or_null("UltMirror")

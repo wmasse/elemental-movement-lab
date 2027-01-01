@@ -55,6 +55,33 @@ func mouse(at: Vector2, press := true) -> void:
 		await wait(0.06)
 
 
+var _worst := 0.0
+var _sum := 0.0
+var _frames := 0
+
+
+func _process(d: float) -> void:
+	_worst = maxf(_worst, d * 1000.0)
+	_sum += d * 1000.0
+	_frames += 1
+
+
+## Frame times since the last call, and memory now.
+func cost(what: String) -> void:
+	print("COST %-22s mean %.2f ms, worst %.1f ms, memory %.1f MB, video memory %.1f MB" % [what, _sum / maxi(_frames, 1), _worst,
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	_worst = 0.0
+	_sum = 0.0
+	_frames = 0
+
+
+func _clip_state(page) -> String:
+	if page.big == null:
+		return "no large picture"
+	var v: Array = page.big.find_children("*", "VideoStreamPlayer", true, false)
+	return "still" if v.is_empty() else "clip %s playing %s at %.2f s" % [v[0].stream.file.get_file(), v[0].is_playing(), v[0].stream_position]
+
+
 func run() -> void:
 	get_window().mode = Window.MODE_WINDOWED
 	get_window().size = Vector2i(1600, 900)
@@ -85,11 +112,47 @@ func run() -> void:
 			await wait(0.55)
 			await shot("%s/page_%s_intro%d.png" % [out, el, i + 1])
 		await wait(2.5)
+		cost("(page, settling)")
+		await wait(2.0)
+		cost("page, no picture")
 		await pad(JOY_BUTTON_DPAD_RIGHT)
 		await pad(JOY_BUTTON_DPAD_RIGHT)
 		print("pad right twice: a picture is large: ", page.big != null)
-		await wait(0.2)
+		await wait(1.0)
+		cost("first clip, started")
+		print("pad: ", _clip_state(page))
 		await shot("%s/page_%s_big.png" % [out, el])
+		await wait(0.3)
+		_worst = 0.0
+		await wait(3.0)
+		print("3 s later (looped): ", _clip_state(page))
+		cost("first clip, running")
+		await key(KEY_LEFT)
+		await key(KEY_DOWN)
+		await wait(0.6)
+		print("keyboard left, down: ", _clip_state(page))
+		cost("another by keyboard")
+		var thumbs: Array = []
+		for b in page.card.find_children("*", "Button", true, false):
+			if b.focus_entered.get_connections().any(func(c): return c["callable"].get_method() == "_show_big"):
+				thumbs.append(b)
+		for b in thumbs:
+			await mouse(b.get_global_rect().get_center(), false)
+			await wait(1.3)
+			print("mouse over: ", _clip_state(page))
+			await wait(3.2)
+			cost("  start, run and loop")
+			await shot("%s/page_%s_clip%d.png" % [out, el, thumbs.find(b)])
+			await wait(0.3)          # (saving the picture is slow, not the page: leave it out)
+			_worst = 0.0
+			_sum = 0.0
+			_frames = 0
+		page.rows[page.ids.find(id)].grab_focus()
+		await wait(0.5)
+		print("left the pictures: ", _clip_state(page))
+		cost("after")
+		await pad(JOY_BUTTON_DPAD_RIGHT)
+		await pad(JOY_BUTTON_DPAD_RIGHT)
 		await pad(JOY_BUTTON_DPAD_LEFT)
 		await pad(JOY_BUTTON_DPAD_LEFT)
 		print("pad left twice: back on the row: ", get_viewport().gui_get_focus_owner() == page.rows[page.ids.find(id)], " still ", Settings.skin_of(el))

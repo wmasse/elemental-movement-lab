@@ -6,8 +6,10 @@ extends "res://scripts/dev/capture.gd"
 ##         --el=ice --skin=3 --out=<folder> [--only=figure,path,ult] [--cards] [--way=N]
 ##
 ##   --skin=N   place in the list: 0 normal, 1-2 dyes, 3-6 legendary, 7 mythic (skin_keeper.gd reads it)
-##   --only     sections: figure, move, then the element's own (see ABILITIES), ult
+##   --only     sections: figure, move, awake (the first second of the ultimate, close), then the element's own (see ABILITIES), ult
 ##   --cards    also write the page's pictures into assets/skins/<id>/card_<section>.png
+##   --clips    instead of all that: film every ability and the ultimate and write the page's moving
+##              pictures, assets/skins/<id>/clip_<section>.ogv (needs ffmpeg with libtheora; --only works)
 ##   --way=N    mythic parts and colourway, packed (worn.gd pack_parts)
 ## Pictures are <element><skin>_<section>_<n>.png: "p" from the player's own camera, "s" from the side.
 
@@ -43,8 +45,12 @@ func run() -> void:
 	player().set_element(el)
 	player().infinite_energy = true
 	await wait(1.0)
-	for s in ["figure", "move"] + SECTIONS[el] + ["ult"]:
-		if only.is_empty() or s in only:
+	if "--clips" in OS.get_cmdline_user_args():
+		await _all_clips()
+		finish()
+		return
+	for s in ["figure", "move", "awake"] + SECTIONS[el] + ["ult"]:
+		if (only.is_empty() and s != "awake") or s in only:
 			await reset()
 			aim_ahead = {"ramp": 7.0, "updraft": 9.0, "pillar": 2.5}.get(s, 0.0)
 			await call("_" + s)
@@ -147,6 +153,26 @@ func _figure() -> void:
 	_hud(true)
 
 
+## The start of the ultimate, close to the face and from the player's own camera.
+func _awake() -> void:
+	player().ult.charge = 100.0
+	hold(["move_forward"])
+	await wait(0.3)
+	await tap("ultimate", 0.05)
+	for i in range(1, 9):
+		await wait(0.14)
+		player_camera()
+		await snap("awake", "p%d" % i)
+		_hud(false)
+		var h: Vector3 = _head()
+		var fw: Vector3 = player().flat_forward() * (-1.0 if i < 6 else 1.0)
+		free_camera(h + fw * 2.0 + fw.cross(Vector3.UP) * 0.5 + Vector3.UP * 0.25, h, 40.0)
+		await snap("awake", "f%d" % i)
+		_hud(true)
+	player_camera()
+	hold(["move_forward"], false)
+
+
 func _move() -> void:
 	hold(["move_forward"])
 	await wait(0.9)
@@ -171,6 +197,196 @@ func both(section: String, n: int, right := 7.0, up := 2.2, ahead := 1.5, aim :=
 		await card(section)
 	_hud(true)
 	player_camera()
+
+
+# ------------------------------------------------------------------ moving pictures
+
+const CLIP := Vector2i(576, 384)      # multiples of 16: what Theora stores without waste
+const CLIP_FPS := 30
+const CLIP_Q := 4                     # 0..10
+const CLIP_JOIN := 0.25               # s: the end melts into the beginning, so that it loops
+## section -> seconds filmed, seconds of run-up before it, camera round the player [right, up, ahead,
+## what it looks at above the feet, lens], and true when the camera goes with the player; then how far
+## in front of the player it is aimed (for things that are built there), and a camera to swing in from
+## over the first 1.6 s. "<section>_<element>" goes before "<section>".
+const CLIPS := {
+	"path": [3.0, 0.8, [3.4, 1.7, 2.8, 0.9, 50.0], true], "dash": [1.8, 0.5, [3.3, 1.5, 1.4, 0.95, 50.0], true],
+	"wall": [2.2, 0.0, [6.5, 2.6, -2.6, 1.8, 52.0], false, 3.0], "sheet": [2.4, 0.0, [7.0, 5.0, -2.0, 0.0, 50.0], false, 4.0],
+	"jet": [2.6, 0.7, [4.2, 1.3, 1.8, 0.9, 50.0], true], "hover": [2.4, 0.3, [3.6, 1.0, 2.4, 0.9, 50.0], true],
+	"blast": [1.45, 0.0, [9.0, 2.6, 0.0, 1.9, 54.0], false, -0.6], "burn": [2.0, 0.5, [4.8, 1.6, 2.6, 0.9, 52.0], true],
+	"pillar": [2.2, 0.0, [7.5, 3.2, -0.5, 1.9, 52.0], false, 2.5], "ramp": [2.4, 0.0, [9.5, 4.2, -1.0, 1.4, 52.0], false, 6.0],
+	"slam": [2.0, 0.0, [7.5, 3.4, 3.0, 1.0, 54.0], true],
+	"jump": [1.8, 0.0, [4.6, 1.4, 1.6, 0.9, 52.0], true], "gust": [2.0, 0.3, [5.4, 1.6, 1.8, 1.0, 52.0], true],
+	"glide": [2.6, 0.9, [4.2, 1.2, 2.2, 0.9, 50.0], true], "updraft": [2.6, 0.0, [13.0, 5.0, -5.0, 4.5, 55.0], false, 9.0],
+	"swing": [2.6, 0.3, [6.0, 1.4, 2.2, 1.4, 54.0], true], "zip": [2.0, 0.1, [5.4, 1.4, 2.0, 1.3, 54.0], true],
+	"geyser": [2.2, 0.0, [6.0, 2.2, 1.6, 1.4, 54.0], true], "puddle": [2.4, 2.2, [6.0, 3.4, 1.0, 0.0, 52.0], false],
+	"ult": [3.8, 0.35, [4.4, 1.7, 4.6, 0.9, 54.0], true],
+	"ult_fire": [4.0, 0.35, [6.4, 2.4, 4.6, 1.0, 56.0], true],
+	"ult_ice": [3.8, 0.35, [1.7, 1.35, 3.3, 1.05, 52.0], true, 0.0, [1.3, 1.9, -2.6]],
+}
+
+
+func _all_clips() -> void:
+	get_window().size = CLIP * 2
+	await wait(0.2)
+	_hud(false)
+	var id: String = Skins.list(el)[skin]["id"]
+	var total := 0
+	for s in SECTIONS[el] + ["ult"]:
+		if only.is_empty() or s in only:
+			total += await _clip(s, id)
+	_hud(true)
+	print("CLIPS %s: %d KB in all. Now run --import, so that the project knows the files." % [id, total / 1024])
+
+
+func _clip(s: String, id: String) -> int:
+	var how: Array = CLIPS.get(s + "_" + el, CLIPS[s])
+	var n := int(how[0] * CLIP_FPS)
+	await reset()
+	var dir := "%s/clip_%s_%s" % [out, id, s]
+	DirAccess.make_dir_recursive_absolute(dir)
+	for f in DirAccess.get_files_at(dir):
+		DirAccess.remove_absolute(dir + "/" + f)
+	var c: Array = how[2]
+	var acting := [true]
+	var act := func():
+		await _clip_act(s, how[0] + how[1])
+		acting[0] = false
+	act.call()
+	var fwd: Vector3 = player().flat_forward()
+	var at: Vector3 = player().visual_position() + Vector3.DOWN * 0.9
+	var aim := Vector3.UP * float(c[3])
+	if how.size() > 4:
+		at += fwd * float(how[4])
+	var off: Vector3 = fwd.cross(Vector3.UP) * c[0] + Vector3.UP * c[1] + fwd * c[2]
+	var started := Engine.get_process_frames()
+	var every := 60 / CLIP_FPS
+	var got := 0
+	var flew := false
+	var landed := 0.0                 # the fire ultimate ends in an impact: stay there and step back
+	while got < n:
+		flew = flew or (s == "ult" and player().ult.is_active())
+		if el == "fire" and flew and not player().ult.is_active():
+			landed = minf(landed + 0.12, 1.0)
+			hold(["move_forward"], false)
+		elif how[3]:
+			at = player().visual_position() + Vector3.DOWN * 0.9
+		var k := Engine.get_process_frames() - started - int(how[1] * 60.0)
+		var from := off
+		if how.size() > 5:
+			# round the right side, not through the player
+			var q := smoothstep(0.45, 1.6, k / 60.0)
+			var a: Array = how[5]
+			from = fwd.cross(Vector3.UP) * (lerpf(a[0], c[0], q) + 1.6 * sin(q * PI)) + Vector3.UP * lerpf(a[1], c[1], q) + fwd * lerpf(a[2], c[2], q)
+		free_camera(at + from * (1.0 + 0.9 * landed), at + aim, c[4])
+		if k >= 0 and k % every == 0:
+			await RenderingServer.frame_post_draw
+			var img := get_viewport().get_texture().get_image()
+			img.resize(CLIP.x, CLIP.y, Image.INTERPOLATE_LANCZOS)
+			img.save_png("%s/%03d.png" % [dir, got])
+			got += 1
+		await get_tree().process_frame
+	while acting[0]:
+		await get_tree().process_frame
+	player_camera()
+	var to := ProjectSettings.globalize_path("res://assets/skins/%s/clip_%s.ogv" % [id, s])
+	var length: float = how[0]
+	var melt := "[0]split[a][b];[a]trim=start=%.3f,setpts=PTS-STARTPTS[x];[b]trim=end=%.3f,setpts=PTS-STARTPTS[y];[x][y]xfade=duration=%.3f:offset=%.3f,format=yuv420p" \
+		% [CLIP_JOIN, CLIP_JOIN, CLIP_JOIN, length - CLIP_JOIN * 2.0]
+	var said := []
+	var code := OS.execute("ffmpeg", ["-v", "error", "-y", "-framerate", str(CLIP_FPS), "-i", dir + "/%03d.png", "-filter_complex", melt,
+		"-c:v", "libtheora", "-q:v", str(CLIP_Q), "-g", "64", "-an", "-map_metadata", "-1", to], said, true)
+	if code != 0:
+		print("CLIP %s FAILED (is ffmpeg with libtheora installed?) %s" % [s, said])
+		return 0
+	var size := FileAccess.get_file_as_bytes(to).size()
+	print("CLIP %s %.2f s %d KB" % [s, length - CLIP_JOIN, size / 1024])
+	return size
+
+
+## What the player does while a clip is filmed; `length` includes the run-up.
+func _clip_act(s: String, length: float) -> void:
+	match s:
+		"path", "jet":
+			look(PI * 0.5, 0.32 if s == "jet" else 0.06)
+			hold(["ability_1", "move_forward"])
+			var t := 0.0
+			while t < length:
+				await get_tree().process_frame
+				t += get_process_delta_time()
+				look(PI * 0.5 + 0.35 * sin(t * 2.4), (0.30 if s == "jet" else 0.06) + 0.10 * sin(t * 1.9))
+		"dash", "burn":
+			hold(["move_forward"])
+			look(PI * 0.5, 0.12 if s == "burn" else -0.1)
+			await wait(0.75)
+			await tap("ability_3", 0.05)
+			await wait(length - 0.9)
+		"wall":
+			look(PI * 0.5, -0.05)
+			await wait(0.25)
+			await tap("ability_2", 0.05)
+			await wait(length - 0.4)
+		"sheet":
+			look(PI * 0.5, -0.35)
+			await wait(0.25)
+			await tap("ability_4", 0.05)
+			await wait(length - 0.4)
+		"hover":
+			hold(["jump"])
+			await wait(0.3)
+			hold(["jump"], false)
+			await wait(0.1)
+			hold(["jump"])
+			await wait(length - 0.5)
+		"blast":
+			look(PI * 0.5, -0.45)
+			await wait(0.3)
+			await tap("ability_2", 0.05)
+			await wait(length - 0.5)
+		"pillar", "ramp", "geyser", "puddle", "updraft":
+			look(PI * 0.5, {"pillar": -0.15, "ramp": -0.1, "geyser": -0.5, "puddle": -0.5, "updraft": -0.2}[s])
+			await wait(0.0 if s == "puddle" else 0.25)
+			await tap({"pillar": "ability_1", "ramp": "ability_2"}.get(s, "ability_3"), 0.05)
+			await wait(length - 0.4)
+		"slam":
+			teleport(ground(SPOT.x, SPOT.z, 9.0))
+			look(PI * 0.5, -0.4)
+			await wait(0.15)
+			await tap("ability_3", 0.05)
+			await wait(length - 0.3)
+		"jump":
+			await wait(0.2)
+			await tap("jump", 0.1)
+			await wait(0.3)
+			await tap("jump", 0.05)
+			await wait(length - 0.7)
+		"gust":
+			await tap("jump", 0.1)
+			await wait(0.35)
+			await tap("ability_1", 0.05)
+			await wait(length - 0.6)
+		"glide":
+			teleport(ground(SPOT.x, SPOT.z, 25.0))
+			hold(["ability_2", "move_forward"])
+			await wait(length)
+		"swing", "zip":
+			teleport(ground(SPOT.x, SPOT.z, 12.0 if s == "swing" else 1.0))
+			look(PI * 0.5, 0.5 if s == "swing" else 0.2)
+			hold(["ability_1" if s == "swing" else "ability_2"])
+			await wait(length)
+		"ult":
+			look(PI * 0.5, -0.12 if el != "fire" else 0.1)
+			player().ult.charge = 100.0
+			hold(["move_forward"])
+			await wait(0.45)
+			await tap("ultimate", 0.1)
+			if el == "ice":
+				hold(["ability_1"])
+			await wait(1.6)
+			if el == "fire":
+				look(PI * 0.5, -1.25)          # down, for the landing
+			await wait(length - 2.2)
+	hold(["ability_1", "ability_2", "move_forward", "jump"], false)
 
 
 # ------------------------------------------------------------------ ice

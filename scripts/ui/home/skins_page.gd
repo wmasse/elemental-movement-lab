@@ -6,7 +6,8 @@ extends Control
 ## Keyboard and controller: up / down walks the list and puts the skin on, right goes to the card,
 ## left comes back. Mouse: a click puts a skin on (passing over the list does not). Choosing a
 ## skin plays its intro; choosing it again plays it once more. A picture that has the focus (or
-## the mouse over it) is shown large.
+## the mouse over it) is shown large, and moves if the skin has a clip of it: a card_<name>.png with a
+## clip_<name>.ogv beside it. Only that one clip is loaded, and it goes when the picture does.
 
 const Skins = preload("res://scripts/skins/skins.gd")
 const Worn = preload("res://scripts/skins/worn.gd")
@@ -328,7 +329,32 @@ func _show_big(p: Array) -> void:
 	big = Control.new()
 	big.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(big)
-	_framed(big, p[1], Vector2(mid - w * 0.5, 190.0), Vector2(w, w * 2.0 / 3.0), 3.0)
+	_play(_framed(big, p[1], Vector2(mid - w * 0.5, 190.0), Vector2(w, w * 2.0 / 3.0), 3.0), clip_of(p[1]))
+
+
+## The moving version of a picture, or "" when the skin has none (yet).
+static func clip_of(path: String) -> String:
+	if not path.get_file().begins_with("card_"):
+		return ""
+	var clip := path.get_base_dir() + "/" + path.get_file().replace("card_", "clip_").get_basename() + ".ogv"
+	return clip if ResourceLoader.exists(clip) else ""
+
+
+## Runs over the still picture, which stays until the first frame is there.
+func _play(pic: TextureRect, clip: String) -> void:
+	if clip == "":
+		return
+	var v := VideoStreamPlayer.new()
+	v.stream = load(clip)
+	v.expand = true
+	v.loop = true
+	v.volume = 0.0
+	v.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.size = pic.size
+	pic.add_child(v)
+	pic.move_child(v, 0)          # under the frame
+	v.play()
 
 
 func _hide_big() -> void:
