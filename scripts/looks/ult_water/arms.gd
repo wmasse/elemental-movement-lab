@@ -331,6 +331,12 @@ func update(delta: float, look: Vector3, guard_centre: Vector3) -> void:
 		a.ov += (-k * a.o - damp * a.ov) * dt
 		a.o = (a.o + a.ov * dt).limit_length(length * 0.25)
 		var p2 := r2 + a.o
+		if a.mode == HOLD and length > 3.0:
+			# visual only: an arm bends round rock instead of cutting through it
+			var mid := root + chord * 0.5
+			var hit: Dictionary = p.ray(mid, p2 + (p2 - mid).normalized() * 0.6)
+			if not hit.is_empty():
+				p2 = hit.position + hit.normal * 0.7
 
 		var ref := c.cross(Vector3.UP)
 		if ref.length() < 0.05:

@@ -18,7 +18,7 @@ const HALF_HEIGHT := 0.9
 var gravity := 26.0
 var run_speed := 9.0
 var jump_speed := 9.5
-var ground_accel := 10.0
+var ground_accel := 14.0  # was 10: reaches 90% run speed in ~0.1 s instead of 0.15 s
 var ground_friction := 7.0
 var air_accel := 2.0
 var slide_friction := 0.25
@@ -30,9 +30,32 @@ var ice_carve := 5.0  # how fast your skating direction turns toward your input,
 var earth_speed := 15.0  # running on built earth (ramps, pillars) is faster than bare ground
 var mouse_sens := 0.0025
 
+# ---- momentum and steering at speed ----
+var jump_cut := 0.5          # letting go of Space early on a ground jump keeps this share of the rise (tap = short hop)
+var carry_friction := 1.4    # ground friction while you are faster than run speed and still pushing that way (normal is ground_friction)
+var carry_min_dot := 0.0     # how closely your input must match your travel for that (1 = exactly, 0 = up to sideways; pulling back always brakes)
+var land_grace := 0.1        # seconds of no ground friction after a fast landing: jump again inside it and lose nothing
+var air_steer := 36.0        # sideways pull (m/s^2) that turns your travel toward your input in the air, keeping speed
+var slide_steer := 24.0      # same while sliding (a slide is committed, so less)
+var ground_steer := 40.0     # same while running faster than run speed
+var steer_max_rate := 3.0    # never turn faster than this (rad/s), however slow you are
+var earth_lip_boost := 1.25  # running off the top of built earth multiplies the upward speed the slope gave you
+var steer_lock := 0.0        # kits set this (seconds) while they do their own steering: jet, swing, zip
+
+# ---- camera ----
+var cam_fov := 78.0          # field of view standing still
+var cam_fov_speed := 22.0    # extra field of view at cam_speed_ref and above
+var cam_speed_ref := 35.0    # speed (m/s) at which the speed effects are at full strength
+var cam_fov_rate := 4.0      # how fast the field of view eases (1/s); slow on purpose, a snap is uncomfortable
+var cam_arm := 5.5           # camera distance standing still (m)
+var cam_arm_speed := 1.3     # extra distance at full speed: the world opens up as you go faster
+var cam_y_follow := 9.0      # how fast the camera follows you vertically (1/s): hops do not bounce the view
+var cam_y_max_lag := 1.0     # ...but it never trails more than this (m)
+
 # ---- built-ground safety (a built piece must never bury, squash or shove you) ----
 var terminal_speed := 90.0   # nothing may move the body faster than this (m/s); a 130 m fall reaches ~80
 var build_carry_max := 1.2   # a piece growing under you lifts you with it when the lift is at most this (m)
+var build_exit_max := 2.6    # farthest the body is ever moved to get out of a built piece (m); if that is not enough the piece crumbles
 var build_skin := 0.12       # how deep a piece may overlap the body before it counts as "inside" (m)
 var rescue_ticks := 3        # ticks below the terrain / inside rock before you are popped back out
 
@@ -60,6 +83,12 @@ var pitch := -0.25
 var spawn := Vector3(0, 2, 0)
 var last_real := Vector3.ZERO
 var recent_up: Array[float] = []  # upward speed over the last few ticks, for ramp launches
+var jump_rising := false          # in the rising part of a ground jump (for the early-release cut)
+var cam_y := 0.0                  # smoothed camera height
+var cam_y_ok := false
+var net_tick := 0                 # counts ticks, to spread the costlier safety tests out
+var solid_ticks := 0              # ticks the body's core has overlapped solid map geometry
+var rock_hits := 0                # consecutive "inside rock" results
 var under_ticks := 0              # consecutive ticks spent below the terrain or inside rock
 var rescues := 0                  # times the safety net had to act (for tests)
 var _probe_shape: CapsuleShape3D  # slightly shrunk body shape for overlap tests
@@ -195,10 +224,18 @@ func _process(delta: float) -> void:
 		if puppet:
 			puppet.frame(delta)
 		return
-	pivot.global_position = visual_position() + Vector3(0, 0.7, 0)
+	# Camera: follows exactly sideways, a touch softer vertically; no roll, no bob, no shake.
+	var vp := visual_position() + Vector3(0, 0.7, 0)
+	if not cam_y_ok or absf(cam_y - vp.y) > 6.0:
+		cam_y = vp.y
+		cam_y_ok = true
+	cam_y = lerpf(cam_y, vp.y, minf(1.0, cam_y_follow * delta))
+	cam_y = clampf(cam_y, vp.y - cam_y_max_lag, vp.y + cam_y_max_lag)
+	pivot.global_position = Vector3(vp.x, cam_y, vp.z)
 	pivot.rotation = Vector3(pitch, yaw, 0)
-	var target_fov := 78.0 + clampf(velocity.length() / 35.0, 0.0, 1.0) * 22.0
-	cam.fov = lerpf(cam.fov, target_fov, minf(1.0, 6.0 * delta))
+	var fast := clampf(velocity.length() / cam_speed_ref, 0.0, 1.0)
+	cam.fov = lerpf(cam.fov, cam_fov + fast * cam_fov_speed, minf(1.0, cam_fov_rate * delta))
+	arm.spring_length = lerpf(arm.spring_length, cam_arm + fast * cam_arm_speed, minf(1.0, cam_fov_rate * delta))
 	el.frame(delta)
 	if character:
 		character.animate(delta, anim_state())
@@ -225,6 +262,7 @@ func _physics_process(delta: float) -> void:
 	jump_buffer -= delta
 	slide_cd -= delta
 	no_friction -= delta
+	steer_lock -= delta
 	var jump_pressed := Input.is_action_just_pressed("jump")
 	if jump_pressed:
 		jump_buffer = 0.12
@@ -259,11 +297,21 @@ func _physics_process(delta: float) -> void:
 			fr = 2.0
 			ac = 5.0
 			mx = 12.0
+		# Momentum carry: faster than this surface's top speed and still pushing that way,
+		# the ground lets the speed run out instead of grabbing it.
+		var carrying := not sliding and surface != "ice" and hv.length() > mx + 0.5 \
+				and wish_dir != Vector3.ZERO and wish_dir.dot(hv.normalized()) > carry_min_dot
+		if carrying:
+			fr = minf(fr, carry_friction)
 		if no_friction > 0.0:
 			fr = minf(fr, 0.3)
 		hv = _friction(hv, fr, delta)
+		if sliding:
+			hv = _steer(hv, slide_steer, delta)
+		elif carrying:
+			hv = _steer(hv, ground_steer, delta)
 		hv = _accelerate(hv, wish_dir, mx, ac, delta)
-		if surface == "ice" and not sliding and wish_dir != Vector3.ZERO:
+		if surface == "ice" and not sliding and wish_dir != Vector3.ZERO and steer_lock <= 0.0:
 			hv = hv.lerp(wish_dir * hv.length(), minf(1.0, ice_carve * delta))
 		if slope:
 			# Gravity pulls you along slopes when sliding or skating.
@@ -272,13 +320,22 @@ func _physics_process(delta: float) -> void:
 			hv += Vector3(down.x, 0, down.z) * gravity * delta
 	else:
 		sliding = false
+		if jump_rising:
+			# Variable jump height: only the plain ground jump, never a kit's launch.
+			if velocity.y <= 0.0 or velocity.y > jump_speed + 0.5:
+				jump_rising = false
+			elif not Input.is_action_pressed("jump"):
+				velocity.y *= jump_cut
+				jump_rising = false
 		velocity.y -= gravity * el.gravity_scale() * delta
+		hv = _steer(hv, air_steer, delta)
 		hv = _accelerate(hv, wish_dir, run_speed, air_accel, delta)
 	velocity.x = hv.x
 	velocity.z = hv.z
 
 	if jump_buffer > 0.0:
 		if coyote > 0.0:
+			jump_rising = velocity.y < jump_speed
 			velocity.y = maxf(velocity.y, jump_speed)
 			jump_buffer = 0.0
 			coyote = 0.0
@@ -304,12 +361,14 @@ func _physics_process(delta: float) -> void:
 		for u in recent_up:
 			ry = maxf(ry, u)
 		if ry > 1.0:
-			velocity.y = ry
+			velocity.y = ry * (earth_lip_boost if surface == "earth" else 1.0)
 	last_real = get_real_velocity()
 	recent_up.append(last_real.y if now_floor else 0.0)
 	if recent_up.size() > 5:
 		recent_up.pop_front()
 	if not on_floor and now_floor:
+		if Vector2(pre.x, pre.z).length() > run_speed + 2.0:
+			no_friction = maxf(no_friction, land_grace)
 		el.on_land(pre)
 
 	regen_wait -= delta
@@ -356,6 +415,20 @@ func _friction(v: Vector3, fr: float, delta: float) -> Vector3:
 		return Vector3.ZERO
 	var drop := maxf(sp, 3.0) * fr * delta
 	return v * (maxf(sp - drop, 0.0) / sp)
+
+
+## Turn the direction of travel toward the input without changing speed. `pull` is the
+## sideways acceleration available, so the faster you go the wider the turn. Below run speed
+## the ordinary acceleration already turns you; holding back brakes instead of U-turning.
+func _steer(v: Vector3, pull: float, delta: float) -> Vector3:
+	var sp := v.length()
+	if wish_dir == Vector3.ZERO or steer_lock > 0.0 or sp < run_speed:
+		return v
+	var ang := v.signed_angle_to(wish_dir, Vector3.UP)
+	if absf(ang) > 1.9:
+		return v
+	var step := minf(steer_max_rate, pull / sp) * delta
+	return v.rotated(Vector3.UP, clampf(ang, -step, step))
 
 
 ## Quake-style acceleration: never slows you down for already being fast,
@@ -557,40 +630,66 @@ func _leave_box(s: Node3D, sz: Vector3, excepted: Array) -> void:
 	var xf: Transform3D = s.global_transform
 	var inv := xf.affine_inverse()
 	var pos := global_position
-	var ignore: Array = excepted.duplicate()
-	# Candidate 1: straight up onto the box.
-	var top := _box_top(inv, xf, sz, pos)
-	var up_pos := Vector3(pos.x, top + HALF_HEIGHT + 0.02, pos.z)
-	var lift := up_pos.y - pos.y
-	if lift <= 0.0:
+	# 1. Carried: a small step straight up puts us on top of it (and of anything built on it).
+	var up = _free_above(pos, build_carry_max, excepted)
+	if up != null:
+		if up.y > pos.y:
+			_place(up)
 		return
-	if lift <= build_carry_max and _is_free(up_pos, ignore):
-		_place(up_pos)
-		return
-	# Candidates 2..5: out of the nearest side, horizontally.
+	# 2. Out of the nearest face, horizontally. A pillar growing out of a wall pushes with its
+	#    front face this way; one passing beside us nudges us off its side.
 	var l: Vector3 = inv * pos
 	var best := Vector3.ZERO
 	var best_d := INF
-	for ax in [0, 2]:
+	for ax in 3:
 		var axis: Vector3 = xf.basis[ax]
 		var flat := Vector3(axis.x, 0, axis.z)
 		if flat.length() < 0.3:
-			continue   # this side of the box faces up or down, not sideways
+			continue   # this face of the box looks up or down, not sideways
 		flat = flat.normalized()
 		for sgn in [1.0, -1.0]:
 			var d: float = (sz[ax] * 0.5 - sgn * l[ax]) / maxf(absf(axis.dot(flat)), 0.3) + 0.45
-			if d < best_d and d < 6.0:
+			if d < best_d and d <= build_exit_max:
 				var cand: Vector3 = pos + flat * sgn * d
-				if _is_free(cand, ignore):
+				if _is_free(cand, excepted):
 					best_d = d
 					best = cand
-	if best_d < INF and (best_d <= lift or not _is_free(up_pos, ignore)):
+	if best_d < INF:
 		_place(best)
-	elif _is_free(up_pos, ignore):
-		_place(up_pos)
+		return
+	# 3. Further up, if that is the only way out.
+	up = _free_above(pos, build_exit_max, excepted)
+	if up != null:
+		_place(up)
 	elif s.has_method("destroy"):
-		# Nowhere to go: this piece would trap the body, so it breaks instead.
+		# 4. Nowhere to go: this piece would trap the body, so it breaks instead.
 		s.destroy(false)
+
+
+## The lowest free standing spot straight above `pos` on top of the built boxes there, at most
+## `max_lift` higher; null when rock or a ceiling is in the way. Returns `pos` itself if already free.
+func _free_above(pos: Vector3, max_lift: float, excepted: Array):
+	var at := pos
+	for i in 6:
+		var blocked := false
+		var raise := at.y
+		for h in _overlaps(at):
+			var c = h.collider
+			if c == null or excepted.has(c) or c.get("dying"):
+				continue
+			var sz = c.get("size")
+			if not c.is_in_group("structure") or not (sz is Vector3) \
+					or not (c.get_child(0) is CollisionShape3D) or not (c.get_child(0).shape is BoxShape3D):
+				return null
+			blocked = true
+			var top := _box_top(c.global_transform.affine_inverse(), c.global_transform, sz, at)
+			raise = maxf(raise, top + HALF_HEIGHT + 0.02)
+		if not blocked:
+			return at
+		if raise <= at.y + 0.001 or raise - pos.y > max_lift:
+			return null
+		at = Vector3(pos.x, raise, pos.z)
+	return null
 
 
 ## World height of the top of an oriented box straight above/below `pos`.
@@ -636,37 +735,114 @@ func _safety_net(pos_before: Vector3) -> void:
 			global_position = pos_before
 			pos = pos_before
 			rescues += 1
-	# 2. The first surface straight above us is one seen from behind: we are under the ground
-	#    or inside rock. Give it a few ticks, then pop out on top of that surface.
+	# 2. Under the ground or inside solid rock: give it a few ticks, then go to the nearest
+	#    safe ground above.
+	net_tick += 1
+	if net_tick % 6 == 0:
+		# the sideways test costs up to eight rays, so it runs ten times a second
+		rock_hits = rock_hits + 1 if _inside_rock(pos) else 0
+	# Also: the core of the body overlapping a solid block of the map (a ruin stone, a beam)
+	# for a sixth of a second. Standing, sliding or squeezing past never does that.
+	var wedged := false
+	if net_tick % 2 == 0:
+		for h in _overlaps(pos):
+			if h.collider != null and not h.collider.is_in_group("structure"):
+				wedged = true
+		solid_ticks = solid_ticks + 2 if wedged else 0
+	if _below_surface(pos) or rock_hits >= 2:
+		under_ticks += 1
+	elif solid_ticks < 10:
+		under_ticks = 0
+		return
+	if under_ticks < rescue_ticks and solid_ticks < 10:
+		return
+	if OS.has_environment("PT_DEBUG"):
+		var names := []
+		for h in _overlaps(pos):
+			names.append(str(h.collider.name) if h.collider else "?")
+		print("   NET pos=", pos, " below=", _below_surface(pos), " rock=", rock_hits, " solid=", solid_ticks, " overl=", names, " spot=", _safe_spot_above(pos), " floor=", is_on_floor())
+	solid_ticks = 0
+	var spot = _safe_spot_above(pos)
+	under_ticks = 0
+	rock_hits = 0
+	rescues += 1
+	if spot == null:
+		respawn()
+		return
+	global_position = spot
+	velocity.y = maxf(velocity.y, 0.0)
+	reset_physics_interpolation()
+
+
+## Below the terrain (or inside a closed rock): the first surface straight above `pos` is one
+## seen from behind, and there is no ground facing up at us underneath.
+func _below_surface(pos: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
 	var up := PhysicsRayQueryParameters3D.create(pos, pos + Vector3.UP * 400.0, 1)
 	up.exclude = [get_rid()]
 	var back := space.intersect_ray(up)
 	if back.is_empty() or back.collider.is_in_group("structure"):
-		under_ticks = 0
-		return
+		return false
 	up.hit_back_faces = false
 	var front := space.intersect_ray(up)
 	if not front.is_empty() and front.position.y <= back.position.y + 0.05:
-		under_ticks = 0   # an ordinary ceiling: an arch, an overhang, a canyon chockstone
-		return
-	under_ticks += 1
-	if under_ticks < rescue_ticks:
-		return
-	var out: Vector3 = back.position
-	for i in 4:
-		# keep climbing while the spot above that surface is itself under another one
-		up.from = out + Vector3.UP * 0.1
-		up.hit_back_faces = true
-		var b2 := space.intersect_ray(up)
-		if b2.is_empty() or b2.collider.is_in_group("structure"):
+		return false   # an ordinary ceiling: an arch, an overhang, a canyon chockstone
+	# A rock shelf is a single sheet, and from underneath it looks just like the underside of
+	# the ground. The difference is below: under a shelf there is ground facing up at us,
+	# under the terrain there is nothing (or the inside of something).
+	var down := PhysicsRayQueryParameters3D.create(pos, pos + Vector3.DOWN * 400.0, 1)
+	down.exclude = [get_rid()]
+	var lo := space.intersect_ray(down)
+	while not lo.is_empty() and lo.collider.is_in_group("structure"):
+		down.exclude = down.exclude + [lo.rid]
+		lo = space.intersect_ray(down)
+	if lo.is_empty():
+		return true
+	down.hit_back_faces = false
+	var lo_front := space.intersect_ray(down)
+	return lo_front.is_empty() or lo_front.position.y < lo.position.y - 0.05
+
+
+## Inside a solid piece of the map: in at least three of the four horizontal directions the
+## first surface is one seen from behind. (Straight up is not enough: rocks have layers inside.)
+func _inside_rock(pos: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	var behind := 0
+	for dir in [Vector3.RIGHT, Vector3.LEFT, Vector3.FORWARD, Vector3.BACK]:
+		var q := PhysicsRayQueryParameters3D.create(pos, pos + dir * 400.0, 1)
+		q.exclude = [get_rid()]
+		var back := space.intersect_ray(q)
+		if back.is_empty() or back.collider.is_in_group("structure"):
+			continue
+		q.hit_back_faces = false
+		var front := space.intersect_ray(q)
+		if front.is_empty() or front.position.distance_to(pos) > back.position.distance_to(pos) + 0.05:
+			behind += 1   # the nearest surface this way is seen from behind
+	# Three of four is enough: rocks overlap, so from inside one you can see the face of another.
+	return behind >= 3
+
+
+## The lowest place straight above `pos` where the body can stand in the open; null if none.
+func _safe_spot_above(pos: Vector3):
+	var space := get_world_3d().direct_space_state
+	var tops: Array = []
+	var from_y := pos.y + 400.0
+	for i in 10:
+		var q := PhysicsRayQueryParameters3D.create(Vector3(pos.x, from_y, pos.z), Vector3(pos.x, pos.y - 0.5, pos.z), 1)
+		q.exclude = [get_rid()]
+		q.hit_back_faces = false
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
 			break
-		up.hit_back_faces = false
-		var f2 := space.intersect_ray(up)
-		if not f2.is_empty() and f2.position.y <= b2.position.y + 0.05:
+		if hit.normal.y > 0.5:
+			tops.append(hit.position)
+		from_y = hit.position.y - 0.05
+		if from_y <= pos.y - 0.5:
 			break
-		out = b2.position
-	global_position = out + Vector3.UP * (HALF_HEIGHT + 0.1)
-	velocity.y = maxf(velocity.y, 0.0)
-	under_ticks = 0
-	rescues += 1
-	reset_physics_interpolation()
+	for k in range(tops.size() - 1, -1, -1):
+		var spot: Vector3 = tops[k] + Vector3.UP * (HALF_HEIGHT + 0.1)
+		if _is_free(spot, []) and not _below_surface(spot) and not _inside_rock(spot):
+			return spot
+	if not tops.is_empty():
+		return tops[0] + Vector3.UP * (HALF_HEIGHT + 0.1)
+	return null

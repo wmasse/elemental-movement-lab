@@ -78,6 +78,8 @@ func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
 		hud._text(Vector2(lx, by + 11.5), "%s  %.1f" % [sys.title(), maxf(sys.time_left(), 0.0)], 13, paper, 0, 5.0)
 	elif ready:
 		hud._text(Vector2(lx, by + 11.5), "%s READY" % sys.title(), 13 + 2.0 * pop, paper, 0, 5.0, null, main_c.darkened(0.45))
+	elif sys.note != "" and Time.get_ticks_msec() - sys.note_stamp < 3000:
+		hud._text(Vector2(lx, by + 11.5), sys.note, 13, paper, 0, 5.0, null, main_c.darkened(0.45))
 	else:
 		hud._text(Vector2(lx, by + 11.5), "%d%%" % int(floor(sys.charge)), 13, paper, 0, 5.0)
 

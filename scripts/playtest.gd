@@ -37,6 +37,8 @@ var tr_shove := 0.0      # biggest one-tick position jump that velocity does not
 var tr_prev := Vector3.ZERO
 var tr_prev_ok := false
 var tr_prev_speed := 0.0
+var tr_place := 0.0      # biggest move the player's own built-ground safety code made in one tick (m)
+var tr_rescues := 0
 var debug := OS.has_environment("PT_DEBUG")
 
 
@@ -129,8 +131,13 @@ func _sample() -> void:
 	if tr_prev_ok:
 		var allowed := maxf(sp_now, tr_prev_speed) * DT * 1.5 + 0.6
 		var moved := gp.distance_to(tr_prev)
-		if moved > allowed:
+		var resc: int = int(p.get("rescues")) if p.get("rescues") != null else 0
+		if resc != tr_rescues:
+			# the body's own safety code moved it (carried up / stepped out of a built piece)
+			tr_place = maxf(tr_place, moved - maxf(sp_now, tr_prev_speed) * DT)
+		elif moved > allowed:
 			tr_shove = maxf(tr_shove, moved)
+		tr_rescues = resc
 	tr_prev = gp
 	tr_prev_ok = true
 	tr_prev_speed = sp_now
@@ -167,6 +174,7 @@ func begin(n: String) -> void:
 	tr_off_map = false
 	tr_under = 0
 	tr_shove = 0.0
+	tr_place = 0.0
 	tr_prev_ok = false
 
 
@@ -181,21 +189,53 @@ func ground_y(x: float, z: float) -> float:
 ## straight above it is one seen from behind.
 func under_map() -> bool:
 	var gp: Vector3 = p.global_position
-	if absf(gp.x) > 290.0 or absf(gp.z) > 290.0:
-		return false
 	if main.world == null:
 		return absf(gp.x) < 149.0 and absf(gp.z) < 149.0 and p.feet().y < -0.5
-	if p.feet().y < ground_y(gp.x, gp.z) - 0.6:
-		return true
+	return _under_at(gp)
+
+
+func _under_at(gp: Vector3) -> bool:
 	var space: PhysicsDirectSpaceState3D = p.get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(gp, gp + Vector3.UP * 300.0, 1)
 	q.exclude = [p.get_rid()]
 	var back := space.intersect_ray(q)
-	if back.is_empty() or back.collider.is_in_group("structure"):
-		return false
-	q.hit_back_faces = false
-	var front := space.intersect_ray(q)
-	return front.is_empty() or front.position.y > back.position.y + 0.05
+	if not back.is_empty() and not back.collider.is_in_group("structure"):
+		q.hit_back_faces = false
+		var front := space.intersect_ray(q)
+		if front.is_empty() or front.position.y > back.position.y + 0.05:
+			# a rock shelf seen from underneath looks the same; under a shelf there is ground
+			# facing up below us, under the terrain there is not
+			var dq := PhysicsRayQueryParameters3D.create(gp, gp + Vector3.DOWN * 400.0, 1)
+			dq.exclude = [p.get_rid()]
+			var lo := space.intersect_ray(dq)
+			while not lo.is_empty() and lo.collider.is_in_group("structure"):
+				dq.exclude = dq.exclude + [lo.rid]
+				lo = space.intersect_ray(dq)
+			if lo.is_empty():
+				return true
+			dq.hit_back_faces = false
+			var lof := space.intersect_ray(dq)
+			if lof.is_empty() or lof.position.y < lo.position.y - 0.05:
+				return true
+	return _in_rock_at(gp)
+
+
+## Inside solid rock: the first surface in at least three of four horizontal directions is seen from behind.
+func _in_rock_at(gp: Vector3) -> bool:
+	var space: PhysicsDirectSpaceState3D = p.get_world_3d().direct_space_state
+	var behind := 0
+	for dir in [Vector3.RIGHT, Vector3.LEFT, Vector3.FORWARD, Vector3.BACK]:
+		var q := PhysicsRayQueryParameters3D.create(gp, gp + dir * 400.0, 1)
+		q.exclude = [p.get_rid()]
+		var back := space.intersect_ray(q)
+		if back.is_empty() or back.collider.is_in_group("structure"):
+			continue
+		q.hit_back_faces = false
+		var front := space.intersect_ray(q)
+		if front.is_empty() or front.position.distance_to(gp) > back.position.distance_to(gp) + 0.05:
+			behind += 1   # the nearest surface this way is seen from behind
+	# Three of four is enough: rocks overlap, so from inside one you can see the face of another.
+	return behind >= 3
 
 
 func dbg(msg: String) -> void:
@@ -233,6 +273,8 @@ func out(d: Dictionary) -> void:
 		fl.append("UNDER_MAP(%d ticks)" % tr_under)
 	if tr_shove > 0.0:
 		fl.append("SHOVED(%.1f m in a tick)" % tr_shove)
+	if tr_place > 3.0:
+		fl.append("BIG_PLACE(%.1f m in a tick)" % tr_place)
 	var line := "%s | %s | %s | peak=%.1f" % [tag, sc, " ".join(parts), tr_max_speed]
 	if tr_off_map:
 		line += " | (left the 300 m floor: numbers after that point are void)"
@@ -784,13 +826,17 @@ func _ice_run(label: String, pitch: float, w: bool, infinite: bool, max_s: float
 		"hs_at_end": hs_end, "hs_0.5s_later": s05, "hs_1.5s_later": hspeed(), "energy": p.energy})
 
 
-func _ice_turn(label: String, deg_per_s: float, w: bool) -> void:
+func _ice_turn(label: String, deg_per_s: float, w: bool, dash := false) -> void:
 	await reset("ice", LANE, 0.0, true)
 	begin(label)
 	press("ability_1")
 	if w:
 		press("move_forward")
 	await tick(150)
+	if dash:
+		# skate dash just before the turn: enter it at about 30 m/s
+		pulse("ability_3", 2)
+		await tick(6)
 	var entry := hspeed()
 	var steps := int(90.0 / deg_per_s * 60.0)
 	var on_ice := 0
@@ -823,6 +869,12 @@ func _ice_turn(label: String, deg_per_s: float, w: bool) -> void:
 
 
 func _t_ice() -> void:
+	if "--ice-turns-only" in OS.get_cmdline_user_args():
+		for rate in [45.0, 90.0, 180.0]:
+			await _ice_turn("turn_90deg_at_%ddps_W" % int(rate), rate, true)
+			await _ice_turn("turn_90deg_at_%ddps_noW" % int(rate), rate, false)
+			await _ice_turn("turn_90deg_at_%ddps_W_dash30" % int(rate), rate, true, true)
+		return
 	await _ice_run("path_flat_noW_infinite", -0.25, false, true, 6.0)
 	await _ice_run("path_flat_W_infinite", -0.25, true, true, 6.0)
 	await _ice_run("path_flat_W_one_bar", -0.25, true, false, 30.0)
@@ -932,6 +984,9 @@ func _t_ice() -> void:
 	for rate in [45.0, 90.0, 180.0]:
 		await _ice_turn("turn_90deg_at_%ddps_W" % int(rate), rate, true)
 		await _ice_turn("turn_90deg_at_%ddps_noW" % int(rate), rate, false)
+		await _ice_turn("turn_90deg_at_%ddps_W_dash30" % int(rate), rate, true, true)
+	if "--ice-turns-only" in OS.get_cmdline_user_args():
+		return
 
 	# rink sheet from a run
 	await reset("ice", LANE)
@@ -1303,7 +1358,82 @@ func _fire_jet(label: String, pitch: float, w: bool) -> void:
 		"bar_full_after": full * DT, "dist_when_back_to_run_speed": stop_d})
 
 
+## Fire's known ways to get more speed than intended. Each prints the top speed reached.
+func _fire_exploits() -> void:
+	# (1) tapping the jet: every re-ignition used to give the full ignition kick for one tick of fuel
+	for gap in [1, 3, 8]:
+		await reset("fire", LANE)
+		begin("jet_tap_every_%d_ticks_3s" % (gap + 1))
+		p.pitch = 0.0
+		var e0: float = p.energy
+		var top := 0.0
+		for i in 180:
+			if i % (gap + 1) == 0:
+				press("ability_1")
+			else:
+				release("ability_1")
+			await tick()
+			top = maxf(top, p.velocity.length())
+		release("ability_1")
+		out({"top_speed": top, "energy_used": e0 - p.energy, "dist": p.global_position.distance_to(LANE)})
+	# (2) afterburner stacking: burn, then blast behind you, then jet, all in the same direction
+	for combo in ["burn_only", "burn_then_jet", "burn_blast_back", "burn_blast_jet", "slidehop_burn_blast_jet"]:
+		await reset("fire", LANE, 0.0, true)
+		begin("stack_" + combo)
+		p.pitch = 0.0
+		var top := 0.0
+		if combo.begins_with("slidehop"):
+			press("move_forward")
+			await tick(40)
+			press("slide")
+			press("jump")
+			await tick(60)
+			release("slide")
+			release("jump")
+		pulse("ability_3", 2)
+		await tick(3)
+		if combo.contains("jet"):
+			press("ability_1")
+		for i in 150:
+			if combo.contains("blast") and i % 31 == 10:
+				# look back and down, blast, look forward again: the classic rocket boost
+				var y0: float = p.yaw
+				p.yaw = y0 + PI
+				p.pitch = -0.5
+				pulse("ability_2", 2)
+				await tick(2)
+				p.yaw = y0
+				p.pitch = 0.0
+			if i % 55 == 54:
+				pulse("ability_3", 2)
+			await tick()
+			top = maxf(top, p.velocity.length())
+		release_all()
+		out({"top_speed": top})
+	# (3) flipping the aim 180 degrees while jetting: the thrust used to swing over the top
+	for start_pitch in [0.0, 0.3]:
+		await reset("fire", LANE + Vector3(0, 30, 0), 0.0, true)
+		begin("jet_aim_flip_180_pitch_%.1f" % start_pitch)
+		p.pitch = start_pitch
+		press("ability_1")
+		await tick(60)
+		var y_before: float = p.global_position.y
+		var vy_peak := -99.0
+		var vy_low := 99.0
+		p.yaw += PI
+		for i in 90:
+			await tick()
+			vy_peak = maxf(vy_peak, p.velocity.y)
+			vy_low = minf(vy_low, p.velocity.y)
+		release("ability_1")
+		out({"vy_peak_during_turn": vy_peak, "vy_low_during_turn": vy_low, "height_change": p.global_position.y - y_before,
+			"hs_after": p.hv().length()})
+
+
 func _t_fire() -> void:
+	await _fire_exploits()
+	if "--fire-exploits-only" in OS.get_cmdline_user_args():
+		return
 	await _fire_jet("jet_level_ground", 0.0, false)
 	await _fire_jet("jet_level_ground_W", 0.0, true)
 	await _fire_jet("jet_pitch_0.3", 0.3, false)
@@ -1714,7 +1844,75 @@ func _water_circuit(label: String, infinite: bool, secs: float) -> void:
 		"ground_pct": 100.0 * ground / steps, "dry_bar_pct": 100.0 * dry / steps, "max_height": hmax, "energy": p.energy})
 
 
+## Zip up to a high ledge and see where it ends; then the same with a geyser the moment it ends.
+## Target: the top edge of the grey-box tower at (30,-30), or on a real map the highest thing
+## found near the start.
+func _water_zip_top() -> void:
+	var from := Vector3(10, 0.95, -10)
+	var target := Vector3(27.0, 29.0, -28.5)
+	var top_y := 29.0
+	if main.world != null:
+		# survey: tallest top within 60 m of the spawn, stand 28 m away from it on the ground
+		var best := -1e9
+		var sp: Vector3 = p.spawn
+		for ix in range(-12, 13):
+			for iz in range(-12, 13):
+				var t := _top_hit(sp.x + ix * 5.0, sp.z + iz * 5.0)
+				if not t.is_empty() and t.normal.y > 0.7 and t.position.y > best:
+					best = t.position.y
+					target = t.position
+		top_y = best
+		var back: Vector3 = sp - target
+		back.y = 0.0
+		back = back.normalized()
+		var stand := _top_hit(target.x + back.x * 28.0, target.z + back.z * 28.0)
+		from = (stand.position if not stand.is_empty() else sp) + Vector3(0, 0.95, 0)
+		# aim just below the lip on the near side
+		var lip: Dictionary = p.ray(from + Vector3.UP * (top_y - from.y - 0.8), target + Vector3.DOWN * 0.8)
+		if not lip.is_empty():
+			target = lip.position
+	for mode in ["hold", "hold_W", "hold_then_geyser", "hold_then_jump"]:
+		await reset("water", from, 0.0)
+		begin("zip_to_top_" + mode)
+		look_at_point(target)
+		await tick(8)
+		look_at_point(target)
+		var a: Vector3 = p.global_position
+		press("ability_2")
+		if mode == "hold_W":
+			press("move_forward")
+		await tick(2)
+		var attached := _wmode() == 2
+		var an := _wanchor()
+		var n := 0
+		while n < 600 and _wmode() == 2:
+			await tick()
+			n += 1
+		var end_pos: Vector3 = p.global_position
+		var v_exit: Vector3 = p.velocity
+		var e_exit: float = p.energy
+		release("ability_2")
+		if mode == "hold_then_geyser":
+			pulse("ability_3", 2)
+		if mode == "hold_then_jump":
+			pulse("jump", 3)
+		var hm: float = p.feet().y
+		var vy_max := -99.0
+		for i in 240:
+			await tick()
+			hm = maxf(hm, p.feet().y)
+			vy_max = maxf(vy_max, p.velocity.y)
+		out({"attached": attached, "anchor": an, "anchor_below_top": top_y - an.y, "zip_time": n * DT,
+			"short_of_anchor": end_pos.distance_to(an), "end_feet_below_top": top_y - (end_pos.y - 0.9),
+			"exit_v": v_exit, "energy_at_exit": e_exit, "vy_max_after": vy_max,
+			"apex_above_end": hm - (end_pos.y - 0.9), "max_feet_vs_top": hm - top_y,
+			"on_top": p.is_on_floor() and p.feet().y > top_y - 0.5})
+
+
 func _t_water() -> void:
+	if "--water-zip-only" in OS.get_cmdline_user_args():
+		await _water_zip_top()
+		return
 	if p.el == null or p.ELEMENT_SCRIPTS["water"].new().get("mode") == null:
 		print("PT | water | kit has no 'mode' variable any more: swing/zip tests cannot read its state")
 	await _water_attach_grid()
@@ -1753,6 +1951,8 @@ func _t_water() -> void:
 
 	await _water_circuit("tower_circuit_aimed_one_bar_25s", false, 25.0)
 	await _water_circuit("tower_circuit_aimed_infinite_25s", true, 25.0)
+
+	await _water_zip_top()
 
 	# zip to the top edge of the tower at (30,-30) from the ground
 	for w in ["none", "W", "S_after_pop"]:
@@ -2061,7 +2261,15 @@ var b_site := Vector3.ZERO
 var b_rescues0 := 0   # player.rescues when the case began: how often the safety code had to act
 
 ## Standing spots for whichever map is loaded: name -> [position, yaw that faces the nearest wall].
+## The grey box has a fixed table; real maps are surveyed with rays, so any map works:
+##   flat      level ground near the spawn          slope     walkable incline (12-38 degrees)
+##   wall      beside a near-vertical rock face     overhang  ground with a ceiling 2.5-9 m above
+##   edge      2 m from a drop of 12 m or more      slot      walls close on two opposite sides
+var _site_cache := {}
+
 func _sites() -> Dictionary:
+	if not _site_cache.is_empty():
+		return _site_cache
 	var d := {}
 	if main.world == null:
 		d["flat"] = [Vector3(0, 0.95, 6), 0.0]
@@ -2069,24 +2277,96 @@ func _sites() -> Dictionary:
 		d["wall"] = [Vector3(30, 0.95, -25.6), 0.0]
 		d["overhang"] = [Vector3(48, 0.95, 0), 0.0]
 		d["slot"] = [Vector3(-65, 0.95, 50), PI * 0.5]
+		_site_cache = d
 		return d
-	var w = main.world
-	d["flat"] = [_on_ground(0, 20), 0.0]
-	var dp: Vector3 = w.dune_point(60.0) if w.has_method("dune_point") else Vector3(100, 0, -70)
-	d["slope"] = [_on_ground(dp.x - 6.0, dp.z), PI * 0.5]
-	# rock wall: the side of the slot canyon; overhang: under the rim of a floating island
-	var slot := _on_ground(-100, 18)
-	var hit: Dictionary = p.ray(slot, slot + Vector3(40, 0, 0))
-	var wall_pos := slot
-	if not hit.is_empty():
-		wall_pos = hit.position - Vector3(1.3, 0, 0)
-	d["wall"] = [wall_pos, -PI * 0.5]
-	d["slot"] = [slot, -PI * 0.5]
-	var isl := Vector3(-95.7, 10.8, -100.6)
-	if w.get("_islands") != null and w._islands.size() > 8:
-		isl = w._islands[8]
-	d["overhang"] = [_on_ground(isl.x + 4.0, isl.z), 0.0]
+	var sp: Vector3 = p.spawn
+	# survey points: rings around the spawn first, so sites are as close to the start as the map allows
+	var pts: Array = []
+	for r in [8.0, 20.0, 34.0, 50.0, 68.0, 88.0, 110.0, 132.0]:
+		var n := int(maxf(8.0, r * 0.7))
+		for k in n:
+			var a: float = TAU * k / n + r * 0.13
+			pts.append(Vector2(sp.x + cos(a) * r, sp.z + sin(a) * r))
+	for q in pts:
+		var top := _top_hit(q.x, q.y)
+		if top.is_empty():
+			continue
+		var g: Vector3 = top.position
+		var nrm: Vector3 = top.normal
+		var stand := g + Vector3(0, 0.95, 0)
+		if not d.has("flat") and nrm.y > 0.998 and _clear_around(stand, 5.0):
+			d["flat"] = [stand, 0.0]
+		if not d.has("slope") and nrm.y > 0.79 and nrm.y < 0.975 and _clear_around(stand, 3.0):
+			d["slope"] = [stand, atan2(nrm.x, nrm.z)]   # faces uphill
+		# walls: a near-vertical face 1.2-5 m away at body height
+		var walls := []
+		for k in 8:
+			var a := TAU * k / 8.0
+			var dir := Vector3(cos(a), 0, sin(a))
+			var h: Dictionary = p.ray(stand, stand + dir * 5.0)
+			if not h.is_empty() and absf(h.normal.y) < 0.35 and stand.distance_to(h.position) > 1.2:
+				walls.append([k, h.position, dir])
+		if not walls.is_empty() and nrm.y > 0.9:
+			var w0: Array = walls[0]
+			var dir0: Vector3 = w0[2]
+			if not d.has("wall"):
+				d["wall"] = [Vector3(w0[1]) - dir0 * 1.3, atan2(-dir0.x, -dir0.z)]
+			if not d.has("slot"):
+				for w1 in walls:
+					if (int(w1[0]) + 4) % 8 == int(w0[0]):
+						d["slot"] = [stand, atan2(-dir0.x, -dir0.z)]
+		# overhang: something solid 2.5-9 m above a place you can stand, found below the top surface
+		if not d.has("overhang"):
+			var q2 := PhysicsRayQueryParameters3D.create(g + Vector3.DOWN * 0.3, g + Vector3.DOWN * 40.0, 1)
+			q2.hit_back_faces = false
+			var space: PhysicsDirectSpaceState3D = p.get_world_3d().direct_space_state
+			var low := space.intersect_ray(q2)
+			if not low.is_empty() and low.normal.y > 0.9:
+				var lp: Vector3 = low.position + Vector3(0, 0.95, 0)
+				var ceil: Dictionary = p.ray(lp, lp + Vector3.UP * 9.0)
+				if not ceil.is_empty() and ceil.position.y - low.position.y > 2.5 and not _under_at(lp):
+					d["overhang"] = [lp, 0.0]
+		# edge: ground here, a drop of 12 m or more (or nothing at all) a few metres further out
+		if not d.has("edge") and nrm.y > 0.9:
+			for k in 8:
+				var a := TAU * k / 8.0
+				var dir := Vector3(cos(a), 0, sin(a))
+				var far := _top_hit(g.x + dir.x * 6.0, g.z + dir.z * 6.0)
+				if far.is_empty() or far.position.y < g.y - 12.0:
+					# walk the gap in: stand 2 m before the last solid metre
+					var last := 0.0
+					for m in 12:
+						var t := _top_hit(g.x + dir.x * m * 0.5, g.z + dir.z * m * 0.5)
+						if t.is_empty() or t.position.y < g.y - 3.0:
+							break
+						last = m * 0.5
+					var e := g + dir * maxf(last - 2.0, 0.0)
+					var et := _top_hit(e.x, e.z)
+					if not et.is_empty():
+						d["edge"] = [et.position + Vector3(0, 0.95, 0), atan2(-dir.x, -dir.z)]
+					break
+	if not d.has("flat"):
+		d["flat"] = [sp, 0.0]
+	_site_cache = d
+	for k in d:
+		print("PT | builds | site | ", k, " pos=", _fmt(d[k][0]), " yaw=", _fmt(float(d[k][1])))
 	return d
+
+
+## Topmost solid surface under (x, z), ignoring built pieces. Empty when there is none.
+func _top_hit(x: float, z: float) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(Vector3(x, 400.0, z), Vector3(x, -120.0, z), 1)
+	q.hit_back_faces = false
+	q.exclude = [p.get_rid()]
+	return p.get_world_3d().direct_space_state.intersect_ray(q)
+
+
+func _clear_around(pos: Vector3, r: float) -> bool:
+	for k in 8:
+		var a := TAU * k / 8.0
+		if not p.ray(pos, pos + Vector3(cos(a), 0, sin(a)) * r).is_empty():
+			return false
+	return p.ray(pos, pos + Vector3.UP * 30.0).is_empty()
 
 
 func _on_ground(x: float, z: float) -> Vector3:
@@ -2094,7 +2374,7 @@ func _on_ground(x: float, z: float) -> Vector3:
 
 
 func _b_begin(label: String, el: String, site: String, infinite := true, yaw_off := 0.0) -> void:
-	var s: Array = _sites()[site]
+	var s: Array = _sites().get(site, _sites()["flat"])
 	b_site = s[0]
 	await reset(el, s[0], s[1] + yaw_off, infinite, 25)
 	begin("%s@%s" % [label, site])
@@ -2115,7 +2395,11 @@ func _b_end(extra := {}) -> void:
 		best = maxf(best, a.distance_to(p.global_position))
 		if best > 3.0:
 			break
-	var d := {"under": tr_under, "shove": tr_shove, "embed": tr_max_embed, "free": best,
+	if best < 1.0 and debug:
+		for s in p.structures_root.get_children():
+			if s is Node3D and s.global_position.distance_to(p.global_position) < 6.0:
+				print("   dbg wedged near: ", s.get("kind"), " rel=", s.global_position - p.global_position, " dying=", s.get("dying"), " floor=", p.is_on_floor(), " surf=", p.surface)
+	var d := {"under": tr_under, "shove": tr_shove, "placed": tr_place, "embed": tr_max_embed, "free": best,
 		"feet_above_ground": p.feet().y - ground_y(p.global_position.x, p.global_position.z),
 		"rescues": int(p.get("rescues")) - b_rescues0 if p.get("rescues") != null else -1}
 	d.merge(extra)
@@ -2420,15 +2704,185 @@ func _b_respawn() -> void:
 			"dist_from_spawn": p.global_position.distance_to(p.spawn)})
 
 
+## Someone else's build (online, it simply appears in your world and rises): no launch, no
+## collision exception, nothing from your own kit to help. Only the body's own safety code.
+func _b_foreign(site: String) -> void:
+	var FxS = load("res://scripts/fx.gd")
+	var root = p.structures_root
+	for how in ["stand", "run", "slide", "air"]:
+		for kind in ["pillar_under", "pillar_under_edge", "pillar_side", "pillar_from_above", "ramp_through",
+				"ice_wall_on", "ice_board_on", "ice_board_tilted", "pillar_x3_stack"]:
+			await _b_begin("foreign_%s_%s" % [kind, how], "air", site)
+			if how != "stand":
+				press("move_forward")
+				await tick(25)
+			if how == "slide":
+				press("slide")
+				await tick(6)
+			if how == "air":
+				press("jump")
+				await tick(10)
+			var c: Vector3 = p.global_position
+			var ft: Vector3 = p.feet()
+			var fwd: Vector3 = p.flat_forward()
+			var side: Vector3 = fwd.cross(Vector3.UP)
+			match kind:
+				"pillar_under", "pillar_under_edge", "pillar_x3_stack":
+					var n := 3 if kind == "pillar_x3_stack" else 1
+					for i in n:
+						var off: Vector3 = side * (1.45 if kind == "pillar_under_edge" else 0.0) + fwd * (p.hv().length() * 0.1)
+						var b: Vector3 = p.feet() + off
+						var st = FxS.box_structure(root, Transform3D(Basis.IDENTITY, b + Vector3.DOWN * 3.0),
+							Vector3(3.2, 6.0, 3.2), "earth", 150.0, -1.0, "pillar")
+						FxS.rise(st, b + Vector3.UP * 3.0, 0.22)
+						if n > 1:
+							await tick(8)
+				"pillar_side":
+					var bs: Basis = FxS.basis_from_up(side)
+					var st = FxS.box_structure(root, Transform3D(bs, c - side * 7.0),
+						Vector3(3.2, 6.0, 3.2), "earth", 150.0, -1.0, "pillar")
+					FxS.rise(st, c - side * 1.0, 0.22)
+				"pillar_from_above":
+					var bs: Basis = FxS.basis_from_up(Vector3.DOWN)
+					var st = FxS.box_structure(root, Transform3D(bs, c + Vector3.UP * 9.0),
+						Vector3(3.2, 6.0, 3.2), "earth", 150.0, -1.0, "pillar")
+					FxS.rise(st, ft + Vector3.UP * 3.0, 0.22)
+				"ramp_through":
+					var bs := Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.RIGHT, deg_to_rad(24.0))
+					var st = FxS.box_structure(root, Transform3D(bs, c + fwd * 1.0 + Vector3.DOWN * 3.0),
+						Vector3(4.5, 0.6, 10.0), "earth", 150.0, -1.0, "ramp")
+					FxS.rise(st, c + fwd * 1.0, 0.18)
+				"ice_wall_on":
+					FxS.box_structure(root, Transform3D(Basis.looking_at(fwd, Vector3.UP), c + Vector3.UP * 1.5),
+						Vector3(7.0, 5.0, 0.8), "ice", 1.0, 6.0, "wall")
+				"ice_board_on":
+					FxS.box_structure(root, Transform3D(Basis.looking_at(fwd, Vector3.UP), c),
+						Vector3(4.0, 0.3, 2.4), "ice", 1.0, 9.0, "path")
+				"ice_board_tilted":
+					var bs := Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.RIGHT, 0.45)
+					FxS.box_structure(root, Transform3D(bs, c + Vector3.UP * 0.3), Vector3(4.0, 0.3, 2.4), "ice", 1.0, 9.0, "path")
+			await tick(90)
+			await _b_end()
+
+
+## Whole-map check of the ground itself: drop the body onto a grid of points, and bury it
+## under each one to see the safety net bring it back. Works on any map.
+func _b_drops() -> void:
+	await reset("air", p.spawn)
+	begin("map_drops_and_burials")
+	var tested := 0
+	var void_pts := 0
+	var bad_drop := []
+	var bad_bury := []
+	var step := 30.0
+	if "--drops-fine" in OS.get_cmdline_user_args():
+		step = 12.0
+	var x := -150.0
+	while x <= 150.0:
+		var z := -150.0
+		while z <= 150.0:
+			var top := _top_hit(x, z)
+			if top.is_empty() or top.normal.y < 0.5:
+				void_pts += 1
+				z += step
+				continue
+			tested += 1
+			var g: Vector3 = top.position
+			# (a) drop from 6 m above: must come to rest on top, never below
+			teleport(g + Vector3(0, 6.95, 0))
+			var under := 0
+			for i in 100:
+				await tick()
+				if under_map():
+					under += 1
+			# a steep spot can slide the body away; only judge "below" by the under-map test
+			if under > 0:
+				bad_drop.append("(%.0f,%.0f) under %d ticks, feet %.1f vs top %.1f" % [x, z, under, p.feet().y, g.y])
+			# (b) buried 2.5 m under the surface: must be back above it within half a second
+			teleport(g + Vector3(0, -2.5, 0))
+			await tick(40)
+			if under_map():
+				bad_bury.append("(%.0f,%.0f) still under: feet %.1f vs top %.1f" % [x, z, p.feet().y, g.y])
+			elif absf(p.global_position.x - x) < 1.5 and absf(p.global_position.z - z) < 1.5 and p.feet().y < g.y - 0.4:
+				# Below the top but not flagged: either open air under a bridge or ledge (fine), or
+				# a sealed pocket the tests cannot see. Tell them apart by trying to get away.
+				var far := 0.0
+				var start: Vector3 = p.global_position
+				for k in 4:
+					p.yaw = k * PI * 0.5
+					press("move_forward")
+					for i in 90:
+						if i % 30 == 0:
+							pulse("jump", 12)
+						await tick()
+					release("move_forward")
+					far = maxf(far, start.distance_to(p.global_position))
+					if far > 8.0:
+						break
+				if far <= 8.0:
+					bad_bury.append("(%.0f,%.0f) sealed in: feet %.1f vs top %.1f, got %.1f m away" % [x, z, start.y - 0.9, g.y, far])
+			# (c) thrown hard at the ground from just above: must not punch through
+			teleport(g + Vector3(0, 2.0, 0))
+			p.velocity = Vector3(12, -88, 5)
+			under = 0
+			for i in 40:
+				await tick()
+				if under_map():
+					under += 1
+			if under > 0:
+				bad_drop.append("(%.0f,%.0f) punched through at 88 m/s" % [x, z])
+			z += step
+		x += step
+	teleport(p.spawn)
+	await tick(5)
+	tr_under = 0
+	tr_shove = 0.0
+	if not bad_drop.is_empty():
+		all_flags.append("builds/%s: %d drops ended under the map" % [sc, bad_drop.size()])
+	if not bad_bury.is_empty():
+		all_flags.append("builds/%s: %d burials not rescued" % [sc, bad_bury.size()])
+	out({"points": tested, "no_ground": void_pts, "drops_under": bad_drop.size(), "burials_not_rescued": bad_bury.size(),
+		"first_bad": (bad_drop + bad_bury).slice(0, 6)})
+
+
+## Options: --builds-parts=drops,respawn,foreign,kits,fuzz (default: all)
+##          --builds-site=<flat|slope|wall|edge|overhang|slot>   --builds-quick (one fuzz seed)
+##          --builds-fuzz-els=earth,ice (default: all five)
+## Older switches still work: --builds-drops-only, --builds-foreign-only, --builds-fuzz-only.
 func _t_builds() -> void:
+	var args := OS.get_cmdline_user_args()
+	var parts := ["drops", "respawn", "foreign", "kits", "fuzz"]
+	var fuzz_els := ["earth", "ice", "water", "fire", "air"]
 	var sites: Array = _sites().keys()
-	await _b_respawn()
-	var quick := "--builds-quick" in OS.get_cmdline_user_args()
-	for site in sites:
-		await _b_earth(site)
-		await _b_ice(site)
-		await _b_water(site)
-	for site in sites:
-		for el in ["earth", "ice", "water", "fire", "air"]:
-			for sd in ([1] if quick else [1, 2, 3]):
-				await _b_fuzz(el, site, 20.0, sd)
+	var quick := "--builds-quick" in args
+	for a in args:
+		if a.begins_with("--builds-parts="):
+			parts = Array(a.substr(15).split(","))
+		if a.begins_with("--builds-fuzz-els="):
+			fuzz_els = Array(a.substr(18).split(","))
+		if a.begins_with("--builds-site="):
+			sites = [a.substr(14)]
+	if "--builds-drops-only" in args:
+		parts = ["drops"]
+	if "--builds-foreign-only" in args:
+		parts = ["foreign"]
+	if "--builds-fuzz-only" in args:
+		parts = ["fuzz"]
+		fuzz_els = ["earth", "ice"]
+	if "drops" in parts:
+		await _b_drops()
+	if "respawn" in parts:
+		await _b_respawn()
+	if "foreign" in parts:
+		for site in sites:
+			await _b_foreign(site)
+	if "kits" in parts:
+		for site in sites:
+			await _b_earth(site)
+			await _b_ice(site)
+			await _b_water(site)
+	if "fuzz" in parts:
+		for site in sites:
+			for el in fuzz_els:
+				for sd in ([1] if quick else [1, 2, 3]):
+					await _b_fuzz(el, site, 20.0, sd)

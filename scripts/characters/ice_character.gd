@@ -5,11 +5,17 @@ extends Node3D
 ## Personality: precise, economical, never wastes a motion. One hand stays folded behind her
 ## back like a fencer's; the frosted hand does all the work.
 ##
-## The model (assets/characters/ice/ice.glb, built by tools/ice_character_build.py) is a
-## segmented figure: one rigid mesh per body part with its origin at the joint. Everything
-## here is procedural: poses are sets of IK targets and joint angles that are blended by
-## smoothed weights, legs and arms are solved with two-bone IK, and the coat tails are
-## driven by damped springs so they stream and lag behind the motion.
+## The model (assets/characters/ice/ice.glb, built by tools/ice_character_build.py) is one
+## skinned mesh on one skeleton (the earlier stack of rigid parts is kept next to it as
+## ice_rigid_backup.glb). Nothing is baked. Every frame this script
+##   1. blends hand-written poses (idle, run, air, skate, slide, plus the lunge, hockey stop,
+##      cast flick and Whiteout tuck layered on top) by smoothed weights. A pose is a set of
+##      IK targets and joint angles, not bone rotations, so blends stay natural;
+##   2. solves legs and arms with two-bone IK and the trunk with forward kinematics, in rig
+##      space (origin on the ground between the feet, -Z forward, +X right);
+##   3. drives each coat tail, a chain of four bones, with damped springs so the cloth
+##      streams, lags and settles behind the motion and never cuts through the thighs;
+##   4. writes the result to the Skeleton3D.
 
 const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
@@ -20,14 +26,17 @@ const GLB := "res://assets/characters/ice/ice.glb"
 # rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
 const PELVIS := Vector3(0, 1.0, 0)
 const TORSO_OFF := Vector3(0, 0.09, 0)        # pelvis -> waist joint
-const HIP_OFF := Vector3(0.086, -0.025, 0)     # pelvis -> right hip
-const SHOULDER_OFF := Vector3(0.2, 0.365, 0)   # waist joint -> right shoulder
+const SHOULDER_OFF := Vector3(0.2, 0.365, 0)   # waist joint -> right shoulder (rest pose)
+const CHEST_OFF := Vector3(0, 0.21, 0)         # waist joint -> chest joint
 const THIGH := 0.43
 const SHIN := 0.41
 const UPPER := 0.27
 const FORE := 0.25
 const ANKLE := 0.135                           # ankle height when the blade is flat on the ground
 const TAILS := ["FR", "FL", "BR", "BL"]
+const TAIL_LINKS := 4
+const BODY := ["pelvis", "spine", "chest", "head", "arm_u_R", "arm_l_R", "hand_R", "arm_u_L", "arm_l_L", "hand_L",
+	"leg_u_R", "leg_l_R", "foot_R", "blade_R", "leg_u_L", "leg_l_L", "foot_L", "blade_L"]
 const TAIL_N := {
 	"FR": Vector3(0.3, 0, -0.95), "FL": Vector3(-0.3, 0, -0.95),
 	"BR": Vector3(0.5, 0, 0.87), "BL": Vector3(-0.5, 0, 0.87),
@@ -38,8 +47,22 @@ const TAIL_N := {
 
 var player
 var rig: Node3D
-var n := {}             # part name -> Node3D
+var skel: Skeleton3D
 var ok := false
+
+# skeleton, all in rig space
+var bi := {}                            # bone name -> index
+var order := PackedInt32Array()         # bone indices, parents first
+var bparent := PackedInt32Array()
+var brest: Array[Basis] = []            # rest orientation of the bone
+var boff: Array[Vector3] = []           # joint position relative to the parent's joint, at rest
+var L: Array[Basis] = []                # this frame: rotation relative to the parent (model axes)
+var N: Array[Transform3D] = []          # this frame: joint frame (rest = identity basis at the joint)
+var G: Array[Transform3D] = []          # this frame: bone pose
+var bscale := {}                        # bone index -> scale along the model axes
+var ix := {}                            # "R"/"L" -> {part -> bone index}
+var tail_ix := {}                       # tail name -> [bone index per link]
+var skel_inv := Transform3D.IDENTITY    # rig space -> skeleton space
 
 # animation state
 var t := 0.0
@@ -51,6 +74,12 @@ var trail := 0.0         # casting arm forward
 var guard := 0.0         # hockey-stop pose after the wall
 var dash := 0.0          # lunge after the skate dash
 var cast := 0.0          # flick after the sheet
+var guard_t := 9.0       # seconds since each of those fired
+var dash_t := 9.0
+var cast_t := 9.0
+var tuck := 0.0          # Whiteout: deep full-speed tuck
+var tuck_speed := 0.0
+var turn := 0.0          # -1..1, how hard she is carving (+ = left)
 var guard_side := 1.0
 var last_since := 99.0
 var last_target := Vector3.ZERO
@@ -68,7 +97,7 @@ var was_floor := true
 var floor_n := Vector3.UP
 var blade := 0.0
 var head_yaw := 0.0
-var tail_a := {}         # per tail: [theta, theta_vel, theta2, theta2_vel, sway, sway_vel]
+var tail_a := {}         # per tail: [angle, velocity] per link, then [sway, sway velocity]
 var thigh_dir := {"R": Vector3.DOWN, "L": Vector3.DOWN}
 
 
@@ -88,35 +117,107 @@ func setup(p) -> void:
 	var model: Node3D = _load_glb(GLB)
 	if model == null:
 		push_warning("ice character: could not load " + GLB)
+		_fallback()
 		return
 	rig.add_child(model)
+	var found := model.find_children("*", "Skeleton3D", true, false)
+	if found.is_empty():
+		push_warning("ice character: no skeleton in " + GLB)
+		_fallback()
+		return
+	skel = found[0]
+	for a in model.find_children("*", "AnimationPlayer", true, false):
+		a.queue_free()
 	Style.restyle(model)
 	_materials(model)
 	Figure.apply(model, FIGURE)
-	for name: String in ["pelvis", "torso", "head", "arm_u_R", "arm_l_R", "hand_R", "arm_u_L", "arm_l_L", "hand_L",
-			"leg_u_R", "leg_l_R", "foot_R", "blade_R", "leg_u_L", "leg_l_L", "foot_L", "blade_L"]:
-		n[name] = model.find_child(name, true, false)
-		if n[name] == null:
-			push_warning("ice character: missing part " + name)
-			return
+	if not _read_skeleton():
+		_fallback()
+		return
 	for k: String in TAILS:
-		for s in 2:
-			var nm := "tail_%s_%d" % [k, s]
-			n[nm] = model.find_child(nm, true, false)
-			if n[nm] == null:
-				push_warning("ice character: missing part " + nm)
-				return
-		tail_a[k] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+		var st := []
+		st.resize(TAIL_LINKS * 2 + 2)
+		st.fill(0.0)
+		tail_a[k] = st
 	ok = true
 	animate(0.016, {"velocity": Vector3.ZERO, "on_floor": true, "surface": "ground", "mode": "",
 		"since_cast": 99.0, "target": Vector3.ZERO, "aim": Vector3.FORWARD, "wish_dir": Vector3.ZERO,
 		"sliding": false, "air_time": 0.0})
 
 
+## Something is wrong with the model file: show a stand-in instead of an invisible player.
+func _fallback() -> void:
+	var mi := MeshInstance3D.new()
+	var cm := CapsuleMesh.new()
+	cm.radius = 0.3
+	cm.height = 1.8
+	mi.mesh = cm
+	mi.material_override = Style.wash(Color(0.1, 0.13, 0.31))
+	add_child(mi)
+
+
+func _read_skeleton() -> bool:
+	var count := skel.get_bone_count()
+	var to_rig := Transform3D.IDENTITY
+	if skel.is_inside_tree() and rig.is_inside_tree():
+		to_rig = rig.global_transform.affine_inverse() * skel.global_transform
+	skel_inv = to_rig.affine_inverse()
+	bparent.resize(count)
+	brest.resize(count)
+	boff.resize(count)
+	L.resize(count)
+	N.resize(count)
+	G.resize(count)
+	var joint: Array[Vector3] = []
+	joint.resize(count)
+	var depth := []
+	for i in count:
+		bi[skel.get_bone_name(i)] = i
+		bparent[i] = skel.get_bone_parent(i)
+		var r: Transform3D = to_rig * skel.get_bone_global_rest(i)
+		brest[i] = r.basis.orthonormalized()
+		joint[i] = r.origin
+		L[i] = Basis.IDENTITY
+		N[i] = Transform3D(Basis.IDENTITY, r.origin)
+		G[i] = Transform3D(brest[i], r.origin)
+		var d := 0
+		var q := bparent[i]
+		while q >= 0:
+			d += 1
+			q = skel.get_bone_parent(q)
+		depth.append([d, i])
+	depth.sort()
+	order.resize(count)
+	for k in count:
+		order[k] = depth[k][1]
+	for i in count:
+		boff[i] = joint[i] - joint[bparent[i]] if bparent[i] >= 0 else joint[i]
+	var need: Array = BODY.duplicate()
+	for k: String in TAILS:
+		for s in TAIL_LINKS:
+			need.append("tail_%s_%d" % [k, s])
+	for nm: String in need:
+		if not bi.has(nm):
+			push_warning("ice character: missing bone " + nm)
+			return false
+	for side: String in ["R", "L"]:
+		var d := {}
+		for part: String in ["arm_u", "arm_l", "hand", "leg_u", "leg_l", "foot", "blade"]:
+			d[part] = bi[part + "_" + side]
+		ix[side] = d
+	for k: String in TAILS:
+		var links := []
+		for s in TAIL_LINKS:
+			links.append(bi["tail_%s_%d" % [k, s]])
+		tail_ix[k] = links
+	return true
+
+
 ## The washes follow the mesh (the body moves), ice parts get a cold rim, the mint parts glow.
 func _materials(model: Node) -> void:
 	for node in model.find_children("*", "MeshInstance3D", true, false):
 		var mi: MeshInstance3D = node
+		mi.extra_cull_margin = 2.5     # the bounds are the rest pose; she lunges and leans out of them
 		if mi.mesh == null:
 			continue
 		for i in mi.mesh.get_surface_count():
@@ -140,8 +241,8 @@ func _materials(model: Node) -> void:
 func hand_position() -> Vector3:
 	if not ok:
 		return global_position + Vector3.UP * 0.4
-	var h: Node3D = n["hand_R"]
-	return h.global_transform * Vector3(0, -0.07, 0)
+	var h: Transform3D = N[bi["hand_R"]]
+	return rig.global_transform * (h * Vector3(0, -0.07, 0))
 
 
 # ------------------------------------------------------------------ poses
@@ -278,14 +379,16 @@ func _skate_key(s: float) -> Array:
 func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	var p := _base()
 	var depth := smoothstep(0.5, 9.0, speed)             # how low she sits
+	depth = lerpf(depth, 1.0, tuck) + 0.3 * tuck           # Whiteout: lower than she ever cruises
 	var a := skate_phase * TAU
-	var st := push * (0.35 + 0.65 * depth)
+	var st := lerpf(push * (0.35 + 0.65 * minf(depth, 1.0)), 1.0, tuck)
 	var kr := _skate_key(fposmod(skate_phase, 1.0))
 	var kl := _skate_key(fposmod(skate_phase + 0.5, 1.0))
 	var glide_r := Vector3(0.105, 0, -0.07)
 	var glide_l := Vector3(-0.105, 0, 0.05)
-	var fr := glide_r.lerp(Vector3(kr[0], kr[1], kr[2]), st)
-	var fl := glide_l.lerp(Vector3(-kl[0], kl[1], kl[2]), st)
+	var reach := 1.0 + 0.16 * tuck                         # longer push in the tuck
+	var fr := glide_r.lerp(Vector3(kr[0] * reach, kr[1], kr[2]), st)
+	var fl := glide_l.lerp(Vector3(-kl[0] * reach, kl[1], kl[2]), st)
 	p["fr"] = fr + Vector3(0, ANKLE, 0)
 	p["fl"] = fl + Vector3(0, ANKLE, 0)
 	p["frr"] = Vector3(kr[4] * st, -kr[3] * st, 0)
@@ -294,7 +397,7 @@ func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	p["pp"] = Vector3(sway, lerpf(-0.07, -0.205, depth) + cos(a * 2.0) * 0.015 * st, lerpf(0.0, 0.07, depth))
 	p["pr"] = Vector3(lerpf(-0.12, -0.56, depth), sin(a) * 0.13 * st, -sin(a + 0.25) * 0.09 * st)
 	p["cr"] = Vector3(lerpf(-0.08, -0.42, depth), -sin(a) * 0.2 * st, sin(a + 0.25) * 0.05 * st)
-	p["hr"] = Vector3(lerpf(0.15, 0.78, depth), sin(a) * 0.05 * st, 0)
+	p["hr"] = Vector3(lerpf(0.15, 0.78, depth), sin(a) * 0.05 * st - turn * 0.3, 0)
 	p["kr"] = Vector3(0.04, 0, -1)
 	p["kl"] = Vector3(-0.04, 0, -1)
 	# both hands folded on the back when cruising (long-track style)
@@ -304,9 +407,36 @@ func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	# laying the path: the frosted hand reaches out ahead and low, following the aim
 	var pit := clampf(aim.y, -0.6, 0.6)
 	var fwd := _reach(p, 1.0, Vector3(0.07, -0.16 + pit * 0.3, -0.5).normalized() * 0.49)
-	p["ar"] = back_r.lerp(fwd, trail)
-	p["er"] = Vector3(1, -0.3, 0.6).lerp(Vector3(0.9, -0.6, 0.2), trail)
-	p["arr"] = Vector3(0.3, 0, 0).lerp(Vector3(0.35, 0, 1.3), trail)
+	var tr := trail * (1.0 - tuck)
+	p["ar"] = back_r.lerp(fwd, tr)
+	p["er"] = Vector3(1, -0.3, 0.6).lerp(Vector3(0.9, -0.6, 0.2), tr)
+	p["arr"] = Vector3(0.3, 0, 0).lerp(Vector3(0.35, 0, 1.3), tr)
+	if tuck > 0.001:
+		# sprint: the frosted arm swings like a pendulum across the body, in time with the
+		# strokes (forward as the right leg pushes), while the other hand stays on her back
+		var sw := sin(a + 2.2)
+		var e := sw * 0.5 + 0.5
+		e = e * e * (3.0 - 2.0 * e)
+		var front := _reach(p, 1.0, Vector3(-0.17, -0.27, -0.36))
+		var rear := _reach(p, 1.0, Vector3(0.13, 0.10, 0.44))
+		var low := _reach(p, 1.0, Vector3(0.1, -0.46, 0.04))
+		var q0 := rear.lerp(low, e)
+		var q1 := low.lerp(front, e)
+		p["ar"] = (p["ar"] as Vector3).lerp(q0.lerp(q1, e), tuck)
+		p["er"] = (p["er"] as Vector3).lerp(Vector3(0.9, 0.1, 0.8).lerp(Vector3(0.9, -0.5, 0.5), e), tuck)
+		p["arr"] = (p["arr"] as Vector3).lerp(Vector3(0.25, 0, 0.2), tuck)
+	# carving: the inside hand drops toward the ice, the way a short-track skater rides a corner
+	var carve := smoothstep(0.22, 0.85, absf(turn))
+	if carve > 0.001:
+		if turn > 0.0:
+			p["al"] = (p["al"] as Vector3).lerp(_reach(p, -1.0, Vector3(-0.27, -0.42, -0.16)), carve)
+			p["el"] = (p["el"] as Vector3).lerp(Vector3(-1, 0.1, 0.5), carve)
+			p["alr"] = (p["alr"] as Vector3).lerp(Vector3(0.1, 0, 0), carve)
+		else:
+			var c2 := carve * (1.0 - 0.75 * tr)
+			p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, Vector3(0.27, -0.42, -0.16)), c2)
+			p["er"] = (p["er"] as Vector3).lerp(Vector3(1, 0.1, 0.5), c2)
+			p["arr"] = (p["arr"] as Vector3).lerp(Vector3(0.1, 0, 0), c2)
 	return p
 
 
@@ -447,25 +577,32 @@ func animate(delta: float, state: Dictionary) -> void:
 	var lv := gb.inverse() * vel            # velocity in the character's frame
 
 	# ---- which instant ability just fired?
+	guard_t += dt
+	dash_t += dt
+	cast_t += dt
 	if since < last_since - 0.05 or (since < 0.1 and last_since > 0.5):
 		if target.distance_to(last_target) > 0.01:
 			var to := target - global_position
 			if Vector2(to.x, to.z).length() < 7.0 and to.y > -0.6:
-				guard = 1.0
+				guard_t = 0.0
 				guard_side = 1.0
 			else:
-				cast = 1.0
+				cast_t = 0.0
 				cast_dir = (gb.inverse() * to).normalized()
 		else:
-			dash = 1.0
+			dash_t = 0.0
 		last_target = target
 	last_since = since
-	guard = _approach(guard, 1.0 if since < 0.35 and guard > 0.01 else 0.0, 7.0 if since < 0.35 else 5.0, dt)
-	dash = _approach(dash, 1.0 if since < 0.28 and dash > 0.01 else 0.0, 6.0, dt)
-	cast = _approach(cast, 1.0 if since < 0.22 and cast > 0.01 else 0.0, 7.0, dt)
+	# snap in over a few frames (never in one: that reads as a pop), ease out slowly
+	guard = _approach(guard, 1.0 if guard_t < 0.40 else 0.0, 20.0 if guard_t < 0.40 else 5.0, dt)
+	dash = _approach(dash, 1.0 if dash_t < 0.30 else 0.0, 22.0 if dash_t < 0.30 else 5.5, dt)
+	cast = _approach(cast, 1.0 if cast_t < 0.26 else 0.0, 24.0 if cast_t < 0.26 else 7.0, dt)
+	var whiteout: bool = state.get("ult_whiteout", false)
+	tuck_speed = _approach(tuck_speed, float(state.get("ult_whiteout_speed", 0.0)) if whiteout else 0.0, 6.0, dt)
+	tuck = _approach(tuck, (0.55 + 0.45 * tuck_speed) if whiteout and on_floor else 0.0, 4.5, dt)
 
 	# ---- base weights
-	var skating := trailing or (on_floor and surface == "ice")
+	var skating := trailing or (on_floor and (surface == "ice" or whiteout))
 	var tw := {"idle": 0.0, "run": 0.0, "air": 0.0, "skate": 0.0, "slide": 0.0}
 	if sliding and on_floor:
 		tw["slide"] = 1.0
@@ -487,13 +624,13 @@ func animate(delta: float, state: Dictionary) -> void:
 	for k in w:
 		w[k] /= maxf(sum, 0.001)
 
-	push = _approach(push, 1.0 if (trailing or wish != Vector3.ZERO) else 0.0, 3.5, dt)
+	push = _approach(push, 1.0 if (trailing or whiteout or wish != Vector3.ZERO) else 0.0, 3.5, dt)
 	trail = _approach(trail, 1.0 if trailing else 0.0, 8.0, dt)
 	blade = _approach(blade, 1.0 if skating else 0.0, 6.0, dt)
 
 	# ---- phases
 	run_phase = fposmod(run_phase + dt * clampf(0.75 + speed * 0.135, 0.0, 2.5), 1.0)
-	skate_phase = fposmod(skate_phase + dt * (0.5 + 0.3 * clampf(speed / 20.0, 0.0, 1.0)) * (0.4 + 0.6 * push), 1.0)
+	skate_phase = fposmod(skate_phase + dt * (0.5 + 0.3 * clampf(speed / 20.0, 0.0, 1.0)) * (0.4 + 0.6 * push) * (1.0 + 0.45 * tuck), 1.0)
 
 	# ---- pose
 	var acc := {}
@@ -527,13 +664,16 @@ func animate(delta: float, state: Dictionary) -> void:
 	var bs := _spring(bank, bank_v, bank_t, 1.6, 0.75, dt)
 	bank = bs.x
 	bank_v = bs.y
+	turn = clampf(bank / 0.42, -1.0, 1.0) * w["skate"]
 	var acc_f := clampf((lv.z - prev_vel.z) / dt, -60.0, 60.0)      # negative = speeding up
 	var ls := _spring(lean, lean_v, clampf(acc_f * 0.006, -0.22, 0.22) * grounded, 2.2, 0.6, dt)
 	lean = ls.x
 	lean_v = ls.y
 	prev_vel = lv
 	if on_floor and not was_floor and vel.y < 1.0:
-		squash_v -= clampf(-prev_fall, 0.0, 22.0) * 0.11
+		squash_v -= clampf(-prev_fall, 0.0, 22.0) * 0.11      # landing: sink, then spring back
+	elif was_floor and not on_floor and vel.y > 2.0:
+		squash_v += 0.7                                        # take-off: stretch up out of the crouch
 	was_floor = on_floor
 	prev_fall = vel.y if not on_floor else prev_fall
 	var ss := _spring(squash, squash_v, 0.0, 2.6, 0.5, dt)
@@ -555,53 +695,83 @@ func animate(delta: float, state: Dictionary) -> void:
 	# ---- skeleton
 	var pb := Basis.from_euler(p["pr"])
 	var ppos: Vector3 = PELVIS + p["pp"] + Vector3(0, squash, 0)
-	var pelvis: Node3D = n["pelvis"]
-	pelvis.transform = Transform3D(pb, ppos)
 	var cb := Basis.from_euler(p["cr"])
-	(n["torso"] as Node3D).basis = cb
+	# the bend of the trunk is shared by two joints, so the coat curves instead of hinging
+	var half := Basis(Quaternion.IDENTITY.slerp(cb.get_rotation_quaternion(), 0.5))
+	var i_spine: int = bi["spine"]
+	var i_chest: int = bi["chest"]
+	L[i_spine] = half
+	L[i_chest] = half
 	# the head keeps an eye on where the camera aims
 	var la := gb.inverse() * aim
 	var yaw_t := clampf(atan2(-la.x, -la.z), -1.0, 1.0) * (0.55 if speed < 3.0 else 0.25)
 	head_yaw = _approach(head_yaw, yaw_t, 6.0, dt)
 	var hrv: Vector3 = p["hr"]
-	(n["head"] as Node3D).basis = Basis.from_euler(hrv + Vector3(0, head_yaw - rgv.y * 0.0, 0))
+	L[bi["head"]] = Basis.from_euler(hrv + Vector3(0, head_yaw, 0))
 
 	var gt := pb * cb
-	var tpos := ppos + pb * TORSO_OFF
+	var sb := pb * half
+	var sp_o: Vector3 = ppos + pb * boff[i_spine]
+	var ch_o: Vector3 = sp_o + sb * boff[i_chest]
 	for side: String in ["R", "L"]:
 		var sg := 1.0 if side == "R" else -1.0
 		var lo: String = side.to_lower()
+		var b: Dictionary = ix[side]
 		# leg
-		var hip := ppos + pb * Vector3(HIP_OFF.x * sg, HIP_OFF.y, 0)
+		var hip: Vector3 = ppos + pb * boff[b["leg_u"]]
 		var ft: Vector3 = p["f" + lo]
 		ft.y = maxf(ft.y, ANKLE)
 		var ik := _ik(hip, ft, p["k" + lo], THIGH, SHIN, false)
 		var g1: Basis = ik[0]
 		var thigh_local := pb.inverse() * g1
-		(n["leg_u_" + side] as Node3D).basis = thigh_local
-		(n["leg_l_" + side] as Node3D).basis = ik[1]
+		L[b["leg_u"]] = thigh_local
+		L[b["leg_l"]] = ik[1]
 		var fe: Vector3 = p["f" + lo + "r"]
 		var fb := Basis(Vector3.UP, fe.y) * Basis(Vector3.RIGHT, fe.x)
-		(n["foot_" + side] as Node3D).basis = (g1 * (ik[1] as Basis)).inverse() * fb
-		(n["blade_" + side] as Node3D).scale = Vector3(1, lerpf(0.75, 1.0, blade), lerpf(0.66, 1.0, blade))
+		L[b["foot"]] = (g1 * (ik[1] as Basis)).inverse() * fb
+		bscale[b["blade"]] = Vector3(1, lerpf(0.75, 1.0, blade), lerpf(0.66, 1.0, blade))
 		thigh_dir[side] = thigh_local * Vector3.DOWN
-		# arm
-		var sh := tpos + gt * Vector3(SHOULDER_OFF.x * sg, SHOULDER_OFF.y, 0)
-		var ht: Vector3 = tpos + gt * (p["a" + lo] as Vector3)
+		# arm: targets are given in the frame of a rigid torso hinged at the waist; map them
+		# onto the real, curved one (low points ride the waist, high points the chest)
+		var sh: Vector3 = ch_o + gt * boff[b["arm_u"]]
+		var av: Vector3 = p["a" + lo]
+		var ht: Vector3 = (sp_o + sb * av).lerp(ch_o + gt * (av - CHEST_OFF), smoothstep(0.1, 0.32, av.y))
 		var ika := _ik(sh, ht, gt * (p["e" + lo] as Vector3), UPPER, FORE, true)
-		(n["arm_u_" + side] as Node3D).basis = gt.inverse() * (ika[0] as Basis)
-		(n["arm_l_" + side] as Node3D).basis = ika[1]
+		L[b["arm_u"]] = gt.inverse() * (ika[0] as Basis)
+		L[b["arm_l"]] = ika[1]
 		var he: Vector3 = p["a" + lo + "r"]
-		(n["hand_" + side] as Node3D).basis = Basis.from_euler(Vector3(he.x, he.z * sg, he.y * sg))
+		L[b["hand"]] = Basis.from_euler(Vector3(he.x, he.z * sg, he.y * sg))
 
 	_tails(dt, pb, lv, speed)
+	_write(Transform3D(pb, ppos))
+
+
+## Forward kinematics over the whole skeleton, then hand the poses to the Skeleton3D.
+func _write(root: Transform3D) -> void:
+	for i in order:
+		var pa := bparent[i]
+		if pa < 0:
+			N[i] = root
+		else:
+			var pn: Transform3D = N[pa]
+			N[i] = Transform3D(pn.basis * L[i], pn.origin + pn.basis * boff[i])
+		G[i] = Transform3D(N[i].basis * brest[i], N[i].origin)
+		var loc: Transform3D = (skel_inv * G[i]) if pa < 0 else (G[pa].affine_inverse() * G[i])
+		skel.set_bone_pose_position(i, loc.origin)
+		skel.set_bone_pose_rotation(i, loc.basis.get_rotation_quaternion())
+	for i: int in bscale:
+		# scale along the model axes, expressed along the bone's own (axis-aligned) rest axes
+		var m: Basis = brest[i].inverse() * Basis.from_scale(bscale[i]) * brest[i]
+		skel.set_bone_pose_scale(i, Vector3(absf(m.x.x), absf(m.y.y), absf(m.z.z)))
 
 
 var prev_fall := 0.0
 
 
-## Coat tails: each panel is a two-link pendulum on damped springs, blown back by the
-## airflow, and never allowed to pass through the thigh in front of it.
+## Coat tails: each panel is a four-link chain on damped springs. The root link is blown back
+## by the airflow and is never allowed to pass through the thigh in front of it; each link
+## after that chases the same pull a little later and a little more loosely than the one
+## above, so a change of speed travels down the cloth as a wave and the hem arrives last.
 func _tails(dt: float, pb: Basis, lv: Vector3, speed: float) -> void:
 	var world_to_pelvis := (rig.basis * pb).inverse()
 	var wind := -lv * 0.085
@@ -612,6 +782,7 @@ func _tails(dt: float, pb: Basis, lv: Vector3, speed: float) -> void:
 		var nv: Vector3 = (TAIL_N[k] as Vector3).normalized()
 		var axis := nv.cross(Vector3.UP).normalized()
 		var st: Array = tail_a[k]
+		var links: Array = tail_ix[k]
 		var want := atan2(pull.dot(nv), -pull.y)
 		var side: String = "R" if k.ends_with("R") else "L"
 		var td: Vector3 = thigh_dir[side]
@@ -622,23 +793,36 @@ func _tails(dt: float, pb: Basis, lv: Vector3, speed: float) -> void:
 			# the other leg can kick back into a rear tail too
 			var od: Vector3 = thigh_dir["L" if side == "R" else "R"]
 			lo = maxf(lo, (atan2(od.dot(nv), -od.y) - 0.25))
-		var tgt: float = clampf(want, lo, 2.1)
+		var tgt: float = clampf(want, lo, 1.75)
 		var s1 := _spring(st[0], st[1], tgt, 2.3, 0.5, dt)
 		st[0] = s1.x
 		st[1] = s1.y
 		if st[0] < lo:
 			st[0] = lo
 			st[1] = maxf(st[1], 0.0)
-		var flut := sin(t * (8.0 + mag * 2.0) + float(TAILS.find(k)) * 1.9) * 0.10 * minf(mag, 1.5)
-		var t2: float = clampf((want - st[0]) * 0.7, -0.5, 0.9) + flut + (0.22 * minf(mag, 1.6) if not front else 0.0)
-		if front:
-			t2 = maxf(t2, -0.15)
-		var s2 := _spring(st[2], st[3], t2, 1.7, 0.4, dt)
-		st[2] = clampf(s2.x, -0.7, 1.3)
-		st[3] = s2.y
+		var cum: float = st[0]
+		var swing: float = st[1]       # how fast the cloth above this link is turning
+		var ph := float(TAILS.find(k)) * 1.9
+		for j in range(1, TAIL_LINKS):
+			var f := float(j) / float(TAIL_LINKS - 1)
+			# cloth hangs: the further down, the more of gravity and the less of the wind it keeps
+			var hang := want * (1.0 - 0.22 * f) - (0.10 * f if front else 0.0)
+			var flut := sin(t * (7.0 + mag * 2.0) + ph - f * 2.4) * (0.04 + 0.07 * f) * minf(mag, 1.6)
+			# inertia: when the cloth above whips round, this link is left behind for a moment
+			var tj: float = clampf((hang - cum) * 0.75, -0.55, 0.6) + flut - clampf(swing * 0.05, -0.45, 0.45)
+			if front:
+				tj = maxf(tj, -0.12 - 0.1 * f)       # do not fold back into the shin
+			elif j == TAIL_LINKS - 1:
+				tj += 0.16 * minf(mag, 1.6)          # the hem kicks up in the slipstream
+			var sj := _spring(st[j * 2], st[j * 2 + 1], tj, 2.0 - 0.55 * f, 0.42 - 0.08 * f, dt)
+			st[j * 2] = clampf(sj.x, -0.7, 0.95)
+			st[j * 2 + 1] = sj.y
+			cum += st[j * 2]
+			swing += st[j * 2 + 1]
+			L[links[j]] = Basis(axis, st[j * 2])
 		var sw_t := clampf(atan2(pull.dot(axis), -pull.y) * 0.5, -0.45, 0.45)
-		var s3 := _spring(st[4], st[5], sw_t, 1.8, 0.45, dt)
-		st[4] = s3.x
-		st[5] = s3.y
-		(n["tail_%s_0" % k] as Node3D).basis = Basis(axis, st[0]) * Basis(nv, -st[4])
-		(n["tail_%s_1" % k] as Node3D).basis = Basis(axis, st[2])
+		var sn := TAIL_LINKS * 2
+		var s3 := _spring(st[sn], st[sn + 1], sw_t, 1.8, 0.45, dt)
+		st[sn] = s3.x
+		st[sn + 1] = s3.y
+		L[links[0]] = Basis(axis, st[0]) * Basis(nv, -st[sn])

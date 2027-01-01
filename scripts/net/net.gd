@@ -17,7 +17,12 @@ extends Node
 ## The node must be called "Net" and sit directly under the main scene on every machine,
 ## because remote calls are addressed by node path.
 ##
+##   - VERSIONS. Both sides say which PROTOCOL they speak when they meet. A guest whose
+##     protocol differs from the host's is told so in plain words and is not let in.
+##
 ## Command line (after `--`):  --host  --join=IP[:port]  --name=X  --port=N  --solo  --noupnp
+## Testing a bad connection (each copy delays / drops what IT sends):
+##   --netlag=MS  --netjitter=MS  --netloss=PERCENT
 
 signal changed            # status, player list or addresses changed (the menu redraws)
 signal notice(text)       # a short message for the player ("Ana joined")
@@ -26,12 +31,15 @@ const Hook = preload("res://scripts/net/hook.gd")
 const Fx = preload("res://scripts/fx.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 
-const PROTOCOL := 1               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 2               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
 const SEND_EVERY := 2             # physics ticks between state updates (60 / 2 = 30 Hz)
 const CONNECT_TIMEOUT := 8.0
+const HELLO_TIMEOUT := 5.0        # a peer that has not introduced itself by then speaks another protocol
+const PEER_TIMEOUT_MIN := 4000    # ms without an answer before a vanished peer is dropped (ENet default 5000)
+const PEER_TIMEOUT_MAX := 10000   # ms: dropped by then whatever happens (ENet default 30000)
 const KINDS := ["box", "pillar", "ramp", "path", "wall", "sheet", "puddle", "disc"]
 
 var main                          # scripts/main.gd
@@ -67,6 +75,16 @@ var _beacon: PacketPeerUDP
 var _beacon_t := 0.0
 var _listener: PacketPeerUDP
 var _listen_retry := 0.0
+var protocol := PROTOCOL          # what this copy says it speaks (tests override it: --fakeproto=N)
+
+# Simulated bad connection, for testing (see _send). All zero = off, messages go out directly.
+var sim_lag := 0.0                # seconds added to everything this machine sends
+var sim_jitter := 0.0             # plus a random 0..this many seconds per message
+var sim_loss := 0.0               # share (0..1) of messages lost: unreliable ones vanish, reliable ones arrive late
+var sim_dropped := 0
+var sim_sent := 0
+var _outbox: Array = []           # [due time, target peer (0 = everyone), method, arguments]
+var _sim_rel_t := 0.0
 
 
 func _ready() -> void:
@@ -100,6 +118,14 @@ func _ready() -> void:
 			solo = true
 		elif a == "--noupnp":
 			use_upnp = false
+		elif a.begins_with("--netlag="):
+			sim_lag = clampf(float(a.substr(9)) / 1000.0, 0.0, 2.0)
+		elif a.begins_with("--netjitter="):
+			sim_jitter = clampf(float(a.substr(12)) / 1000.0, 0.0, 2.0)
+		elif a.begins_with("--netloss="):
+			sim_loss = clampf(float(a.substr(10)) / 100.0, 0.0, 0.9)
+		elif a.begins_with("--fakeproto="):
+			protocol = int(a.substr(12))
 
 	var ui_script = load("res://scripts/net/net_ui.gd")
 	ui = ui_script.new()
@@ -115,6 +141,9 @@ func _ready() -> void:
 	elif want_host:
 		host(port)
 	elif want_join != "":
+		# --port applies to joining too, unless the address names a port itself.
+		if want_join.count(":") != 1 and port != DEFAULT_PORT:
+			want_join = "%s:%d" % [want_join, port]
 		join(want_join)
 	elif not main.dev and not solo and not Hook.menu_seen and DisplayServer.get_name() != "headless":
 		ui.open_menu.call_deferred()
@@ -141,11 +170,40 @@ func _notification(what: int) -> void:
 		_close_peer()   # tell the others straight away instead of letting them time out
 
 
+## Names come from other machines: keep them short, on one line and free of invisible or
+## direction-changing characters (they would garble the player list).
 static func clean_name(n: String) -> String:
-	n = n.strip_edges().replace("\n", " ").replace("\t", " ")
+	var out := ""
+	for i in n.length():
+		var c := n.unicode_at(i)
+		if c < 32 or c == 127:
+			c = 32
+		if (c >= 0x80 and c <= 0x9F) or (c >= 0x200B and c <= 0x200F) or (c >= 0x202A and c <= 0x202E) \
+				or (c >= 0x2060 and c <= 0x206F) or c == 0xFEFF or c == 0xFFFC or c == 0xFFFD \
+				or (c >= 0xD800 and c <= 0xDFFF) or (c >= 0xE000 and c <= 0xF8FF):
+			continue
+		out += String.chr(c)
+	n = out.strip_edges()
+	while n.contains("  "):
+		n = n.replace("  ", " ")
 	if n.length() > 16:
-		n = n.substr(0, 16)
+		n = n.substr(0, 16).strip_edges()
 	return n if n != "" else "Player"
+
+
+## Two players with the same name are told apart in the list: "Sam", "Sam (2)".
+func _shown_name(wanted: String, for_id: int) -> String:
+	var taken := [my_name]
+	for id in peers:
+		if id != for_id and peers[id]["known"]:
+			taken.append(peers[id]["name"])
+	if not taken.has(wanted):
+		return wanted
+	for k in range(2, MAX_PLAYERS + 2):
+		var alt := "%s (%d)" % [wanted, k]
+		if not taken.has(alt):
+			return alt
+	return wanted
 
 
 func save_name() -> void:
@@ -232,6 +290,8 @@ func _go_offline() -> void:
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	for id in peers.keys():
 		_remove_peer(id)
+	_outbox.clear()
+	_sim_rel_t = 0.0
 	online = false
 	connecting = false
 	if hosting:
@@ -246,6 +306,7 @@ func _go_offline() -> void:
 func _on_connected() -> void:
 	connecting = false
 	online = true
+	_tune_peer(1)
 	# Our own solo builds do not exist for anyone else: drop them, the host's list follows.
 	_forget_all_structures()
 	print("NET connected to ", host_address)
@@ -270,17 +331,76 @@ func _on_server_disconnected() -> void:
 
 func _on_peer_connected(id: int) -> void:
 	_peer(id)
-	rpc_id(id, "_r_hello", PROTOCOL, my_name, map_name())
 	if hosting:
-		rpc_id(id, "_r_snapshot", _snapshot())
+		_tune_peer(id)
+	_send(id, "_r_hello", [protocol, my_name, map_name()])
+	if hosting:
+		_send(id, "_r_snapshot", [_snapshot()])
 	changed.emit()
+
+
+## A player whose game was killed or whose connection died is noticed after 4 to 10 seconds
+## instead of ENet's default 5 to 30 (their copy would stand frozen in the world all that time).
+func _tune_peer(id: int) -> void:
+	var mp := multiplayer.multiplayer_peer
+	if mp is ENetMultiplayerPeer:
+		var pp: ENetPacketPeer = mp.get_peer(id)
+		if pp != null:
+			pp.set_timeout(32, PEER_TIMEOUT_MIN, PEER_TIMEOUT_MAX)
+
+
+## Every message to other machines goes through here. Normally it is sent at once. With a
+## simulated bad connection (--netlag / --netjitter / --netloss) it waits in a queue first:
+## unreliable messages (player movement) are delayed, reordered and dropped like real UDP;
+## reliable ones (builds, breaks) keep their order and a "lost" one holds up those behind it
+## for a resend time, like real reliable delivery.
+func _send(to: int, method: String, args: Array, reliable := true) -> void:
+	sim_sent += 1
+	if sim_lag <= 0.0 and sim_jitter <= 0.0 and sim_loss <= 0.0:
+		_emit(to, method, args)
+		return
+	var at := Time.get_ticks_msec() / 1000.0 + sim_lag + randf() * sim_jitter
+	if reliable:
+		if randf() < sim_loss:
+			at += 0.2 + sim_lag * 2.0
+		at = maxf(at, _sim_rel_t)
+		_sim_rel_t = at
+	elif randf() < sim_loss:
+		sim_dropped += 1
+		return
+	_outbox.append([at, to, method, args, reliable])
+
+
+func _emit(to: int, method: String, args: Array) -> void:
+	if not online:
+		return
+	if to != 0 and not multiplayer.get_peers().has(to):
+		return
+	var call := [to, method]
+	call.append_array(args)
+	callv("rpc_id", call)
+
+
+func _flush_outbox() -> void:
+	if _outbox.is_empty():
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	var keep: Array = []
+	var held := false          # a reliable message still waiting holds back the ones behind it
+	for m in _outbox:
+		if m[0] <= now and not (m[4] and held):
+			_emit(m[1], m[2], m[3])
+		else:
+			keep.append(m)
+			held = held or m[4]
+	_outbox = keep
 
 
 func _on_peer_disconnected(id: int) -> void:
 	if peers.has(id):
 		var n: String = peers[id]["name"]
 		print("NET peer left ", id, " ", n)
-		if peers[id]["known"]:
+		if peers[id]["known"] and not peers[id]["bad"]:
 			notice.emit("%s left." % n)
 		_remove_peer(id)
 	changed.emit()
@@ -330,7 +450,8 @@ func _peer(id: int) -> Dictionary:
 	main.add_child(body)
 	body.add_child(pup)
 	pup.setup(body, self, id, "Player")
-	peers[id] = {"name": "Player", "puppet": pup, "body": body, "known": false}
+	peers[id] = {"name": "Player", "puppet": pup, "body": body, "known": false, "bad": false,
+		"since": Time.get_ticks_msec() / 1000.0, "kick_at": 0.0}
 	return peers[id]
 
 
@@ -351,7 +472,8 @@ func player_names() -> Array:
 	var ids := peers.keys()
 	ids.sort()
 	for id in ids:
-		out.append(peers[id]["name"])
+		if not peers[id]["bad"]:
+			out.append(peers[id]["name"])
 	return out
 
 
@@ -368,6 +490,9 @@ func _process(delta: float) -> void:
 		for id in peers:
 			if peers[id]["body"].el_name == "ice" and (ice_owner == 0 or id < ice_owner):
 				ice_owner = id
+	_flush_outbox()
+	if online:
+		_check_peers()
 	_run_beacon(delta)
 	_run_listener(delta)
 
@@ -377,48 +502,99 @@ func _physics_process(_delta: float) -> void:
 		return
 	_tick += 1
 	if _tick % SEND_EVERY == 0:
-		rpc("_r_state", Puppet.pack(player))
+		_send(0, "_r_state", [Puppet.pack(player)], false)
+
+
+## True for a message from a player who is in the game right now and has introduced itself.
+## (An update can still arrive just after its sender left: it must not bring the copy back.)
+func _from_player(id: int) -> bool:
+	return online and peers.has(id) and peers[id]["known"] and not peers[id]["bad"]
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func _r_state(a: Array) -> void:
 	var id := multiplayer.get_remote_sender_id()
-	if not online or id == 0 or not Puppet.valid(a):
+	if not _from_player(id) or not Puppet.valid(a):
 		return
-	_peer(id)["puppet"].push(a)
+	peers[id]["puppet"].push(a)
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _r_hello(protocol: int, shown_name: String, their_map: String) -> void:
+func _r_hello(their_protocol: int, shown_name: String, their_map: String) -> void:
 	var id := multiplayer.get_remote_sender_id()
-	if not online or id == 0:
+	if not online or id == 0 or not multiplayer.get_peers().has(id):
 		return
 	var e := _peer(id)
 	var first: bool = not e["known"]
 	e["known"] = true
-	e["name"] = clean_name(shown_name)
+	e["name"] = _shown_name(clean_name(shown_name), id)
 	e["puppet"].set_player_name(e["name"])
+	if their_protocol != protocol:
+		# Different builds do not speak the same messages: never mix them in one world.
+		e["bad"] = true
+		print("NET version mismatch with ", id, " ", e["name"], ": theirs ", their_protocol, ", ours ", protocol)
+		if id == 1:
+			_version_leave.call_deferred(their_protocol)
+		elif hosting and first:
+			e["kick_at"] = Time.get_ticks_msec() / 1000.0 + 1.5   # give their game time to say why
+			notice.emit("%s could not join: they have a different version of the game." % e["name"])
+		changed.emit()
+		return
 	print("NET peer joined ", id, " ", e["name"])
 	if id == 1 and first:
 		_follow_host_map(their_map)
 	if first:
-		if protocol != PROTOCOL:
-			notice.emit("%s has a different version of the game. Things may not match." % e["name"])
-		else:
-			notice.emit("%s joined." % e["name"])
+		notice.emit("%s joined." % e["name"])
 	changed.emit()
+
+
+func _version_leave(theirs: int) -> void:
+	if not online or hosting:
+		return
+	_close_peer()
+	_go_offline()
+	var which := "newer" if theirs > protocol else "older"
+	notice.emit("Could not join: the host has a %s version of the game. Everyone needs the same version." % which)
+	changed.emit()
+
+
+## Peers that never introduced themselves (another build's messages do not even parse here),
+## and guests that were told they cannot stay.
+func _check_peers() -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	for id in peers.keys():
+		var e: Dictionary = peers[id]
+		if not e["known"] and now - e["since"] > HELLO_TIMEOUT:
+			if id == 1:
+				print("NET no hello from the host: version mismatch")
+				_close_peer()
+				_go_offline()
+				notice.emit("Could not join: that game is a different version. Everyone needs the same version.")
+				changed.emit()
+				return
+			elif hosting:
+				e["known"] = true
+				e["bad"] = true
+				e["kick_at"] = now
+				notice.emit("Someone could not join: they have a different version of the game.")
+		if hosting and e["bad"] and e["kick_at"] > 0.0 and now >= e["kick_at"]:
+			e["kick_at"] = 0.0
+			var mp := multiplayer.multiplayer_peer
+			if mp is ENetMultiplayerPeer and multiplayer.get_peers().has(id):
+				print("NET kicking ", id, " (version)")
+				mp.disconnect_peer(id)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func _r_fx(el_name: String, what: String, args: Array) -> void:
 	var id := multiplayer.get_remote_sender_id()
-	if online and peers.has(id):
+	if _from_player(id):
 		peers[id]["puppet"].fx(el_name, what, args)
 
 
 func on_fx(p: Node, what: String, args: Array) -> void:
 	if online and p == player and not peers.is_empty():
-		rpc("_r_fx", player.el_name, what, args)
+		_send(0, "_r_fx", [player.el_name, what, args])
 
 
 # ---------------------------------------------------------------- built pieces: local -> others
@@ -458,9 +634,28 @@ func on_built(s: Node, xf: Transform3D, extra) -> void:
 		id = (_prefix << 24) | (_counter & 0xFFFFFF)
 		_mine[id] = true
 	s.set_meta("net_id", id)
+	if extra != null:
+		s.set_meta("net_extra", extra)   # kept so a late joiner can be sent the same visual data
 	_structs[id] = s
 	if online and not applying:
-		rpc("_r_build", _describe(s, xf, extra))
+		_send(0, "_r_build", [_describe(s, xf, extra)])
+		_trim_extra(s.get_parent())
+
+
+## The piece cap (Fx.MAX_STRUCTURES) is kept by whoever builds: they break the oldest piece.
+## Two players building in the same moment can both pick the SAME oldest piece, and then the
+## world is one over the cap for good; over a long session that adds up. So a builder who
+## finds the world more than one over breaks the extra ones too (at most a few per build).
+func _trim_extra(root: Node) -> void:
+	if root == null or root.get_child_count() <= Fx.MAX_STRUCTURES + 1:
+		return
+	var live: Array = []
+	for c in root.get_children():
+		if c.has_method("destroy") and not c.dying:
+			live.append(c)
+	var extra := mini(live.size() - (Fx.MAX_STRUCTURES + 1), 4)
+	for i in extra:
+		live[i].destroy(false)
 
 
 func _describe(s: Node, xf: Transform3D, extra) -> Array:
@@ -473,7 +668,7 @@ func _describe(s: Node, xf: Transform3D, extra) -> Array:
 func on_rise(s: Node, to: Vector3, dur: float) -> void:
 	s.set_meta("net_rest", to)
 	if online and not applying and _id_of(s) != 0:
-		rpc("_r_rise", _id_of(s), to, dur)
+		_send(0, "_r_rise", [_id_of(s), to, dur])
 
 
 func on_destroyed(s: Node, melted: bool) -> void:
@@ -485,7 +680,7 @@ func on_destroyed(s: Node, melted: bool) -> void:
 	# A piece that simply ran out its lifetime does so on every machine by itself: no message.
 	var expired: bool = not melted and s.get("lifetime") != null and s.lifetime > 0.0 and s.age >= s.lifetime
 	if online and not applying and not expired:
-		rpc("_r_destroy", id, melted)
+		_send(0, "_r_destroy", [id, melted])
 
 
 func on_freed(s: Node) -> void:
@@ -494,12 +689,12 @@ func on_freed(s: Node) -> void:
 
 func on_froze(s: Node) -> void:
 	if online and not applying and _id_of(s) != 0:
-		rpc("_r_freeze", _id_of(s))
+		_send(0, "_r_freeze", [_id_of(s)])
 
 
 func on_damaged(s: Node) -> void:
 	if online and not applying and _id_of(s) != 0:
-		rpc("_r_hp", _id_of(s), float(s.hp))
+		_send(0, "_r_hp", [_id_of(s), float(s.hp)])
 
 
 func keeps(s: Node) -> bool:
@@ -519,11 +714,12 @@ func _forget_all_structures() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _r_build(d: Array) -> void:
-	if online:
-		_build(d, multiplayer.get_remote_sender_id())
+	var id := multiplayer.get_remote_sender_id()
+	if online and not (peers.has(id) and peers[id]["bad"]):
+		_build(d)
 
 
-func _build(d: Array, from: int) -> void:
+func _build(d: Array) -> void:
 	if d.size() < 9 or typeof(d[0]) != TYPE_INT or typeof(d[1]) != TYPE_INT \
 			or typeof(d[2]) != TYPE_TRANSFORM3D or typeof(d[3]) != TYPE_VECTOR3 \
 			or typeof(d[4]) != TYPE_STRING or typeof(d[5]) != TYPE_FLOAT \
@@ -549,8 +745,11 @@ func _build(d: Array, from: int) -> void:
 		if d[1] == 1:
 			Fx.disc_structure(root, xf.origin, size.x * 0.5, size.y, element, d[6], kind)
 		else:
-			var chained := _chain_begin(from, kind, xf, d[8])
+			var chained := _chain_begin(id, kind, xf, d[8])
+			if chained:
+				Fx.build_extra = d[8]   # stays with the piece (see on_built)
 			Fx.box_structure(root, xf, size, element, d[5], d[6], kind)
+			Fx.build_extra = null
 			if chained:
 				_look("ice").path_done()
 	applying = false
@@ -562,7 +761,8 @@ func _look(element: String):
 
 
 ## Ice path pieces are drawn as one joined ribbon: hand the look the same data the owner's kit did.
-func _chain_begin(from: int, kind: String, xf: Transform3D, extra) -> bool:
+## Chains are kept per builder: the top bits of a piece id say who built it.
+func _chain_begin(id: int, kind: String, xf: Transform3D, extra) -> bool:
 	if kind != "path" or typeof(extra) != TYPE_ARRAY or extra.size() != 4 \
 			or typeof(extra[0]) != TYPE_BOOL or typeof(extra[1]) != TYPE_TRANSFORM3D \
 			or typeof(extra[2]) != TYPE_FLOAT or typeof(extra[3]) != TYPE_FLOAT:
@@ -570,6 +770,9 @@ func _chain_begin(from: int, kind: String, xf: Transform3D, extra) -> bool:
 	var look = _look("ice")
 	if look == null or not look.has_method("path_next") or not look.has_method("path_done"):
 		return false
+	if not extra[1].is_finite() or not is_finite(extra[2]) or not is_finite(extra[3]):
+		return false
+	var from := id >> 24
 	var chain = null if extra[0] else _chains.get(from)
 	_chains[from] = look.path_next(chain, extra[1], xf, extra[2], extra[3])
 	return true
@@ -580,8 +783,11 @@ func _r_rise(id: int, to: Vector3, dur: float) -> void:
 	var s := piece(id)
 	if not online or s == null or not to.is_finite():
 		return
-	s.set_meta("net_rest", to)
-	s.create_tween().tween_property(s, "global_position", to, clampf(dur, 0.01, 2.0))
+	# Through the same helper the builder used: it moves the piece on physics ticks, in step
+	# with the bodies standing on it (a frame-time tween can jump it through a player).
+	applying = true
+	Fx.rise(s, to, clampf(dur, 0.01, 2.0))
+	applying = false
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -619,15 +825,30 @@ func _r_hp(id: int, hp: float) -> void:
 ## Everything that is built right now, for a player who just joined.
 func _snapshot() -> Array:
 	var out := []
+	var last_path := {}   # builder -> number of the last path piece sent (to spot gaps in an ice path)
 	for s in player.structures_root.get_children():
-		if _id_of(s) == 0 or s.is_queued_for_deletion() or s.get("dying") == true:
+		var id := _id_of(s)
+		if id == 0 or s.is_queued_for_deletion() or s.get("dying") == true:
 			continue
 		var xf: Transform3D = s.global_transform
 		if s.has_meta("net_rest"):
 			xf.origin = s.get_meta("net_rest")
-		var d := _describe(s, xf, null)
+		var extra = s.get_meta("net_extra") if s.has_meta("net_extra") else null
+		if s.get("kind") != "path" or typeof(extra) != TYPE_ARRAY or extra.size() != 4:
+			extra = null
+		else:
+			# Ice paths are drawn joined to the piece before. If that piece is gone already
+			# (melted, expired), this one starts a new run.
+			var from := id >> 24
+			var n := id & 0xFFFFFF
+			if last_path.get(from, -2) != n - 1 and extra[0] == false:
+				extra = [true, extra[1], extra[2], extra[3]]
+			last_path[from] = n
+		var d := _describe(s, xf, extra)
 		if d[1] != 2 and s.lifetime > 0.0:
 			d[6] = maxf(0.2, s.lifetime - s.age)   # send the time it has left
+		elif d[1] == 2:
+			d[6] = maxf(0.1, float(s.life))
 		out.append(d)
 	return out
 
@@ -637,9 +858,10 @@ func _r_snapshot(list: Array) -> void:
 	if not online:
 		return
 	_forget_all_structures()
+	_chains.clear()
 	for d in list:
 		if typeof(d) == TYPE_ARRAY:
-			_build(d, 0)
+			_build(d)
 	print("NET snapshot pieces=", list.size())
 
 
@@ -754,7 +976,7 @@ func _run_listener(delta: float) -> void:
 		dirty = dirty or not found_games.has(key)
 		found_games[key] = {"name": clean_name(str(parsed.get("name", "Player"))), "ip": ip,
 			"port": int(parsed.get("port", DEFAULT_PORT)), "players": int(parsed.get("players", 1)),
-			"seen": now}
+			"v": int(parsed.get("v", 0)), "seen": now}
 	for key in found_games.keys():
 		if now - found_games[key]["seen"] > 5.0:
 			found_games.erase(key)

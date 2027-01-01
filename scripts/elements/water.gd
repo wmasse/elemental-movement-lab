@@ -260,6 +260,7 @@ func _swing(delta: float) -> void:
 
 	var v: Vector3 = p.velocity
 	p.no_friction = maxf(p.no_friction, 0.2)
+	p.steer_lock = 0.1   # the swing steers by where you look
 
 	# 1. Steer: turn the horizontal velocity toward where the camera looks, keeping speed.
 	var hv := Vector3(v.x, 0, v.z)
@@ -315,6 +316,7 @@ func _swing(delta: float) -> void:
 
 func _zip(delta: float) -> void:
 	mode_time += delta
+	p.steer_lock = 0.1   # the zip pulls you along the rope
 	var to: Vector3 = anchor - p.global_position
 	var dist := to.length()
 	var real: Vector3 = p.get_real_velocity()

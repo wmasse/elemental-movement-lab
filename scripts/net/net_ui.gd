@@ -1,7 +1,9 @@
 extends CanvasLayer
 ## Multiplayer screen furniture, in the HUD's Line & Wash language (see scripts/hud.gd):
 ##   - the PLAY TOGETHER menu: solo / host / join, your name, games found on the network.
-##     Shown at launch and toggled with F1. While it is open your character stands still.
+##     Shown at launch and toggled with F1. While it is open the game keeps running (you keep
+##     falling, sliding, being carried: other players never see you hang in the air) but the
+##     keyboard and mouse go to the menu only.
 ##   - a small plate in the top-right corner listing who is in the game
 ##   - short notices in the middle of the screen ("Ana joined", "The host left")
 ## Everything is laid out in 720p design units and scaled to the window, like the HUD.
@@ -37,6 +39,7 @@ var toast := ""
 var toast_until := 0.0
 var toast_t := 0.0
 var _error := ""
+var _held_events := {}       # action -> its keys / buttons, taken away while the menu is open
 
 
 func _ready() -> void:
@@ -188,7 +191,8 @@ func open_menu() -> void:
 	open = true
 	stage.visible = true
 	_error = ""
-	_freeze_player(true)
+	_block_input(true)
+	canvas.mouse_filter = Control.MOUSE_FILTER_STOP   # clicks beside the buttons stay in the menu
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh()
 
@@ -202,20 +206,40 @@ func close_menu() -> void:
 	var f := get_viewport().gui_get_focus_owner()
 	if f != null:
 		f.release_focus()
-	_freeze_player(false)
+	_block_input(false)
+	canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if not net.main.dev:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	canvas.queue_redraw()
 
 
-## Typing an address must not move the character, switch element or restart the run.
-func _freeze_player(on: bool) -> void:
-	var m := Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_INHERIT
-	if is_instance_valid(net.player):
-		net.player.process_mode = m
-	var mode = net.main.get("mode")
-	if mode != null and is_instance_valid(mode):
-		mode.process_mode = m
+## Typing an address must not move the character, switch element, cast or restart the run.
+## The character is NOT frozen (it would hang in mid-air on everyone's screen, and a piece
+## rising under it would pass through it): instead every game action loses its keys and
+## buttons while the menu is open, and gets them back when it closes.
+func _block_input(on: bool) -> void:
+	if on:
+		if not _held_events.is_empty():
+			return
+		for act in InputMap.get_actions():
+			if String(act).begins_with("ui_"):
+				continue
+			_held_events[act] = InputMap.action_get_events(act)
+			InputMap.action_erase_events(act)
+			if Input.is_action_pressed(act):
+				Input.action_release(act)
+	else:
+		for act in _held_events:
+			if not InputMap.has_action(act):
+				continue
+			for ev in _held_events[act]:
+				if not InputMap.action_has_event(act, ev):
+					InputMap.action_add_event(act, ev)
+		_held_events.clear()
+
+
+func _exit_tree() -> void:
+	_block_input(false)   # the scene can be reloaded (map change) while the menu is open
 
 
 func _input(e: InputEvent) -> void:
@@ -310,6 +334,8 @@ func _refresh() -> void:
 	for key in keys.slice(0, 3):
 		var g: Dictionary = net.found_games[key]
 		var text := "%s's game   ·   %s   ·   %d of %d" % [g["name"], key, g["players"], net.MAX_PLAYERS]
+		if int(g.get("v", net.PROTOCOL)) != net.PROTOCOL:
+			text = "%s's game   ·   %s   ·   different version" % [g["name"], key]
 		_button(found_box, text, Vector2(0, y), Vector2(474, 28), _join_found.bind(key), 14)
 		y += 32.0
 	found_label.text = "GAMES ON YOUR NETWORK" if not keys.is_empty() else "GAMES ON YOUR NETWORK   (none found yet)"

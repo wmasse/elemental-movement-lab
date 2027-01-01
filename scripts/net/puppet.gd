@@ -4,7 +4,11 @@ extends Node
 ## The body is a normal scripts/player.gd with `remote = true`: it never reads input, owns
 ## no active camera and runs no physics of its own. This node (a child of that body):
 ##   - buffers the position updates the owner sends about 30 times a second and plays them
-##     back a moment in the past, interpolated, so movement is smooth;
+##     back a moment in the past, interpolated, so movement is smooth. How far in the past
+##     adapts to the connection: about 0.1 s on a good one, more when updates arrive unevenly.
+##     When updates stop it coasts briefly on the last velocity, then stands still; when they
+##     come back it eases to the true position instead of popping. A respawn is a jump, never
+##     a slide across the map;
 ##   - copies the small "what is the kit doing" state onto the body's element kit, so the
 ##     same visual code that draws the local player's abilities draws this player's too;
 ##   - replays one-shot ability effects (blast, slam, dash rings, ...);
@@ -30,8 +34,11 @@ const KIT_TYPES := {
 	"water": [TYPE_INT, TYPE_VECTOR3, TYPE_FLOAT],
 }
 const HEAD := 15                 # fixed fields before the kit variables
-const DELAY := 0.1               # seconds in the past the copy is shown (hides network jitter)
+const SEND_DT := 1.0 / 30.0      # time between two updates from the owner
+const DELAY_MIN := 0.08          # seconds in the past the copy is shown, on a perfect connection
+const DELAY_MAX := 0.35          # ...and on the worst one we still try to smooth
 const MAX_EXTRAPOLATE := 0.25    # how long to coast on the last known velocity when updates stop
+const EASE_BACK := 0.07          # seconds to ease out a position error after coasting
 const INK := Color(0.13, 0.11, 0.16)
 const PAPER := Color(0.97, 0.94, 0.86)
 
@@ -41,12 +48,21 @@ var peer_id := 0
 var player_name := "Player"
 var tag: Label3D
 var updates := 0           # how many updates have arrived (for tests)
+var delay := 0.1           # seconds in the past the copy is shown right now (adapts, see _physics_process)
+var stat_ticks := 0        # for tests: physics ticks played back,
+var stat_coast := 0        # ...of which past the newest update (coasting or standing still),
+var stat_jumps := 0        # ...and how many times the copy was moved in one step (respawns)
 
 var _snaps: Array = []     # [time, position, velocity, model yaw], oldest first
 var _offset := 0.0         # local clock minus the sender's clock
 var _have_offset := false
 var _model_yaw := 0.0
 var _placed := false
+var _jitter := 0.0         # how unevenly updates arrive (seconds, recent worst)
+var _last_arrive := 0.0
+var _last_sent := 0.0
+var _coasting := false
+var _err := Vector3.ZERO   # shown position minus true position, eased to zero
 
 
 # ---------------------------------------------------------------- sending side
@@ -139,6 +155,13 @@ func push(a: Array) -> void:
 	var now := Time.get_ticks_msec() / 1000.0
 	var sent: float = a[0] / 1000.0
 	var off := now - sent
+	if _last_arrive > 0.0 and sent > _last_sent:
+		# Uneven arrival = the gap between two arrivals differs from the gap between their sending.
+		var dev := absf((now - _last_arrive) - (sent - _last_sent))
+		if dev < 1.0:
+			_jitter = maxf(dev, _jitter * 0.99)
+	_last_arrive = now
+	_last_sent = maxf(_last_sent, sent)
 	if not _have_offset or absf(off - _offset) > 1.0:
 		_offset = off
 		_have_offset = true
@@ -194,6 +217,11 @@ func fx(el_name: String, what: String, a: Array) -> void:
 		return
 	if p.el_name != el_name:
 		p.set_element(el_name)
+	# ULTIMATES / PICKUPS hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
+	if what.begins_with("ult_"):
+		if ResourceLoader.exists("res://scripts/ultimates/remote.gd"):
+			load("res://scripts/ultimates/remote.gd").fx(p, el_name, what, a)
+		return
 	var el = p.el
 	var root: Node = p.get_parent()
 	match [el_name, what]:
@@ -242,31 +270,59 @@ func _physics_process(delta: float) -> void:
 	if p == null or _snaps.is_empty():
 		return
 	p.el.since_cast += delta
-	var t := Time.get_ticks_msec() / 1000.0 - DELAY
+	stat_ticks += 1
+	# Show the copy far enough in the past that the next update has normally arrived: two
+	# update intervals (one may be lost) plus however unevenly they have been arriving lately.
+	# Changed slowly, so the copy never visibly speeds up or stalls to catch up.
+	var want := clampf(SEND_DT * 2.0 + 0.015 + _jitter * 1.5, DELAY_MIN, DELAY_MAX)
+	delay = move_toward(delay, want, delta * (0.5 if want > delay else 0.05))
+	var t := Time.get_ticks_msec() / 1000.0 - delay
 	while _snaps.size() > 2 and _snaps[1][0] <= t:
 		_snaps.pop_front()
 	var a: Array = _snaps[0]
 	var pos: Vector3 = a[1]
 	var vel: Vector3 = a[2]
 	var yaw: float = a[3]
+	var coasting := false
+	var last: Array = a
 	if _snaps.size() > 1 and t > a[0]:
 		var b: Array = _snaps[1]
 		var span: float = b[0] - a[0]
 		if t <= b[0] and span > 0.0001:
-			var k: float = (t - a[0]) / span
-			pos = pos.lerp(b[1], k)
-			vel = vel.lerp(b[2], k)
-			yaw = lerp_angle(yaw, b[3], k)
+			# A respawn / restart moves the owner far in one step: wait at the old spot and jump
+			# when its time comes, instead of sliding across the map (and dragging effects along).
+			var reach: float = maxf(a[2].length(), b[2].length()) * span * 2.5 + 3.0
+			if a[1].distance_to(b[1]) <= reach:
+				var k: float = (t - a[0]) / span
+				pos = pos.lerp(b[1], k)
+				vel = vel.lerp(b[2], k)
+				yaw = lerp_angle(yaw, b[3], k)
 		else:
-			# Past the newest update: coast on its velocity for a moment, then hold.
-			pos = b[1] + b[2] * clampf(t - b[0], 0.0, MAX_EXTRAPOLATE)
-			vel = b[2]
-			yaw = b[3]
-	elif _snaps.size() == 1 and t > a[0]:
-		pos += vel * clampf(t - a[0], 0.0, MAX_EXTRAPOLATE)
+			last = b
+			coasting = true
+	elif t > a[0]:
+		coasting = true
+	if coasting:
+		# Past the newest update: coast on its velocity for a moment, then stand still.
+		var over: float = t - last[0]
+		pos = last[1] + last[2] * clampf(over, 0.0, MAX_EXTRAPOLATE)
+		vel = last[2] if over <= MAX_EXTRAPOLATE else Vector3.ZERO
+		yaw = last[3]
+		stat_coast += 1
+	elif _coasting and _placed:
+		# Updates are back: start from where the copy was shown and ease to where it really is.
+		var e: Vector3 = p.global_position - pos
+		_err = e if e.length() < 4.0 else Vector3.ZERO
+	_coasting = coasting
+	_err *= exp(-delta / EASE_BACK)
+	pos += _err
 
-	# A respawn / restart moves the owner far in one step: jump there instead of sliding.
 	var jumped: bool = not _placed or p.global_position.distance_to(pos) > 6.0 + vel.length() * 0.2
+	if jumped:
+		pos -= _err
+		_err = Vector3.ZERO
+		if _placed:
+			stat_jumps += 1
 	p.global_position = pos
 	p.velocity = vel
 	_model_yaw = yaw

@@ -109,6 +109,12 @@ func gravity_scale() -> float:
 	return glide_gravity if gliding else 1.0
 
 
+## Holding glide in the air stops the bar refilling, so an empty bar cannot be "pulsed" into a
+## glide (it used to refill a sliver, glide a moment, and so fall three times slower than it should).
+func can_regen() -> bool:
+	return p.is_on_floor() or not Input.is_action_pressed("ability_2")
+
+
 func air_jump() -> bool:
 	if jumps_left <= 0 or not p.spend(5.0):
 		return false

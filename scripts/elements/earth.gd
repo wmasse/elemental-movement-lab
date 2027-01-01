@@ -15,8 +15,14 @@ var slam_speed := 48.0
 var slam_dash := 27.0
 var slam_bounce := 22.0
 var run_bonus := 1.5  # earth is the grounded element, so it runs a little faster
+var ramp_chain_drop := 2.5   # on your own earth, a ramp aimed at ground this far below your feet starts at your feet instead
+var build_gap := 0.1     # shortest time between two builds (s): fast enough to chain, not ten a second
+var ride_gap := 0.45     # a pillar only throws you if the last one did so at least this long ago;
+                         # in between it just lifts you as it grows (so mashing cannot rocket you)
 
 var slamming := false
+var build_wait := 0.0
+var ride_wait := 0.0
 
 var _dive_fx: MeshInstance3D   # slam dive shell (visual only)
 var _dive_amount := 0.0
@@ -47,9 +53,11 @@ func exit() -> void:
 
 
 func physics(_delta: float) -> void:
-	if Input.is_action_just_pressed("ability_1"):
+	build_wait -= _delta
+	ride_wait -= _delta
+	if Input.is_action_just_pressed("ability_1") and build_wait <= 0.0:
 		_pillar()
-	if Input.is_action_just_pressed("ability_2"):
+	if Input.is_action_just_pressed("ability_2") and build_wait <= 0.0:
 		_ramp()
 	if Input.is_action_just_pressed("ability_3") and not p.is_on_floor() and not slamming:
 		if p.spend(25.0):
@@ -97,6 +105,7 @@ func _pillar() -> void:
 		return
 	var pos: Vector3 = res.position
 	var n: Vector3 = res.normal
+	build_wait = build_gap
 	since_cast = 0.0
 	vis_target = pos
 	# Aiming near your own feet puts the pillar exactly under you, so riding it up is easy.
@@ -123,7 +132,8 @@ func _pillar() -> void:
 	var rel = p.feet() - pos
 	var along = rel.dot(n)
 	var lateral = (rel - n * along).length()
-	if lateral < pillar_width * 0.5 + 0.6 and along > -0.6 and along < 2.2:
+	if lateral < pillar_width * 0.5 + 0.6 and along > -0.6 and along < 2.2 and ride_wait <= 0.0:
+		ride_wait = ride_gap
 		var big := Input.is_action_pressed("jump")
 		var power := pillar_launch if big else pillar_lift
 		if n.y > 0.7:
@@ -153,10 +163,16 @@ func _ramp() -> void:
 	if res.is_empty() or res.normal.y < 0.5:
 		var top = p.global_position + fwd * 5.0 + Vector3.UP * 2.0
 		res = p.ray(top, top + Vector3.DOWN * 10.0)
-		if res.is_empty():
-			return
+	# Chain building: standing on your own earth with nothing to aim at but the drop below
+	# (a pillar top, the lip of a ramp), the next ramp starts from your feet and carries on up.
+	var feet: Vector3 = p.feet()
+	if p.is_on_floor() and p.surface == "earth" and (res.is_empty() or res.position.y < feet.y - ramp_chain_drop):
+		res = {"position": feet + fwd * 1.5, "normal": Vector3.UP}
+	if res.is_empty():
+		return
 	if not p.spend(build_cost):
 		return
+	build_wait = build_gap
 	since_cast = 0.0
 	vis_target = res.position
 	var bs = Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.RIGHT, deg_to_rad(ramp_angle))

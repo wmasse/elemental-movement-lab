@@ -57,6 +57,9 @@ var clearance := 2.4              # m: feet are kept this far above the ground
 var lift_speed := 5.0             # upward speed asked for per metre below the clearance (1/s)
 var lift_accel := 80.0            # m/s^2: how hard the legs push up
 var look_ahead := 0.25            # s: ground is also checked this far ahead, so slopes are climbed early
+var crest_over := 3.0             # m: she can be hauled this far above her highest hold on a wall or ceiling...
+var stand_height := 6.0           # ...and this far above a hold on the floor (legs at full stretch). Limits height.
+var ceiling_gain := 3.0           # upward speed allowed per metre of headroom left under that limit (1/s)
 var guard_speed_mult := 0.55      # movement speed while the shield is up
 var end_slick := 0.6              # s of low ground friction after the ult ends (momentum carries)
 
@@ -85,8 +88,10 @@ var _state := PackedInt32Array()
 var _anchor := PackedVector3Array()
 var _normal := PackedVector3Array()
 var _timer := PackedFloat32Array()
+var _reach := PackedFloat32Array()     # how far each current hold may get from the body
 var _next := 0
 var _ended := false
+var mirror := false                # running on another player's copy (multiplayer): arms only, no control
 
 
 func title() -> String:
@@ -110,6 +115,7 @@ func start() -> void:
 	_anchor.resize(N)
 	_normal.resize(N)
 	_timer.resize(N)
+	_reach.resize(N)
 	for i in N:
 		_state[i] = FREE
 		_timer[i] = 0.12 + i * 0.03   # the first throws come out in a stagger, right after the burst
@@ -117,6 +123,9 @@ func start() -> void:
 	arms.setup(p)
 	p.add_child(arms)
 	arms.burst()
+	mirror = p.get("remote") == true
+	if mirror:
+		return            # another player's copy: only the arms are drawn, nothing is changed
 	override_kit(kit_free)
 	scale_kit(kit_scale)
 
@@ -154,7 +163,8 @@ func end(clean: bool) -> void:
 	if is_instance_valid(arms):
 		if clean:
 			arms.retract()
-			p.no_friction = maxf(p.no_friction, end_slick)
+			if not mirror:
+				p.no_friction = maxf(p.no_friction, end_slick)
 		else:
 			arms.queue_free()
 
@@ -170,6 +180,9 @@ func anim_state() -> Dictionary:
 # ---------------------------------------------------------------- physics
 
 func physics(delta: float) -> void:
+	if mirror:
+		_update_arms(delta)     # the copy finds its own holds around that player's body
+		return
 	var kit = p.el
 	var kit_mode: int = kit.mode if "mode" in kit else 0
 	var want_guard: bool = Input.is_action_pressed("ult_guard") \
@@ -178,9 +191,13 @@ func physics(delta: float) -> void:
 	_update_arms(delta)
 
 	var holding := 0
+	var ceiling := -INF            # how high the current holds can carry her
 	for i in N:
 		if _state[i] == HOLD:
 			holding += 1
+			var n: Vector3 = _normal[i]
+			var a: Vector3 = _anchor[i]
+			ceiling = maxf(ceiling, a.y + (stand_height if n.y > 0.6 else crest_over))
 	grip = clampf(holding / grip_full, 0.0, 1.0)
 
 	if kit_mode != 0:
@@ -207,6 +224,10 @@ func physics(delta: float) -> void:
 
 	var speed := run_speed * (guard_speed_mult if guarding else 1.0)
 	var target := dir * speed
+	# Arms can only haul her toward what they hold: the nearer she is to the top of her
+	# holds, the less upward speed she may ask for (this is the height limit).
+	var allow := clampf((ceiling - p.global_position.y) * ceiling_gain, 0.0, run_speed)
+	target.y = minf(target.y, allow)
 	var dv := target - v
 	var accel := brake_accel
 	if has_input:
@@ -225,7 +246,7 @@ func physics(delta: float) -> void:
 		if ahead.length() > 1.0:
 			deficit = maxf(deficit, _deficit(pos + ahead))
 		if deficit > 0.0:
-			var want := deficit * lift_speed
+			var want := minf(deficit * lift_speed, minf(rise_speed, allow + 4.0))
 			if v.y < want:
 				v.y = move_toward(v.y, want, lift_accel * grip * delta)
 
@@ -250,6 +271,8 @@ func _set_guard(on: bool) -> void:
 	if on == guarding:
 		return
 	guarding = on
+	if not mirror:
+		p.fx_event("ult_guard", [on])      # other players see the shield (scripts/ultimates/remote.gd)
 	if is_instance_valid(shield):
 		shield.monitorable = on
 	if not on:
@@ -304,7 +327,7 @@ func _update_arms(delta: float) -> void:
 		if _state[i] == HOLD:
 			var to: Vector3 = _anchor[i] - pos
 			var d := to.length()
-			var must := d > reach * hold_slack
+			var must := d > _reach[i] * hold_slack
 			if not must and d > 0.5:
 				# line of sight: an arm does not hold round a corner
 				var los: Dictionary = p.ray(pos, pos + to * ((d - 0.4) / d))
@@ -336,6 +359,8 @@ func _update_arms(delta: float) -> void:
 			else:
 				_anchor[i] = found.position
 				_normal[i] = found.normal
+				# a hold on the floor is a leg, whichever arm took it: it cannot be stood on from far above
+				_reach[i] = reach if found.normal.y < 0.6 else minf(reach, reach_leg * 1.3)
 				var travel := clampf(pos.distance_to(found.position) / tip_speed, throw_min, throw_max)
 				_state[i] = THROW
 				_timer[i] = travel

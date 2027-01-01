@@ -1,17 +1,28 @@
 # Builds the ICE hero ("Ilse Varn, the Needle") and exports assets/characters/ice/ice.glb.
 #
-#   blender.exe --background --python tools/ice_character_build.py -- [--render <dir>] [--pose skate]
+#   blender.exe --background --python tools/ice_character_build.py -- [--render <dir>] [--pose skate|run|bend]
+#                                                                    [--out <file.glb>] [--noexport]
 #
-# The figure is SEGMENTED: one mesh object per body part, origin at its joint, parented in a
-# hierarchy, posed procedurally by scripts/characters/ice_character.gd.
+# The figure is ONE SKINNED MESH on ONE ARMATURE (it used to be a stack of rigid parts; the
+# old model is kept as ice_rigid_backup.glb). Geometry is still authored part by part in the
+# rest pose, but every vertex gets hand-written bone weights:
+#   - limbs and trunk blend across each joint as a function of rest height only, so tubes that
+#     overlap at a joint (thigh/shin, sleeve/cuff, coat/hips) deform together as one solid;
+#   - hard pieces (mask, crest, greaves, boots, blades, crystals, fur) ride one bone, or the
+#     blend found at their centre, so they never shear;
+#   - each coat tail is a 4-bone chain with smooth weights down its length.
+# No automatic (bone heat) weights: the model is made of many loose shells and heat weighting
+# fails or leaves islands unweighted on exactly that kind of mesh.
+# Nothing is baked: scripts/characters/ice_character.gd poses the bones every frame.
 # Blender space: +Y is the character's FRONT, +X the character's RIGHT (casting hand), +Z up,
 # feet (blade bottoms) at z = 0, total height about 1.84 m. Exported Y-up this becomes
 # Godot's "facing -Z, right +X".
 #
-# Node names (keep in sync with ice_character.gd):
-#   pelvis > torso > head, arm_u_R > arm_l_R > hand_R, arm_u_L > arm_l_L > hand_L
+# Bone names (keep in sync with ice_character.gd):
+#   pelvis > spine > chest > head
+#   chest > arm_u_R > arm_l_R > hand_R   (and _L)
 #   pelvis > leg_u_R > leg_l_R > foot_R > blade_R   (and _L)
-#   pelvis > tail_FR_0 > tail_FR_1   (FR, FL, BR, BL)
+#   pelvis > tail_FR_0 > tail_FR_1 > tail_FR_2 > tail_FR_3   (FR, FL, BR, BL)
 
 import bpy, bmesh, math, sys, os
 from math import sin, cos, pi, radians
@@ -21,6 +32,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "assets", "characters", "ice", "ice.glb")
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 RENDER_DIR = argv[argv.index("--render") + 1] if "--render" in argv else ""
+NOEXPORT = "--noexport" in argv
+if "--out" in argv:
+    OUT = argv[argv.index("--out") + 1]
 POSE = argv[argv.index("--pose") + 1] if "--pose" in argv else ""
 
 # ------------------------------------------------------------------ palette (60 navy / 30 cyan+violet / 10 snow+mint)
@@ -229,14 +243,23 @@ class Tube:
             return V(cos(a), sin(a), 0)
         return n.normalized()
 
-    def mesh(self, n=12, sub=2, mat="navy", matfn=None, zs=None):
-        """matfn(z, angle) -> material."""
+    def mesh(self, n=12, sub=2, mat="navy", matfn=None, zs=None, extra=None):
+        """matfn(z, angle) -> material. extra: (z0, z1, step) spans that get additional rings,
+        so the surface has enough edge loops to bend smoothly where a joint is."""
         if zs is None:
             zs = []
             for k in range(len(self.rows) - 1):
                 for j in range(sub):
                     zs.append(lerp(self.rows[k][0], self.rows[k + 1][0], j / sub))
             zs.append(self.z1)
+        if extra:
+            for (e0, e1, step) in extra:
+                z = e0
+                while z <= e1 + 1e-6:
+                    if self.z0 < z < self.z1 and min(abs(z - q) for q in zs) > step * 0.45:
+                        zs.append(z)
+                    z += step
+            zs = sorted(zs)
         rings, tip0, tip1 = [], None, None
         for i, z in enumerate(zs):
             pr = self.params(z)
@@ -357,24 +380,59 @@ PARTS = {}
 
 
 class Part:
-    def __init__(self, name, joint, parent=None):
-        self.name, self.joint, self.parent = name, Vector(joint), parent
+    """A bucket of geometry in rest-pose world space. `w` on add() says how it is skinned:
+    None = per vertex by the part's joint rule (auto_w), "rigid" = the whole piece takes the
+    weights found at its centre, "chain:FR" = coat-tail chain, any other string = that bone."""
+
+    def __init__(self, name, joint=None, parent=None):
+        self.name = name
         self.bm = bmesh.new()
+        self.spans = []
         PARTS[name] = self
 
-    def add(self, bm, mirror=False):
+    def add(self, bm, mirror=False, w=None):
         if mirror:
             bmesh.ops.scale(bm, vec=(-1, 1, 1), verts=bm.verts[:])
             bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
         tmp = bpy.data.meshes.new("tmp")
         bm.to_mesh(tmp)
         bm.free()
+        n0 = len(self.bm.verts)
         self.bm.from_mesh(tmp)
         bpy.data.meshes.remove(tmp)
+        self.spans.append((n0, len(self.bm.verts), w))
+
+    def weights(self):
+        bm = self.bm
+        bm.verts.ensure_lookup_table()
+        side = self.name[-1] if self.name[-2:] in ("_R", "_L") else ""
+        out = [None] * len(bm.verts)
+        for n0, n1, w in self.spans:
+            idx = range(n0, n1)
+            if n1 <= n0:
+                continue
+            if w is None:
+                for i in idx:
+                    out[i] = auto_w(self.name, bm.verts[i].co)
+            elif w == "rigid":
+                c = Vector((0, 0, 0))
+                for i in idx:
+                    c += bm.verts[i].co
+                ww = auto_w(self.name, c / (n1 - n0))
+                for i in idx:
+                    out[i] = ww
+            elif w.startswith("chain:"):
+                for i in idx:
+                    out[i] = tail_w(w[6:], bm.verts[i].co)
+            else:
+                bn = w + ("_" + side if w in SIDED else "")
+                for i in idx:
+                    out[i] = {bn: 1.0}
+        return out
 
     def build(self, materials):
         bm = self.bm
-        bmesh.ops.translate(bm, vec=-self.joint, verts=bm.verts[:])
+        wts = self.weights()
         bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
         used = sorted({f.material_index for f in bm.faces})
         remap = {m: i for i, m in enumerate(used)}
@@ -386,6 +444,17 @@ class Part:
             me.materials.append(materials[m])
         ob = bpy.data.objects.new(self.name, me)
         bpy.context.scene.collection.objects.link(ob)
+        groups = {}
+        for vi, w in enumerate(wts):
+            items = sorted(((b, x) for b, x in w.items() if x > 0.004), key=lambda kv: -kv[1])[:4]
+            tot = sum(x for _, x in items)
+            assert tot > 0, self.name
+            for bn, x in items:
+                assert bn in BONE_NAMES, "%s: unknown bone %s" % (self.name, bn)
+                g = groups.get(bn)
+                if g is None:
+                    g = groups[bn] = ob.vertex_groups.new(name=bn)
+                g.add([vi], x / tot, "REPLACE")
         self.ob = ob
         return ob
 
@@ -405,6 +474,83 @@ J_HIP = V(0.086, 0.0, 0.975)
 J_KNEE = V(0.086, 0.0, 0.545)
 J_ANKLE = V(0.086, 0.0, 0.135)
 J_BLADE = V(0.086, 0.0, 0.058)
+J_CHEST = V(0, 0, 1.30)
+
+# coat tails: four panels, each a chain of four bones. Joint heights per chain, front / back.
+TAIL_NAMES = ("FR", "FL", "BR", "BL")
+TAIL_Z = {"F": (1.095, 0.93, 0.79, 0.665), "B": (1.095, 0.88, 0.68, 0.50)}
+TAIL_LINKS = 4
+SIDED = ("arm_u", "arm_l", "hand", "leg_u", "leg_l", "foot", "blade")
+
+
+def sstep(z, zc, h):
+    """0 below zc - h, 1 above zc + h."""
+    return smooth((z - (zc - h)) / (2 * h))
+
+
+def auto_w(name, P):
+    """Bone weights for a vertex of part `name` at rest position P. Every limb hangs straight
+    down in the rest pose, so the blend across a joint is a function of height alone, which
+    also guarantees that shells overlapping at a joint move together."""
+    z = P.z
+    sfx = name[-2:] if name[-2:] in ("_R", "_L") else ""
+    base = name[:-2] if sfx else name
+    if base == "pelvis":
+        t = sstep(z, 1.09, 0.055)
+        return {"pelvis": 1 - t, "spine": t}
+    if base == "torso":
+        t1 = sstep(z, 1.09, 0.055)
+        t2 = sstep(z, 1.30, 0.085)
+        return {"pelvis": 1 - t1, "spine": t1 * (1 - t2), "chest": t1 * t2}
+    if base == "head":
+        t = sstep(z, 1.558, 0.032)
+        return {"chest": 1 - t, "head": t}
+    if base == "arm_u":
+        e = sstep(z, J_ELBOW.z, 0.045)
+        c = sstep(z, 1.485, 0.05) * 0.5
+        return {"arm_l" + sfx: 1 - e, "arm_u" + sfx: e * (1 - c), "chest": e * c}
+    if base == "arm_l":
+        e = sstep(z, J_ELBOW.z, 0.045)
+        h = sstep(z, J_WRIST.z, 0.022)
+        return {"hand" + sfx: 1 - h, "arm_l" + sfx: h * (1 - e), "arm_u" + sfx: h * e}
+    if base == "hand":
+        h = sstep(z, J_WRIST.z, 0.022)
+        return {"hand" + sfx: 1 - h, "arm_l" + sfx: h}
+    if base == "leg_u":
+        k = sstep(z, J_KNEE.z, 0.055)
+        p = sstep(z, 0.965, 0.06) * 0.65
+        return {"leg_l" + sfx: 1 - k, "leg_u" + sfx: k * (1 - p), "pelvis": k * p}
+    if base == "leg_l":
+        k = sstep(z, J_KNEE.z, 0.055)
+        a = sstep(z, 0.150, 0.03)
+        return {"foot" + sfx: 1 - a, "leg_l" + sfx: a * (1 - k), "leg_u" + sfx: a * k}
+    if base == "foot":
+        a = sstep(z, 0.168, 0.028)
+        return {"foot" + sfx: 1 - a, "leg_l" + sfx: a}
+    if base == "blade":
+        return {"blade" + sfx: 1.0}
+    if base.startswith("tail"):
+        return tail_w(name[5:], P)
+    raise KeyError(name)
+
+
+def tail_w(name, P):
+    """Weights down a coat-tail chain: hangs off the pelvis under the belt, then link to link."""
+    zs = TAIL_Z[name[0]]
+    z = P.z
+    sh = [1.0] + [0.0] * (TAIL_LINKS - 1)
+    for k in range(1, TAIL_LINKS):
+        below = (zs[k] - zs[k + 1]) if k + 1 < TAIL_LINKS else (zs[k - 1] - zs[k])
+        h = 0.42 * min(zs[k - 1] - zs[k], below)
+        t = smooth((zs[k] - z + h) / (2 * h))
+        for j in range(k):
+            sh[k] += sh[j] * t
+            sh[j] *= 1 - t
+    p = sstep(z, 1.045, 0.045)
+    w = {"pelvis": p}
+    for k in range(TAIL_LINKS):
+        w["tail_%s_%d" % (name, k)] = sh[k] * (1 - p)
+    return w
 
 TORSO = Tube([
     (1.04, 0.112, 0.088, 0.086, 0, 0, 2.2),
@@ -448,7 +594,7 @@ def build_pelvis():
     # sash knot + crystal buckle, off centre toward the casting side
     b = belt.point(radians(74), 1.086)
     n = belt.normal(radians(74), 1.086)
-    p.add(crystal(b - n * 0.01, b + n * 0.02, 0.034, n=4, mats=("mint", "ice"), waist=0.5, twist=pi / 4, base_scale=1.0))
+    p.add(crystal(b - n * 0.01, b + n * 0.02, 0.034, n=4, mats=("mint", "ice"), waist=0.5, twist=pi / 4, base_scale=1.0), w="rigid")
     # two short sash ends hanging from the knot
     for k, (ang, L) in enumerate(((84, 0.20), (66, 0.15))):
         top, bot = [], []
@@ -466,7 +612,8 @@ def build_pelvis():
                 row_b.append(P + N * (0.014 - 0.006 * t))
             top.append(row_t)
             bot.append(row_b)
-        p.add(shade(slab(top, bot, lambda r, c: "violet" if r < 3 else "violet_lt", "violet"), angle=50))
+        # the sash ends lie on the front-right coat tail and ride its chain
+        p.add(shade(slab(top, bot, lambda r, c: "violet" if r < 3 else "violet_lt", "violet"), angle=50), w="chain:FR")
     return p
 
 
@@ -485,7 +632,7 @@ def build_torso():
     for v in (0.22, 0.5, 0.78):
         a, z = aL(v) - radians(13), zf(0, v)
         P, N = TORSO.point(a, z), TORSO.normal(a, z)
-        p.add(crystal(P, P + N * 0.02, 0.013, n=4, mats=("mint", "ice"), waist=0.45, base_scale=1.0))
+        p.add(crystal(P, P + N * 0.02, 0.013, n=4, mats=("mint", "ice"), waist=0.45, base_scale=1.0), w="rigid")
     # lighter yoke across the shoulder blades, dipping to a point on the spine
     p.add(shade(TORSO.patch(lambda u, v: radians(lerp(196, 344, u)),
                             lambda u, v: lerp(1.468, 1.40 - 0.10 * (1 - abs(2 * u - 1)) ** 1.2, v),
@@ -510,7 +657,7 @@ def build_torso():
             f = bmx.faces.new([vs[i] for i in idx])
             f.material_index = MI[m]
         close_shell(bmx)
-        p.add(shade(bmx, flat=True))
+        p.add(shade(bmx, flat=True), w="rigid")
 
     # high standing collar: navy outside, violet inside, snow fur on the rim
     def collar_pt(u, v, off):
@@ -525,7 +672,7 @@ def build_torso():
     NU, NV = 18, 4
     top = [[collar_pt(i / NU, j / NV, 0.007) for i in range(NU + 1)] for j in range(NV + 1)]
     bot = [[collar_pt(i / NU, j / NV, -0.004) for i in range(NU + 1)] for j in range(NV + 1)]
-    p.add(shade(slab(top, bot, lambda r, c: "navy", "violet", "violet"), angle=60))
+    p.add(shade(slab(top, bot, lambda r, c: "navy", "violet", "violet"), angle=60), w="chest")
     NT = 17
     for k in range(NT):
         u = k / (NT - 1)
@@ -537,13 +684,13 @@ def build_torso():
         r = (0.041, 0.033, 0.037)[k % 3] * (0.8 if k in (0, NT - 1) else 1.0)
         dz = (0.006, -0.012, 0.0)[k % 3]
         p.add(puff(P + V(0, 0, dz) + out * (0.0, 0.014, 0.006)[k % 3],
-                   tang * (1 if k % 2 else -1) + V(0, 0, (0.5, -0.35, 0.1)[k % 3]) + out * 0.3, r, r * 1.3))
+                   tang * (1 if k % 2 else -1) + V(0, 0, (0.5, -0.35, 0.1)[k % 3]) + out * 0.3, r, r * 1.3), w="chest")
 
     # casting shoulder: a cluster of ice shards. other shoulder: a sharp swept violet epaulette.
     s = V(0.178, -0.005, 1.478)
-    p.add(crystal(s, s + V(0.085, -0.03, 0.115), 0.036, 5, twist=0.3))
-    p.add(crystal(s + V(-0.03, 0.02, 0.0), s + V(0.0, 0.05, 0.085), 0.027, 5, mats=("cyan", "ice", "mint")))
-    p.add(crystal(s + V(0.01, -0.04, -0.005), s + V(0.07, -0.10, 0.05), 0.025, 5, mats=("violet_lt", "ice", "cyan")))
+    p.add(crystal(s, s + V(0.085, -0.03, 0.115), 0.036, 5, twist=0.3), w="chest")
+    p.add(crystal(s + V(-0.03, 0.02, 0.0), s + V(0.0, 0.05, 0.085), 0.027, 5, mats=("cyan", "ice", "mint")), w="chest")
+    p.add(crystal(s + V(0.01, -0.04, -0.005), s + V(0.07, -0.10, 0.05), 0.025, 5, mats=("violet_lt", "ice", "cyan")), w="chest")
     e = V(-0.150, 0.0, 1.487)
     bmx = bmesh.new()
     pts = [e + V(0.03, 0.0, 0.014), e + V(-0.02, 0.075, -0.012), e + V(-0.13, 0.0, 0.004), e + V(-0.02, -0.085, -0.012),
@@ -554,7 +701,7 @@ def build_torso():
         f = bmx.faces.new([vs[i] for i in idx])
         f.material_index = MI[m]
     close_shell(bmx)
-    p.add(shade(bmx, flat=True))
+    p.add(shade(bmx, flat=True), w="chest")
     return p
 
 
@@ -571,16 +718,16 @@ def build_head():
         (1.812, 0.030, 0.036, 0.048, 0, -0.010),
         (1.820, 0.008, 0.008, 0.01, 0, -0.012),
     ])
-    p.add(shade(hood.mesh(14, 2, "navy")))
+    p.add(shade(hood.mesh(14, 2, "navy")), w="head")
     # swept-back blade crest: the speed-skater's aero helmet, in cut ice
     st = [(-0.02, 1.775, 0.050, 0.030), (-0.10, 1.785, 0.050, 0.024), (-0.19, 1.805, 0.034, 0.014), (-0.27, 1.83, 0.016, 0.006)]
     rings = [[V(0, y, z + h), V(w, y, z), V(0, y, z - h), V(-w, y, z)] for (y, z, h, w) in st]
     fin = loft(rings, matfn=lambda r, i: ("cyan", "ice", "cyan", "ice")[(i + r) % 4] if i < 2 else ("violet_lt", "cyan")[(i + r) % 2], tip1=V(0, -0.345, 1.86))
-    p.add(shade(fin, flat=True))
+    p.add(shade(fin, flat=True), w="head")
     # two small side vanes
     for sx in (1, -1):
         b = V(0.075 * sx, -0.03, 1.735)
-        p.add(crystal(b, b + V(0.03 * sx, -0.15, 0.03), 0.02, 4, mats=("cyan", "ice")))
+        p.add(crystal(b, b + V(0.03 * sx, -0.15, 0.03), 0.02, 4, mats=("cyan", "ice")), w="head")
 
     # faceted mask, one V-shaped visor slit
     T0, T1 = (0, 0.066, 1.812), (0.052, 0.046, 1.782)
@@ -602,7 +749,7 @@ def build_head():
         (iS0, iC0, iC1, "ice"), (iS0, iC1, iS1, "cyan"), (iS1, iC1, iC2, "ice"), (iS1, iC2, iS2, "violet_lt"),
         (iC0, iK0, iJ1, "cyan"), (iC0, iJ1, iC1, "ice"), (iC1, iJ1, iC2, "cyan"),
     ]
-    p.add(net_shell(verts, faces, 0.012, V(0, 0.0, 1.69)))
+    p.add(net_shell(verts, faces, 0.012, V(0, 0.0, 1.69)), w="head")
     # mint glow sliver deep in the slit
     for sx in (1, -1):
         a0, a1 = V(0.004 * sx, 0.1005, 1.7165), V(0.083 * sx, 0.046, 1.7415)
@@ -614,7 +761,7 @@ def build_head():
         for idx in order:
             f = bmx.faces.new([vs[i] for i in idx])
             f.material_index = MI["mint"]
-        p.add(shade(bmx, flat=True))
+        p.add(shade(bmx, flat=True), w="head")
     bmesh.ops.scale(p.bm, vec=(1.1, 1.1, 1.1), space=Matrix.Translation(-J_NECK), verts=p.bm.verts[:])
     return p
 
@@ -637,7 +784,7 @@ def build_arm(side):
         (1.512, 0.034, 0.036, 0.036, X - 0.016),
         (1.524, 0.012, 0.012, 0.012, X - 0.02),
     ])
-    up.add(shade(t.mesh(10, 2, "navy")), mir)
+    up.add(shade(t.mesh(10, 2, "navy", extra=[(1.165, 1.24, 0.016), (1.43, 1.52, 0.02)])), mir)
     up.add(shade(t.ribbon([(0.0, lerp(1.45, 1.21, k / 8)) for k in range(9)], 0.02, 0.009, "violet"), angle=50), mir)
     up.add(shade(t.ribbon([(2 * pi * k / 12, 1.215) for k in range(13)], 0.014, 0.008, "cyan"), angle=50), mir)
 
@@ -662,22 +809,22 @@ def build_arm(side):
         def mf(z, a):
             k = int(a / (2 * pi) * 10)
             return "ice" if z < 1.04 + (0.035 if k % 2 else 0.0) else "navy"
-        lo.add(shade(f.mesh(10, 3, matfn=mf)))
+        lo.add(shade(f.mesh(10, 3, matfn=mf, extra=[(1.13, 1.213, 0.016)])))
         lo.add(shade(cuff.mesh(10, 1, matfn=lambda z, a: "mint" if z < 1.0 else "ice")))
         for ang, z, L, r in ((0, 1.07, 0.11, 0.026), (-70, 1.03, 0.085, 0.022), (60, 1.04, 0.075, 0.02), (180, 1.08, 0.06, 0.018), (-140, 1.02, 0.05, 0.016)):
             a = radians(ang)
             b = cuff.point(a, z) - V(cos(a), sin(a), 0) * 0.012
-            lo.add(crystal(b, b + V(cos(a) * 0.75, sin(a) * 0.75, 0.75) * L, r, 5, twist=ang))
+            lo.add(crystal(b, b + V(cos(a) * 0.75, sin(a) * 0.75, 0.75) * L, r, 5, twist=ang), w="rigid")
         for k in range(7):
             a = 2 * pi * (k + 0.5) / 7
             b = cuff.point(a, 1.105)
-            lo.add(tuft(b - V(cos(a), sin(a), 0) * 0.015, V(cos(a), sin(a), 0.5), 0.05, 0.026, bend=V(0, 0, -0.3)))
+            lo.add(tuft(b - V(cos(a), sin(a), 0) * 0.015, V(cos(a), sin(a), 0.5), 0.05, 0.026, bend=V(0, 0, -0.3)), w="rigid")
     else:
-        lo.add(shade(f.mesh(10, 2, "navy")), mir)
+        lo.add(shade(f.mesh(10, 2, "navy", extra=[(1.13, 1.213, 0.016)])), mir)
         lo.add(shade(cuff.mesh(10, 1, "violet")), mir)
         lo.add(shade(cuff.ribbon([(2 * pi * k / 12, 1.094) for k in range(13)], 0.016, 0.008, "cyan"), angle=50), mir)
         b = cuff.point(0, 1.09)
-        lo.add(crystal(b - V(0.01, 0, 0), b + V(0.03, 0, 0.085), 0.024, 4, mats=("cyan", "ice")), mir)
+        lo.add(crystal(b - V(0.01, 0, 0), b + V(0.03, 0, 0.085), 0.024, 4, mats=("cyan", "ice")), mir, w="rigid")
 
     hand = Part("hand" + sfx, J(J_WRIST), "arm_l" + sfx)
     glove = "mint" if R else "navy_deep"
@@ -710,10 +857,10 @@ def build_arm(side):
         # frost on the back of the casting hand
         for (dy, dz, L) in ((0.012, 0.905, 0.05), (-0.014, 0.89, 0.04)):
             b = V(X + 0.012, dy, dz)
-            hand.add(crystal(b, b + V(0.03, 0, 0.03).normalized() * L, 0.014, 4, mats=("ice", "cyan")))
+            hand.add(crystal(b, b + V(0.03, 0, 0.03).normalized() * L, 0.014, 4, mats=("ice", "cyan")), w="hand")
     else:
         b = V(-(X + 0.014), 0.0, 0.90)
-        hand.add(crystal(b + V(0.006, 0, 0), b + V(-0.014, 0, 0), 0.026, 4, mats=("violet", "violet_lt"), waist=0.5, base_scale=1.0, twist=pi / 4))
+        hand.add(crystal(b + V(0.006, 0, 0), b + V(-0.014, 0, 0), 0.026, 4, mats=("violet", "violet_lt"), waist=0.5, base_scale=1.0, twist=pi / 4), w="hand")
 
 
 def build_leg(side):
@@ -732,7 +879,7 @@ def build_leg(side):
         (0.975, 0.074, 0.078, 0.082, X),
         (1.01, 0.03, 0.03, 0.03, X),
     ])
-    th.add(shade(t.mesh(12, 2, "navy_deep")), mir)
+    th.add(shade(t.mesh(12, 2, "navy_deep", extra=[(0.50, 0.62, 0.018), (0.90, 1.0, 0.03)])), mir)
     # thigh plate, front-outer, with a V-pointed lower edge
     th.add(shade(t.patch(lambda u, v: radians(lerp(-25, 125, u)),
                          lambda u, v: lerp(0.90 - 0.03 * abs(2 * u - 1), 0.66 - 0.07 * (1 - abs(2 * u - 1)) ** 1.3, v),
@@ -751,7 +898,7 @@ def build_leg(side):
         (0.545, 0.050, 0.051, 0.051, X),
         (0.572, 0.025, 0.025, 0.025, X),
     ])
-    sh.add(shade(s.mesh(12, 2, "navy_deep")), mir)
+    sh.add(shade(s.mesh(12, 2, "navy_deep", extra=[(0.47, 0.572, 0.018)])), mir)
     # greave: a ridged shell over the shin rising into a pointed knee guard
     def ztop(u):
         return 0.50 + 0.105 * (1 - abs(2 * u - 1)) ** 1.6
@@ -759,7 +906,7 @@ def build_leg(side):
                          lambda u, v: lerp(ztop(u), 0.165 + 0.03 * abs(2 * u - 1), v),
                          10, 7, lift=0.009, mat="cyan",
                          liftfn=lambda u, v: 0.016 * (1 - abs(2 * u - 1)) ** 2 + (0.02 * (1 - abs(2 * u - 1)) ** 2 * max(0.0, 1 - v * 4)),
-                         matfn=lambda u, v: "ice" if (v < 0.16 or abs(u - 0.5) < 0.101) else "cyan"), angle=28), mir)
+                         matfn=lambda u, v: "ice" if (v < 0.16 or abs(u - 0.5) < 0.101) else "cyan"), angle=28), mir, w="leg_l")
     sh.add(shade(s.ribbon([(2 * pi * k / 12, 0.175) for k in range(13)], 0.02, 0.01, "violet"), angle=50), mir)
     # racing stripe down the back of the calf: the chase camera mostly sees her from behind
     sh.add(shade(s.ribbon([(radians(270), lerp(0.52, 0.19, k / 8)) for k in range(9)], 0.022, 0.009, "cyan"), angle=50), mir)
@@ -777,7 +924,7 @@ def build_leg(side):
             ring.append(V(X + w * sgn(c) * abs(c) ** e, y, zc + h * sgn(sn) * abs(sn) ** e))
         rings.append(ring)
     boot = loft(rings, matfn=lambda r, i: "navy" if r < 3 else "navy_lite", tip1=V(X, 0.205, 0.064))
-    ft.add(shade(boot, angle=50), mir)
+    ft.add(shade(boot, angle=50), mir, w="foot")
     cuffb = Tube([(0.125, 0.040, 0.044, 0.044, X), (0.15, 0.046, 0.05, 0.05, X), (0.185, 0.05, 0.054, 0.054, X), (0.195, 0.04, 0.042, 0.042, X)])
     ft.add(shade(cuffb.mesh(10, 1, "violet")), mir)
 
@@ -800,63 +947,112 @@ def build_leg(side):
         f.material_index = MI["ice"]
     bmesh.ops.triangulate(bm, faces=[fa, fb])
     close_shell(bm)
-    bl.add(shade(bm, flat=True), mir)
+    bl.add(shade(bm, flat=True), mir, w="blade")
+
+
+def _hem_back(u):
+    if u < 0.62:
+        return 0.50 - 0.19 * smooth(u / 0.62)
+    return 0.31 + 0.10 * smooth((u - 0.62) / 0.38)
+
+
+def _hem_front(u):
+    return 0.50 + 0.17 * u ** 1.4
+
+
+TAIL_SPECS = {
+    "B": (lambda u, z: radians(lerp(360, 275.5, u)), _hem_back),
+    "F": (lambda u, z: radians(lerp(0, lerp(50, 70, smooth((z - 0.5) / 0.6)), u)), _hem_front),
+}
+
+
+def tail_joint(name, k):
+    afn = TAIL_SPECS[name[0]][0]
+    z = TAIL_Z[name[0]][k]
+    P = SKIRT.point(afn(0.5, z), z)
+    return mirror_pt(P) if name[1] == "L" else P
 
 
 def build_tails():
-    def hem_back(u):
-        if u < 0.62:
-            return 0.50 - 0.19 * smooth(u / 0.62)
-        return 0.31 + 0.10 * smooth((u - 0.62) / 0.38)
-    def hem_front(u):
-        return 0.50 + 0.17 * u ** 1.4
-    specs = {
-        "BR": (lambda u, z: radians(lerp(360, 275.5, u)), hem_back),
-        "FR": (lambda u, z: radians(lerp(0, lerp(50, 70, smooth((z - 0.5) / 0.6)), u)), hem_front),
-    }
+    """Four coat panels, each ONE continuous sheet from the belt to the hem (no seam half way
+    down any more), dense enough in rows to curve smoothly along its four-bone chain."""
     NC = 7
+    NR = 15
     TH = 0.007
-    for key, (afn, hem) in specs.items():
+    for key in ("B", "F"):
+        afn, hem = TAIL_SPECS[key]
         for side in ("R", "L"):
-            name = key[0] + side
-            mir = side == "L"
-            amid = afn(0.5, 1.1)
-            j0 = SKIRT.point(amid, 1.095)
-            j1 = SKIRT.point(afn(0.5, TAIL_SPLIT_Z), TAIL_SPLIT_Z)
-            if mir:
-                j0, j1 = mirror_pt(j0), mirror_pt(j1)
-            for seg in (0, 1):
-                part = Part("tail_%s_%d" % (name, seg), j0 if seg == 0 else j1, "pelvis" if seg == 0 else "tail_%s_0" % name)
-                NR = 4 if seg == 0 else 6
-                top, bot = [], []
-                for r in range(NR + 1):
-                    v = r / NR
-                    rt, rb = [], []
-                    for c in range(NC + 1):
-                        u = c / NC
-                        z = lerp(1.10, TAIL_SPLIT_Z, v) if seg == 0 else lerp(TAIL_SPLIT_Z, hem(u), v)
-                        a = afn(u, z)
-                        P, N = SKIRT.point(a, z), SKIRT.normal(a, z)
-                        # a little flare and curl outward toward the hem
-                        fl = 0.012 * max(0.0, (TAIL_SPLIT_Z - z) / 0.4) ** 2 if key == "BR" else 0.0
-                        rt.append(P + N * (TH + fl))
-                        rb.append(P + N * (-TH + fl))
-                    top.append(rt)
-                    bot.append(rb)
-                if seg == 0:
-                    mf = lambda r, c: "navy"
-                else:
-                    def mf(r, c, NR=NR, key=key):
-                        if r == NR - 1:
-                            return "cyan"
-                        if key == "BR" and r >= NR - 3 - (c % 2):
-                            return "snow"
-                        return "navy"
-                part.add(shade(slab(top, bot, mf, "violet", "cyan"), angle=55), mir)
+            name = key + side
+            part = Part("tail_" + name)
+            top, bot = [], []
+            for r in range(NR + 1):
+                v = r / NR
+                rt, rb = [], []
+                for c in range(NC + 1):
+                    u = c / NC
+                    z = lerp(1.10, hem(u), v)
+                    a = afn(u, z)
+                    P, N = SKIRT.point(a, z), SKIRT.normal(a, z)
+                    # a little flare and curl outward toward the hem
+                    fl = 0.012 * max(0.0, (TAIL_SPLIT_Z - z) / 0.4) ** 2 if key == "B" else 0.0
+                    rt.append(P + N * (TH + fl))
+                    rb.append(P + N * (-TH + fl))
+                top.append(rt)
+                bot.append(rb)
+
+            def mf(r, c, key=key):
+                if r == NR - 1:
+                    return "cyan"
+                if key == "B" and r >= NR - 5 - (c % 2):
+                    return "snow"
+                return "navy"
+            part.add(shade(slab(top, bot, mf, "violet", "cyan"), angle=55), side == "L", w="chain:" + name)
+
+
+# ------------------------------------------------------------------ skeleton
+BONES = []
+
+
+def bone(name, head, tail, parent):
+    BONES.append((name, Vector(head), Vector(tail), parent))
+
+
+def define_bones():
+    bone("pelvis", J_PELVIS, J_TORSO, None)
+    bone("spine", J_TORSO, J_CHEST, "pelvis")
+    bone("chest", J_CHEST, J_NECK, "spine")
+    bone("head", J_NECK, J_NECK + V(0, 0, 0.22), "chest")
+    for side in ("R", "L"):
+        m = (lambda v: Vector(v)) if side == "R" else mirror_pt
+        sfx = "_" + side
+        bone("arm_u" + sfx, m(J_SHOULDER), m(J_ELBOW), "chest")
+        bone("arm_l" + sfx, m(J_ELBOW), m(J_WRIST), "arm_u" + sfx)
+        bone("hand" + sfx, m(J_WRIST), m(J_WRIST + V(0, 0, -0.09)), "arm_l" + sfx)
+        bone("leg_u" + sfx, m(J_HIP), m(J_KNEE), "pelvis")
+        bone("leg_l" + sfx, m(J_KNEE), m(J_ANKLE), "leg_u" + sfx)
+        bone("foot" + sfx, m(J_ANKLE), m(J_ANKLE + V(0, 0.12, -0.05)), "leg_l" + sfx)
+        # points straight forward with no roll so its rest axes are the model axes: the
+        # game scales this bone along them to shorten the blade when she is not skating
+        bone("blade" + sfx, m(J_BLADE), m(J_BLADE + V(0, 0.12, 0)), "foot" + sfx)
+    for name in TAIL_NAMES:
+        for k in range(TAIL_LINKS):
+            h = tail_joint(name, k)
+            if k + 1 < TAIL_LINKS:
+                t = tail_joint(name, k + 1)
+            else:
+                t = h + (h - tail_joint(name, k - 1)).normalized() * 0.16
+            bone("tail_%s_%d" % (name, k), h, t, "pelvis" if k == 0 else "tail_%s_%d" % (name, k - 1))
+
+
+define_bones()
+BONE_NAMES = set(b[0] for b in BONES)
+ARM = None
+BODY = None
 
 
 # ------------------------------------------------------------------ assemble
 def assemble():
+    global ARM, BODY
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mats = make_materials()
     build_pelvis()
@@ -866,77 +1062,97 @@ def assemble():
         build_arm(s)
         build_leg(s)
     build_tails()
-    tris = 0
-    for p in PARTS.values():
-        ob = p.build(mats)
-        tris += sum(len(f.vertices) - 2 for f in ob.data.polygons)
-    for p in PARTS.values():
-        if p.parent:
-            par = PARTS[p.parent]
-            p.ob.parent = par.ob
-            p.ob.matrix_parent_inverse.identity()
-            p.ob.location = p.joint - par.joint
-        else:
-            p.ob.location = p.joint
+
+    arm_data = bpy.data.armatures.new("IceRig")
+    ARM = bpy.data.objects.new("IceRig", arm_data)
+    bpy.context.scene.collection.objects.link(ARM)
+    bpy.context.view_layer.objects.active = ARM
+    ARM.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = {}
+    for name, h, t, parent in BONES:
+        b = arm_data.edit_bones.new(name)
+        b.head, b.tail = h, t
+        b.roll = 0.0
+        if parent:
+            b.parent = eb[parent]
+            b.use_connect = False
+        eb[name] = b
+    bpy.ops.object.mode_set(mode="OBJECT")
+    ARM.select_set(False)
+
+    obs = [p.build(mats) for p in PARTS.values()]
+    for ob in obs:
+        ob.select_set(True)
+    bpy.context.view_layer.objects.active = obs[0]
+    bpy.ops.object.join()
+    BODY = bpy.context.view_layer.objects.active
+    BODY.name = "IceBody"
+    BODY.data.name = "IceBody"
+    me = BODY.data
+    md = BODY.modifiers.new("Armature", "ARMATURE")
+    md.object = ARM
+    BODY.parent = ARM
+    unw = sum(1 for v in me.vertices if len(v.groups) == 0)
+    over = sum(1 for v in me.vertices if len(v.groups) > 4)
+    tris = sum(len(f.vertices) - 2 for f in me.polygons)
+    print("ICE BUILD: %d verts, %d tris, %d bones, %d unweighted, %d over 4 influences, %d materials"
+          % (len(me.vertices), tris, len(BONES), unw, over, len(me.materials)))
+    assert unw == 0 and over == 0
     bpy.context.view_layer.update()
-    print("ICE parts:", len(PARTS), "triangles:", tris)
     return tris
 
 
 def export():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    kw = dict(filepath=os.path.abspath(OUT), export_format="GLB", export_apply=True, export_yup=True,
-              export_materials="EXPORT", export_animations=False)
-    try:
-        bpy.ops.export_scene.gltf(**kw)
-    except TypeError as e:
-        print("gltf export retry:", e)
-        bpy.ops.export_scene.gltf(filepath=os.path.abspath(OUT), export_format="GLB")
-    print("EXPORTED", os.path.abspath(OUT))
+    bpy.ops.export_scene.gltf(filepath=os.path.abspath(OUT), export_format="GLB", use_selection=False,
+                              export_apply=False, export_skins=True, export_def_bones=False,
+                              export_animations=False, export_yup=True, export_materials="EXPORT",
+                              export_influence_nb=4, export_all_influences=False)
+    print("EXPORTED", os.path.relpath(os.path.abspath(OUT), os.path.join(HERE, "..")))
 
 
 # ------------------------------------------------------------------ preview renders
-def rot(name, x=0.0, y=0.0, z=0.0):
-    ob = PARTS[name].ob
-    ob.rotation_euler = (radians(x), radians(y), radians(z))
-
-
 def apply_pose(pose):
-    """Rough test poses so joints and coat can be judged in Blender. +x rot = swing limb back."""
+    """Rough test poses so the skinning at the joints and the coat can be judged in Blender.
+    Rotations are in degrees about the model axes through the bone's joint, relative to the
+    parent (the same convention the game script uses). +x = swing the limb back."""
+    drop = 0.0
+    R = {}
     if pose == "skate":
-        PARTS["pelvis"].ob.location.z -= 0.22
-        rot("pelvis", x=-30)
-        rot("torso", x=-28)
-        rot("head", x=45)
-        rot("leg_u_R", x=-62)
-        rot("leg_l_R", x=78)
-        rot("foot_R", x=14)
-        rot("leg_u_L", x=10, y=-42)
-        rot("leg_l_L", x=28)
-        rot("foot_L", x=-6)
-        rot("arm_u_R", x=-95)
-        rot("arm_l_R", x=-20)
-        rot("arm_u_L", x=55, y=20)
-        rot("arm_l_L", x=-10, y=-95)
+        drop = -0.22
+        R = {"pelvis": (-30, 0, 0), "spine": (-14, 0, 0), "chest": (-14, 0, 0), "head": (45, 0, 0),
+             "leg_u_R": (-62, 0, 0), "leg_l_R": (78, 0, 0), "foot_R": (14, 0, 0),
+             "leg_u_L": (10, -42, 0), "leg_l_L": (28, 0, 0), "foot_L": (-6, 0, 0),
+             "arm_u_R": (-95, 0, 0), "arm_l_R": (-20, 0, 0), "arm_u_L": (55, 20, 0), "arm_l_L": (-10, -95, 0),
+             "tail_FR_0": (-35, 0, 0), "tail_FR_1": (-25, 0, 0), "tail_FL_0": (-5, 0, 0)}
         for n in ("BR", "BL"):
-            rot("tail_%s_0" % n, x=58)
-            rot("tail_%s_1" % n, x=14)
-        rot("tail_FR_0", x=-45)
-        rot("tail_FR_1", x=-25)
+            R.update({"tail_%s_0" % n: (30, 0, 0), "tail_%s_1" % n: (18, 0, 0), "tail_%s_2" % n: (12, 0, 0), "tail_%s_3" % n: (8, 0, 0)})
     elif pose == "run":
-        rot("torso", x=-12)
-        rot("leg_u_R", x=-45)
-        rot("leg_l_R", x=60)
-        rot("leg_u_L", x=25)
-        rot("leg_l_L", x=35)
-        rot("arm_u_R", x=35)
-        rot("arm_l_R", x=-70)
-        rot("arm_u_L", x=-30)
-        rot("arm_l_L", x=-70)
+        R = {"spine": (-6, 0, 0), "chest": (-6, 0, 0), "leg_u_R": (-45, 0, 0), "leg_l_R": (60, 0, 0),
+             "leg_u_L": (25, 0, 0), "leg_l_L": (35, 0, 0), "arm_u_R": (35, 0, 0), "arm_l_R": (-70, 0, 0),
+             "arm_u_L": (-30, 0, 0), "arm_l_L": (-70, 0, 0), "tail_FR_0": (-30, 0, 0), "tail_FR_1": (-15, 0, 0)}
         for n in ("BR", "BL"):
-            rot("tail_%s_0" % n, x=30)
-            rot("tail_%s_1" % n, x=18)
-    bpy.context.view_layer.update()
+            R.update({"tail_%s_0" % n: (20, 0, 0), "tail_%s_1" % n: (14, 0, 0), "tail_%s_2" % n: (10, 0, 0), "tail_%s_3" % n: (6, 0, 0)})
+    elif pose == "bend":     # every hinge at a right angle: the worst case for the weights
+        R = {"spine": (-25, 0, 0), "chest": (-25, 0, 0), "head": (30, 30, 0),
+             "leg_u_R": (-90, 0, 0), "leg_l_R": (110, 0, 0), "leg_u_L": (30, 0, 0), "leg_l_L": (60, 0, 0),
+             "arm_u_R": (-90, 0, 0), "arm_l_R": (-100, 0, 0), "hand_R": (-40, 0, 0),
+             "arm_u_L": (0, 0, -80), "arm_l_L": (-90, 0, 0), "tail_FR_0": (-70, 0, 0), "tail_FR_1": (-20, 0, 0)}
+    from mathutils import Euler
+    N = {}
+    for name, head, tail, parent in BONES:
+        e = R.get(name, (0, 0, 0))
+        L = Euler((radians(e[0]), radians(e[1]), radians(e[2])), "XYZ").to_matrix()
+        if parent is None:
+            N[name] = (L, head + V(0, 0, drop))
+        else:
+            pb_, po = N[parent]
+            ph = next(b[1] for b in BONES if b[0] == parent)
+            N[name] = (pb_ @ L, po + pb_ @ (head - ph))
+        M = Matrix.Translation(N[name][1]) @ N[name][0].to_4x4() @ Matrix.Translation(-head)
+        ARM.pose.bones[name].matrix = M @ ARM.data.bones[name].matrix_local
+        bpy.context.view_layer.update()
 
 
 def render(outdir, tag):
@@ -1021,7 +1237,8 @@ def render(outdir, tag):
 
 
 assemble()
-export()
+if not NOEXPORT:
+    export()
 if RENDER_DIR:
     if POSE:
         apply_pose(POSE)

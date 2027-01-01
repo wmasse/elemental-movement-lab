@@ -8,9 +8,13 @@ var jet_thrust_min := 30.0   # thrust the moment you ignite
 var jet_thrust := 72.0       # thrust once the jet has spooled up
 var jet_spool := 0.6         # seconds to reach full thrust
 var jet_kick := 7.0          # instant shove on ignition
+var jet_kick_rest := 0.7     # seconds the jet must have been off for a full kick (tapping the jet gives almost none)
 var jet_turn := 2.8          # how fast the thrust swings round to where you look (lower = heavier, less controlled)
 var jet_lift := 0.2         # share of gravity the jet cancels
-var jet_max := 44.0
+var jet_max := 44.0           # the jet never pushes your total speed past this; above it, thrust only turns you
+var jet_climb_max := 16.0    # fastest the jet can lift you (m/s): one full tank straight up is about the height of the Needle
+var burn_max := 58.0         # the afterburner may overshoot jet_max, up to this
+var blast_max := 66.0        # a blast may overshoot that again, up to this: the fastest fire can throw itself
 var hover_lift := 16.0
 var hover_max_rise := 7.0
 var blast_force := 19.0
@@ -22,6 +26,7 @@ var burn_left := 0.0
 var burn_dir := Vector3.FORWARD
 var puff_t := 0.0
 var jet_time := 0.0
+var jet_off := 9.0           # seconds since the jet last burned
 var jet_dir := Vector3.FORWARD
 var fx   # FireFx node: flames, ribbon, blast, afterburner hoops
 
@@ -73,19 +78,43 @@ func physics(delta: float) -> void:
 		if jet_time <= 0.0:
 			# Ignition: the thrust starts where you look and shoves you.
 			jet_dir = look
-			p.velocity += look * jet_kick
-		# The thrust has weight: it swings toward your aim instead of snapping to it.
-		jet_dir = jet_dir.slerp(look, minf(1.0, jet_turn * delta)).normalized()
+			# The kick is for a fresh ignition. It scales with how long the jet was off and
+			# never lifts you past the jet's own top speed (tapping used to reach 90 m/s).
+			var k0: float = p.velocity.length()
+			p.velocity += look * jet_kick * clampf(jet_off / jet_kick_rest, 0.0, 1.0)
+			var k1: float = p.velocity.length()
+			if k1 > jet_max and k1 > k0:
+				p.velocity *= maxf(k0, jet_max) / k1
+		jet_off = 0.0
+		# The thrust has weight: it swings toward your aim instead of snapping to it. Heading
+		# and tilt turn separately, so flipping the aim right round swings the thrust round the
+		# horizon (a straight swing between opposite directions went over the top or underneath).
+		var tj := minf(1.0, jet_turn * delta)
+		var yaw_j := lerp_angle(atan2(jet_dir.x, jet_dir.z), atan2(look.x, look.z), tj)
+		var pit_j := lerpf(asin(clampf(jet_dir.y, -1.0, 1.0)), asin(clampf(look.y, -1.0, 1.0)), tj)
+		if absf(jet_dir.y) > 0.999:
+			yaw_j = atan2(look.x, look.z)   # pointing straight up or down has no heading of its own
+		jet_dir = Vector3(sin(yaw_j) * cos(pit_j), sin(pit_j), cos(yaw_j) * cos(pit_j))
 		jet_time += delta
 		var power = lerpf(jet_thrust_min, jet_thrust, clampf(jet_time / jet_spool, 0.0, 1.0))
+		var sp0: float = p.velocity.length()
+		var vy0: float = p.velocity.y
 		if p.velocity.dot(jet_dir) < jet_max:
 			p.velocity += jet_dir * power * delta
 		if not p.is_on_floor():
 			p.velocity.y += p.gravity * jet_lift * delta
+		# Climb limit: thrust cannot raise the climb rate past jet_climb_max.
+		if p.velocity.y > jet_climb_max and p.velocity.y > vy0:
+			p.velocity.y = maxf(vy0, jet_climb_max)
+		# Total speed limit: turning must not stack old speed on top of new (it used to reach 130 m/s).
+		var sp1: float = p.velocity.length()
+		if sp1 > jet_max and sp1 > sp0:
+			p.velocity *= maxf(sp0, jet_max) / sp1
 		flame = true
 		vis_mode = "jet"
 	else:
 		jet_time = 0.0
+		jet_off += delta
 
 	if Input.is_action_pressed("jump") and not p.is_on_floor() and p.air_time > 0.25 \
 			and p.velocity.y < hover_max_rise and p.drain(36.0 * delta):
@@ -107,9 +136,13 @@ func physics(delta: float) -> void:
 		var flat_off := Vector3(point.x - p.global_position.x, 0, point.z - p.global_position.z)
 		if p.is_on_floor() and flat_off.length() < 3.0 and point.y < p.global_position.y:
 			away = Vector3.UP.lerp(away, 0.25).normalized()
+		var bl0: float = p.velocity.length()
 		p.velocity += away * blast_force
 		if away.y > 0.3:
 			p.velocity.y = maxf(p.velocity.y, away.y * blast_force)
+		var bl1: float = p.velocity.length()
+		if bl1 > blast_max and bl1 > bl0:
+			p.velocity *= maxf(bl0, blast_max) / bl1
 		Fx.damage_radius(p.get_tree(), point, 6.0, 60.0, "fire")
 		vis_target = point
 		if fx != null and is_instance_valid(fx):
@@ -121,11 +154,16 @@ func physics(delta: float) -> void:
 		burn_dir = p.cam_forward()
 	if burn_left > 0.0:
 		burn_left -= delta
+		var b0: float = p.velocity.length()
 		p.velocity += burn_dir * burn_thrust * delta
 		if not p.is_on_floor():
 			p.velocity.y += p.gravity * delta
+		var b1: float = p.velocity.length()
+		if b1 > burn_max and b1 > b0:
+			p.velocity *= maxf(b0, burn_max) / b1
 		flame = true
 		vis_mode = "burn"
 
 	if flame:
 		p.no_friction = 0.15
+		p.steer_lock = 0.1   # the flames do the steering: no free air control while thrusting

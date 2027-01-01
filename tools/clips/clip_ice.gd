@@ -70,45 +70,36 @@ func shot_chute() -> void:
 
 func shot_gate() -> void:
 	var c := Vector3(17.0, 0.0, -62.0)   # east leg of the North Gate
-	var r := 17.0
-	await setup("ice", ground(0.0, -6.0), 0.0, -0.3)
+	var r := 12.5
+	var x0 := c.x - r
+	await setup("ice", ground(x0, -10.0), 0.0, -0.3)
 	press("move_forward")
 	await tick(30)
 	press("slide")
-	await tick(6)
+	await until(func(): return pos().z < -34.0, 3.0)
 	begin_take()
 	hl_begin("ice_gate")
 	press("ability_1")
 	release("slide")
 	note("ice path")
-	await tick(14)
+	await tick(12)
 	pulse("ability_3")
 	note("dash")
-	await until(func(): return pos().z < -56.0, 3.0, func(): turn(0.0, -0.3, 2.0, 1.0))
-	note("gate: carve round the leg")
-	fixed(Vector3(47.0, 15.0, -98.0), 44.0, 0.0, 8.0, Vector3(0, 0.0, 0))
-	# sweep clockwise round the leg: aim along the circle ahead of where we are
+	await until(func(): return pos().z < c.z + 3.0, 3.0, func(): turn(0.0, -0.3, 2.0, 1.0))
+	note("gate: climbing carve")
+	# through the arch, then a rising right-hand carve on the drawn ribbon
 	var guard := 0
-	while guard < 400:
+	while guard < 55 and p.energy > 26.0:
 		guard += 1
-		var rel: Vector3 = pos() - c
-		var ang := atan2(rel.z, rel.x)          # west = PI / -PI, north = -PI/2, east = 0
-		if ang > -0.25 and ang < 1.2:
-			break
-		var na := ang + 0.75
-		var target := c + Vector3(cos(na), 0, sin(na)) * r
-		turn_to(target, -0.3, 6.0, 1.0)
-		if p.energy < 24.0:
-			break
+		turn(-0.25, 0.3, 0.35, 1.5)
 		await tick()
-	chase()
 	note("out of the turn")
 	release("ability_1")
 	# hockey stop: wall across the line of travel
-	await tick(16)
+	await tick(10)
 	pulse("ability_2")
 	note("ice wall")
-	await tick(40)
+	await tick(34)
 	hl_end("ice_gate")
 	end_take()
 	release_all()

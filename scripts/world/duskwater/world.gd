@@ -9,7 +9,7 @@ extends "res://scripts/world/shared/map_kit.gd"
 ##   fallen span       (-34,-24) up to the deck at (-29,-66): a 28 degree ramp
 ##   the Beacon        (40, -125)      77 m lighthouse on a rock, balconies at y 30 / 54 / 75
 ##   Sunken Colonnade  x -116 / -94, z -36 .. 68   two rows of 28 m columns with lintels
-##   block stair       (-112,-46) (-116,-54) (-118,-62)   6 / 12 / 18 m, up to the west deck
+##   block stair       (-112,-46) (-116,-54) (-123,-62)   6 / 12 / 18 m, up to the west deck
 ##   Stepped Temple    (0, 100)        three tiers to y 13, ramp on the north face, shrine on top
 ##   the Stacks        x 45 .. 130, z -25 .. 95   natural sea stacks, 10-36 m, and a sea arch
 ##   open lagoon       between the Quay and the Temple: nothing but water, for long lines
@@ -74,7 +74,7 @@ func course_points() -> Array:
 		Vector3(-70, DECK + 3.9, AQ_Z),    # 13 the west deck
 		ramp + Vector3(0, 4.3, 0),          # 14 down the fallen span
 		Vector3(-40, 3.9, 4),              # 15 past the Quay
-		Vector3(-18, 3.9, 44),             # 16 hairpin round the obelisk, back to the start
+		Vector3(-10, 3.9, 30),             # 16 round the south of the Quay, back to the start
 	]
 
 
@@ -217,8 +217,8 @@ func _build_quay() -> void:
 		_box("dark", p + Vector3(0, 1.7, 0), Vector3(0.28, 3.4, 0.28), {"collide": false})
 		_box("glow", p + Vector3(0, 3.8, 0), Vector3(0.7, 0.8, 0.7), {"collide": false})
 		_lathe("brass", p + Vector3(0, 4.2, 0), [[0.0, 0.7], [0.5, 0.0]], 4, {"collide": false, "rot": PI * 0.25})
-	# the obelisk: the turning post of the last hairpin
-	_obelisk(Vector2(-21, 16), 22.0)
+	# the obelisk: on the outside of the last bend
+	_obelisk(Vector2(-30, 37), 22.0)
 
 
 func _obelisk(c: Vector2, height: float) -> void:
@@ -492,7 +492,7 @@ func _build_colonnade() -> void:
 			_box("s2", Vector3(-105.0, 30.1, zs[i]), Vector3(25.6, 1.7, 3.0), {"top": "s0"})
 			beams += 1
 	# the block stair from the colonnade's north end up to the west deck
-	for s in [[-112.0, -46.0, 6.0], [-116.0, -54.5, 12.0], [-118.0, -62.0, 18.0]]:
+	for s in [[-112.0, -46.0, 6.0], [-116.0, -54.5, 12.0], [-123.0, -62.0, 18.0]]:
 		_rock(_rect(Vector2(s[0], s[1]), 4.0, 3.8, 0.06), -3.0, s[2], P_TIER, 4.0,
 			{"pal": "s", "wob": 0.0, "ledge": 0.7, "cap": "pave", "plat": true})
 		_feet.append(Vector3(s[0], s[1], 5.6))

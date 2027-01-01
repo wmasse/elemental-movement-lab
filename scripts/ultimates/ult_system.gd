@@ -23,6 +23,8 @@ signal ult_started(element: String)
 signal ult_ended(element: String)
 
 const BASE_PATH := "res://scripts/ultimates/%s.gd"
+const NetHook = preload("res://scripts/net/hook.gd")
+const Remote = preload("res://scripts/ultimates/remote.gd")
 const BUFFS_PATH := "res://scripts/pickups/buffs.gd"
 const PICKUPS_PATH := "res://scripts/pickups/pickups.gd"
 
@@ -58,6 +60,10 @@ var _prev_mode := ""
 var _chain := 0
 var _chain_t := 99.0
 var _mode_state := -1
+var note := ""                     # short HUD message beside the meter (see hud_ext.gd)
+var note_stamp := -100000          # msec tick it was set
+var _peer_count := 0
+var _tell_in := 0.0
 var _fov_applied := 0.0
 var ready_stamp := -100000         # msec tick when the charge last became full (HUD flash)
 var gain_stamp := -100000          # msec tick of the last chunk gained (HUD flash)
@@ -110,6 +116,42 @@ func _spawn_pickups() -> void:
 	pickups.player = p
 	pickups.world = root.get("world")
 	root.add_child(pickups)
+	pickups.collected.connect(_on_collected)
+
+
+# ---------------------------------------------------------------- multiplayer (see remote.gd)
+
+func _online() -> bool:
+	var net = NetHook.inst
+	return net != null and is_instance_valid(net) and net.online
+
+
+func _on_collected(i: int, _kind: String) -> void:
+	if is_instance_valid(pickups) and i < pickups.items.size():
+		p.fx_event("ult_pick", [i, pickups.items[i].pos, float(pickups.items[i].left)])
+
+
+## Someone joined: tell them which pickups are gone right now (everyone does; it is idempotent).
+func _net_tick(delta: float) -> void:
+	if Remote == null:
+		return
+	Remote.tick(delta)
+	var n: int = NetHook.inst.peers.size() if _online() else 0
+	if n > _peer_count:
+		_tell_in = 1.0
+	_peer_count = n
+	if _tell_in > 0.0:
+		_tell_in -= delta
+		if _tell_in <= 0.0 and n > 0 and is_instance_valid(pickups):
+			var list := []
+			for i in pickups.items.size():
+				if pickups.items[i].left > 0.0:
+					list.append(i)
+					list.append(float(pickups.items[i].left))
+			if not list.is_empty():
+				p.fx_event("ult_picks", list)
+			if ult != null:
+				p.fx_event("ult_on", [float(ult.time_left)])
 
 
 func _exit_tree() -> void:
@@ -221,6 +263,7 @@ func start_ult() -> bool:
 	u.time_left = u.duration()
 	u.elapsed = 0.0
 	u.start()
+	p.fx_event("ult_on", [float(u.time_left)])     # multiplayer: see scripts/ultimates/remote.gd
 	ult_started.emit(_el_name)
 	return true
 
@@ -234,6 +277,8 @@ func end_ult(clean := true) -> void:
 	u.time_left = 0.0
 	u.end(clean)
 	u.restore_all()
+	if is_inside_tree():
+		p.fx_event("ult_off", [clean])
 	if clean and u.lingering():
 		_linger.append(u)
 	if always_ready:
@@ -251,6 +296,10 @@ func _physics_process(delta: float) -> void:
 	if _have_prev:
 		# A respawn, a run restart or any other teleport: nothing may carry across it.
 		jumped = pos.distance_to(_prev_pos) > maxf(12.0, p.velocity.length() * delta * 4.0)
+	# A respawn or run restart from close by is too short a hop to see: go by the key as well.
+	for act in ["respawn", "restart_run"]:
+		if InputMap.has_action(act) and Input.is_action_just_pressed(act):
+			jumped = true
 	if ult != null and (p.el != _el_obj or p.el_name != _el_name or jumped):
 		end_ult(false)
 	if jumped:
@@ -327,6 +376,10 @@ func _mode_bridge(jumped: bool) -> void:
 			if always_ready:
 				mode.set("practice", true)
 			else:
+				if ult != null or charge > run_start_charge + 1.0:
+					# say why the meter just emptied, so it never looks like a bug
+					note = "RUN STARTED: ULT RESET"
+					note_stamp = Time.get_ticks_msec()
 				end_ult(true)
 				charge = minf(charge, run_start_charge)
 		if st == 0 and _mode_state > 0:
@@ -345,13 +398,15 @@ func _on_restart() -> void:
 		charge = 0.0
 	if buffs != null:
 		buffs.clear()
-	if is_instance_valid(pickups):
+	# online the pickups are shared: one player's restart must not put them back for everyone
+	if is_instance_valid(pickups) and not _online():
 		pickups.reset_all()
 
 
 func _process(delta: float) -> void:
 	if p == null:
 		return
+	_net_tick(delta)
 	if ult != null:
 		ult.frame(delta)
 	var i := 0

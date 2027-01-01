@@ -9,6 +9,7 @@ var trail_width := 4.0
 var trail_lead := 5.0
 var trail_life := 9.0
 var trail_push := 25.0
+var path_follow := 5.0   # how hard your skating direction is pulled along the path you are laying (rad/s at most); 0 = off
 var max_pitch := 0.45
 var max_bend := 10.0     # most a path piece may bend from the one before it (degrees), so joints never form a lip
 var sheet_radius := 7.0
@@ -149,7 +150,20 @@ func _extend(delta: float) -> void:
 	if p.is_on_floor():
 		var v = p.hv()
 		if v.dot(flat) < p.ice_speed:
-			p.set_hv(v + flat * trail_push * delta)
+			v += flat * trail_push * delta
+		# ...and it carries you round its bends. The path can only curve so fast (max_bend), so
+		# in a turn your heading follows the road, aimed at its leading end, instead of cutting
+		# straight to where the camera points and sliding off the side.
+		var to: Vector3 = head - p.feet()
+		to.y = 0.0
+		var sp: float = v.length()
+		if path_follow > 0.0 and p.surface == "ice" and sp > 3.0 and to.length() > 1.5:
+			var want: Vector3 = to.normalized()
+			var ang: float = v.normalized().signed_angle_to(want, Vector3.UP)
+			if absf(ang) < 2.0:
+				v = v.rotated(Vector3.UP, clampf(ang, -path_follow * delta, path_follow * delta))
+				p.steer_lock = 0.1   # the road steers: the free carve toward the camera waits
+		p.set_hv(v)
 
 
 func _wall() -> void:

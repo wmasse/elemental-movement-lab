@@ -18,7 +18,7 @@ extends "res://scripts/world/shared/map_kit.gd"
 ##   edges            about 150 m out the ground breaks away into cloud (y -36)
 ## Public: spawn_point(), course_points(), course_is_loop(), course_medals(), height_at(x, z).
 
-const SUN_DIR := Vector3(0.25, 0.7, 0.66)
+const SUN_DIR := Vector3(0.5, 0.7, 0.5)
 const HORIZON := Color(0.88, 0.91, 0.93)
 const ZENITH := Color(0.36, 0.48, 0.70)
 const CLOUD_Y := -36.0
@@ -322,7 +322,7 @@ func _build_terraces() -> void:
 	_dzong(Vector2(-52, -64), 8.0, 7.0, 1, -0.06)
 	_dzong(Vector2(36, -92), 9.0, 7.0, 2, 0.0)
 	_dzong(Vector2(26, -90), 5.0, 5.0, 1, 0.0)
-	for p in [Vector2(20, -58), Vector2(66, -72), Vector2(-70, -62), Vector2(46, -104), Vector2(-44, -110),
+	for p in [Vector2(20, -58), Vector2(66, -72), Vector2(-40, -54), Vector2(46, -104), Vector2(-44, -110),
 			Vector2(-50, -132), Vector2(50, -138), Vector2(70, -110), Vector2(-70, -124), Vector2(28, -70)]:
 		_pine(p.x, p.y, _rng.randf_range(15.0, 23.0))
 	# the mountain's own face behind the monastery, so nothing is ever behind the Pagoda but rock and sky
@@ -384,10 +384,11 @@ func _build_gorge() -> void:
 	var west := PackedVector2Array()
 	var ne := 0
 	for p: Vector2 in _gorge:
+		# rough, not ruled: every station of the wall steps in or out a little
 		if p.y <= 98.0:
-			east.append(p + Vector2(gap, 0))
+			east.append(p + Vector2(gap + _rng.randf_range(-0.3, 1.5), _rng.randf_range(-1.0, 1.0)))
 			ne += 1
-		west.append(p - Vector2(gap, 0))
+		west.append(p - Vector2(gap + _rng.randf_range(-0.3, 1.5), _rng.randf_range(-1.0, 1.0)))
 	for i in range(ne - 1, -1, -1):
 		var p: Vector2 = _gorge[i]
 		var endk := 1.0 - 0.45 * float(i == 0 or i == ne - 1)
@@ -396,8 +397,8 @@ func _build_gorge() -> void:
 		var p: Vector2 = _gorge[i]
 		var endk := 1.0 - 0.45 * float(i == 0 or i == _gorge.size() - 1)
 		west.append(Vector2(lerpf(p.x - gap, -143.0 + _rng.randf_range(-3.0, 3.0), endk), p.y))
-	_rock(east, -40.0, 26.0, P_WALL, 10.0, {"ledge": 0.5, "plat": true})
-	_rock(west, -40.0, 32.0, P_WALL, 10.0, {"ledge": 0.5, "plat": true})
+	_rock(east, -40.0, 26.0, P_WALL, 10.0, {"ledge": 1.1, "plat": true})
+	_rock(west, -40.0, 32.0, P_WALL, 10.0, {"ledge": 1.1, "plat": true})
 	for f in [Vector3(-55, -20, 14), Vector3(-55, 20, 14), Vector3(-55, 60, 14), Vector3(-118, -20, 26),
 			Vector3(-118, 30, 26), Vector3(-118, 80, 26)]:
 		_feet.append(f)

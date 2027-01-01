@@ -102,6 +102,25 @@ func set_taken(i: int, seconds: float) -> void:
 		items[i].left = maxf(seconds, 0.0)
 
 
+## Multiplayer: another player just collected pickup i (same burst, no buff for us).
+func taken_by_other(i: int, seconds: float) -> void:
+	if i < 0 or i >= items.size():
+		return
+	if items[i].left <= 0.0:
+		Look.burst(self, items[i].pos, items[i].kind, 9.0)
+	items[i].left = maxf(seconds, 0.1)
+
+
+## Index of the pickup at `pos` (maps are built the same on every machine, so normally `hint`).
+func index_at(pos: Vector3, hint := -1) -> int:
+	if hint >= 0 and hint < items.size() and items[hint].pos.distance_to(pos) < 1.0:
+		return hint
+	for i in items.size():
+		if items[i].pos.distance_to(pos) < 1.0:
+			return i
+	return -1
+
+
 func reset_all() -> void:
 	for it in items:
 		it.left = 0.0
