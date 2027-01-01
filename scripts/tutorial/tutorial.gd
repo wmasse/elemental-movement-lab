@@ -7,7 +7,6 @@ extends Node
 ## game is fill the ultimate for the last step and put down a rink or a puddle when a step
 ## needs one and there is none.
 
-signal step_done(index: int, skipped: bool)
 signal finished(element: String)
 
 const Launch = preload("res://scripts/tutorial/launch.gd")
@@ -150,14 +149,12 @@ func _enter(i: int) -> void:
 
 func _finish_step(skipped: bool) -> void:
 	results[at] = "skipped" if skipped else "done"
-	var i := at
 	if skipped:
 		_enter(at + 1)
 	else:
 		progress = 1.0
 		cheer = CHEER
 		_sound("tt_gate")
-	step_done.emit(i, skipped)
 
 
 func _sound(what: String) -> void:

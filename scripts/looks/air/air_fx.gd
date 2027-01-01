@@ -15,8 +15,6 @@ const PATH := "res://scripts/looks/air/air_fx.gd"
 const RIBBON := preload("res://scripts/looks/air/ribbon.gdshader")
 const PUFF := preload("res://scripts/looks/air/puff.gdshader")
 
-const PALE := Color(0.93, 0.89, 1.0)
-const LILAC := Color(0.72, 0.62, 0.97)
 const INK := Color(0.37, 0.32, 0.60)
 
 static var _meshes := {}

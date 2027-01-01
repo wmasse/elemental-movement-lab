@@ -57,7 +57,7 @@ var _all_best := {}        # course_id -> best
 var _save_path := "user://best_times.json"
 
 var _armed := true          # false right after a finish until the player leaves the start gate
-var _gates: Array = []     # per gate: {root, frame, ring, outline, disc, role}
+var _gates: Array = []     # per gate: {root, frame, ring, outline, disc}
 var _beam: MeshInstance3D
 var _prev_pos := Vector3.ZERO
 var _have_prev := false
@@ -176,7 +176,7 @@ func _build_course() -> void:
 		dm.shader = _disc_shader()
 		disc.material_override = dm
 		frame.add_child(disc)
-		_gates.append({"root": root, "frame": frame, "ring": ring, "outline": outline, "disc": disc, "role": ""})
+		_gates.append({"root": root, "frame": frame, "ring": ring, "outline": outline, "disc": disc})
 
 	_beam = MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
@@ -468,13 +468,6 @@ func next_medal(t: float) -> Dictionary:
 	return {"name": MEDALS[i], "time": medal_times[i]}
 
 
-static func format_time(t: float) -> String:
-	if t < 0.0:
-		return "-:--.--"
-	var cs := int(floor(t * 100.0 + 0.0001))
-	return "%d:%02d.%02d" % [cs / 6000, (cs / 100) % 60, cs % 100]
-
-
 # ---------------------------------------------------------------- best times on disk
 
 func _load_best() -> void:
@@ -516,7 +509,6 @@ func _refresh_gates() -> void:
 			role = "next"
 		elif i == aft:
 			role = "after"
-		g["role"] = role
 		var ring_m: StandardMaterial3D = g["ring"].material_override
 		var out_m: StandardMaterial3D = g["outline"].material_override
 		var disc_m: ShaderMaterial = g["disc"].material_override

@@ -16,6 +16,8 @@ extends Node3D
 ##   update(delta, phase, k, dir)     every rendered frame; phase "rise" / "hang" / "dive" / ""
 ##   release()                        wings burn away; done() turns true when nothing is left
 
+const Fx = preload("res://scripts/fx.gd")
+const FireFx = preload("res://scripts/looks/fire/fire_fx.gd")
 const WingShader = preload("res://scripts/looks/ult_fire/wing.gdshader")
 const ScorchShader = preload("res://scripts/looks/ult_fire/scorch.gdshader")
 const FlameShader = preload("res://scripts/looks/fire/flame.gdshader")
@@ -91,26 +93,26 @@ func setup(player) -> void:
 	_ensure_meshes()
 	_f = p.flat_forward()
 	for i in 2:
-		var m := _mat(WingShader, {"seed": 0.3 + i * 1.7, "span": WING_SPAN, "grow": 0.0, "feathers": 11.0, "cup": 0.28,
+		var m := FireFx._mat(WingShader, {"seed": 0.3 + i * 1.7, "span": WING_SPAN, "grow": 0.0, "feathers": 11.0, "cup": 0.28,
 				"core_a": CORE_A, "core_b": CORE_B, "body_a": BODY_A, "body_b": BODY_B,
 				"plasma_a": PLASMA_A, "plasma_b": PLASMA_B})
 		_wings.append(_mesh_node(_grid, m, 3))
 		_wing_mats.append(m)
 	for i in 2:
-		var m2 := _mat(WingShader, {"seed": 4.1 + i * 2.3, "span": TAIL_LEN, "grow": 0.0, "feathers": 5.0,
+		var m2 := FireFx._mat(WingShader, {"seed": 4.1 + i * 2.3, "span": TAIL_LEN, "grow": 0.0, "feathers": 5.0,
 				"a_lead": -PI * 0.5 + 0.3, "a_trail": -PI * 0.5 - 0.3, "a_fold": -PI * 0.5, "inner_len": 1.0,
 				"cup": 0.0, "base_len": 0.2, "streak": 1.0, "speed": 1.2, "sym": 1.0,
 				"core_a": CORE_A, "core_b": CORE_B, "body_a": BODY_A, "body_b": BODY_B,
 				"plasma_a": PLASMA_A, "plasma_b": PLASMA_B})
 		_tails.append(_mesh_node(_grid, m2, 2))
 		_tail_mats.append(m2)
-	_halo_mat = _mat(HaloShader, {"col": Color(1.0, 0.45, 0.22), "intensity": 0.0})
+	_halo_mat = FireFx._mat(HaloShader, {"col": Color(1.0, 0.45, 0.22), "intensity": 0.0})
 	_halo = _mesh_node(_quad, _halo_mat, 0)
-	_lines_mat = _mat(LinesShader, {"amount": 0.0})
+	_lines_mat = FireFx._mat(LinesShader, {"amount": 0.0})
 	_lines = _mesh_node(_tube, _lines_mat, 4)
 	_lines.visible = false
 	_trail_mesh = ImmediateMesh.new()
-	_trail_mi = _mesh_node(_trail_mesh, _mat(TrailShader, {}), 0)
+	_trail_mi = _mesh_node(_trail_mesh, FireFx._mat(TrailShader, {}), 0)
 	_trail_mi.extra_cull_margin = 1000.0
 
 
@@ -165,15 +167,6 @@ static func _uv_grid(nu: int, nv: int, tube: bool) -> ArrayMesh:
 	return m
 
 
-func _mat(shader: Shader, params: Dictionary, priority := 0) -> ShaderMaterial:
-	var m := ShaderMaterial.new()
-	m.shader = shader
-	m.render_priority = priority
-	for k in params:
-		m.set_shader_parameter(k, params[k])
-	return m
-
-
 func _mesh_node(mesh: Mesh, mat: Material, priority := 0, parent: Node = null) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -184,22 +177,6 @@ func _mesh_node(mesh: Mesh, mat: Material, priority := 0, parent: Node = null) -
 	mi.extra_cull_margin = 16.0
 	(parent if parent else self).add_child(mi)
 	return mi
-
-
-static func _basis_z(dir: Vector3) -> Basis:
-	var up := Vector3.UP
-	if absf(dir.y) > 0.98:
-		up = Vector3.RIGHT
-	return Basis.looking_at(-dir, up)
-
-
-static func _basis_y(n: Vector3) -> Basis:
-	var ref := Vector3.FORWARD
-	if absf(n.dot(ref)) > 0.9:
-		ref = Vector3.RIGHT
-	var x := n.cross(ref).normalized()
-	var z := x.cross(n).normalized()
-	return Basis(x, n, z)
 
 
 func _need(secs: float) -> void:
@@ -370,7 +347,7 @@ func _update_lines(delta: float, on: bool, centre: Vector3, vel: Vector3) -> voi
 		return
 	_lines.visible = true
 	var d := vel / sp
-	var bs := _basis_z(-d)
+	var bs := FireFx._basis_z(-d)
 	var length := 24.0
 	_lines.global_transform = Transform3D(Basis(bs.x * 3.4, bs.y * 3.4, bs.z * length), centre + d * length * 0.5)
 	_lines_mat.set_shader_parameter("amount", _lines_amt)
@@ -464,9 +441,9 @@ func _tv(pos: Vector3, uv: Vector2, dist: float) -> void:
 
 func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: Color, col2: Color,
 		gaps := 0.0, thin_end := 0.03, priority := 4, thin_start := 0.02) -> void:
-	var m := _mat(RingShader, {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
+	var m := FireFx._mat(RingShader, {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
 	var mi := _mesh_node(_torus, m, priority)
-	mi.global_transform = Transform3D(_basis_y(axis.normalized()).scaled(Vector3.ONE * r0), pos)
+	mi.global_transform = Transform3D(Fx.basis_from_up(axis.normalized()).scaled(Vector3.ONE * r0), pos)
 	var tw := mi.create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(mi, "scale", Vector3.ONE * r1, dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -479,7 +456,7 @@ func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: C
 
 
 func _flash(pos: Vector3, size: float, dur: float, col: Color, star := 1.0) -> void:
-	var m := _mat(HaloShader, {"col": col, "intensity": 1.0, "star": star})
+	var m := FireFx._mat(HaloShader, {"col": col, "intensity": 1.0, "star": star})
 	var mi := _mesh_node(_quad, m, 6)
 	mi.global_transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * size * 0.6), pos)
 	var tw := mi.create_tween()
@@ -494,13 +471,13 @@ func _flash(pos: Vector3, size: float, dur: float, col: Color, star := 1.0) -> v
 func _tongue(pos: Vector3, dir: Vector3, length: float, radius: float, rise: float, dur: float, travel := 0.0, delay := 0.0) -> void:
 	var root := Node3D.new()
 	add_child(root)
-	root.global_transform = Transform3D(_basis_z(dir), pos)
+	root.global_transform = Transform3D(FireFx._basis_z(dir), pos)
 	var cols := [[PLASMA_A, PLASMA_B], [BODY_A, BODY_B], [CORE_A, CORE_B]]
 	var tw := root.create_tween()
 	tw.set_parallel(true)
 	for li in 3:
 		var L: Dictionary = LAYERS[li]
-		var m := _mat(FlameShader, {"seed": randf() * 9.0, "lobes": L.lobes, "twist": L.twist, "base_len": L.base,
+		var m := FireFx._mat(FlameShader, {"seed": randf() * 9.0, "lobes": L.lobes, "twist": L.twist, "base_len": L.base,
 				"soft": L.soft, "split": L.split, "alpha": 1.0, "speed": L.speed * 1.2, "licks": L.licks,
 				"len": length * L.l, "radius": radius * L.r, "col_a": cols[li][0], "col_b": cols[li][1],
 				"power": 0.2 if delay <= 0.0 else 0.0, "wobble": 0.1})
@@ -523,7 +500,7 @@ func launch(feet: Vector3, on_floor: bool) -> void:
 		var n: Vector3 = hit.normal if not hit.is_empty() else Vector3.UP
 		_ring(at + n * 0.2, n, 0.8, 8.0, 0.5, PLASMA_A, PLASMA_A.lerp(Color.WHITE, 0.35), 0.0, 0.036, 1, 0.02)
 		_ring(at + n * 0.2, n, 0.5, 5.0, 0.6, BODY_A, CORE_B, 0.2, 0.03, 1)
-		var bs := _basis_y(n)
+		var bs := Fx.basis_from_up(n)
 		for i in 7:
 			var ang := (float(i) + randf() * 0.6) / 7.0 * TAU
 			var d: Vector3 = (bs * Vector3(cos(ang), 0.28, sin(ang))).normalized()
@@ -555,7 +532,7 @@ func impact(point: Vector3, normal: Vector3, radius: float) -> void:
 	var seed := randf() * 10.0
 	var root := Node3D.new()
 	add_child(root)
-	root.global_transform = Transform3D(_basis_y(up).rotated(up, randf() * TAU), point + up * 0.3)
+	root.global_transform = Transform3D(Fx.basis_from_up(up).rotated(up, randf() * TAU), point + up * 0.3)
 
 	_flash(point + up * 1.0, radius * 1.9, 0.22, Color(1.0, 0.88, 0.62), 1.0)
 
@@ -569,7 +546,7 @@ func impact(point: Vector3, normal: Vector3, radius: float) -> void:
 	tw.set_parallel(true)
 	for i in shells.size():
 		var s: Array = shells[i]
-		var m := _mat(BlastShader, {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
+		var m := FireFx._mat(BlastShader, {"col_a": s[1], "col_b": s[2], "seed": seed + i * 1.9, "spike": 0.1,
 				"erode": 0.0, "alpha": 1.0, "rise": 0.0, "swirl": 0.0, "rim": s[6]})
 		var mi := _mesh_node(_sphere, m, 2 + i, root)
 		var size: float = s[0] * k
@@ -610,7 +587,7 @@ func impact(point: Vector3, normal: Vector3, radius: float) -> void:
 ## A disc draped over whatever is under the blast (terrain and rock, not built pieces).
 func _scorch(point: Vector3, up: Vector3, radius: float, seed: float) -> void:
 	var space := get_world_3d().direct_space_state
-	var bs := _basis_y(up)
+	var bs := Fx.basis_from_up(up)
 	var rings := 9
 	var segs := 28
 	var verts := PackedVector3Array()
@@ -642,7 +619,7 @@ func _scorch(point: Vector3, up: Vector3, radius: float, seed: float) -> void:
 	arr[Mesh.ARRAY_INDEX] = idx
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var m := _mat(ScorchShader, {"age": 0.0, "seed": seed})
+	var m := FireFx._mat(ScorchShader, {"age": 0.0, "seed": seed})
 	var mi := _mesh_node(mesh, m, -1)
 	_scorches.append({"mi": mi, "mat": m, "age": 0.0})
 	_need(SCORCH_LIFE + 0.1)

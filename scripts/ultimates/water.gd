@@ -156,7 +156,7 @@ func end(clean: bool) -> void:
 			arms.queue_free()
 		return
 	_ended = true
-	restore_kit()
+	restore_all()
 	if is_instance_valid(shield):
 		shield.queue_free()
 	guarding = false
@@ -432,9 +432,3 @@ func blocks(from: Vector3, to: Vector3) -> bool:
 		if pts[0].distance_to(pts[1]) < arm_block_radius:
 			return true
 	return false
-
-
-## Convenience for point tests (an explosion centre, a ball): inside the shield disc or touching a free arm.
-func blocks_point(point: Vector3) -> bool:
-	return blocks(point, point + Vector3(0.001, 0, 0)) or (guarding
-			and point.distance_to(p.global_position + Vector3.UP * 0.3 + p.cam_forward() * shield_dist) < shield_radius)

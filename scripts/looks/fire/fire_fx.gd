@@ -12,6 +12,7 @@ extends Node3D
 ##   func foot_positions() -> Array   # two world points (left, right)
 ## Otherwise the single hand_position() is mirrored across the body, and feet are estimated.
 
+const Fx = preload("res://scripts/fx.gd")
 const FlameShader = preload("res://scripts/looks/fire/flame.gdshader")
 const HaloShader = preload("res://scripts/looks/fire/halo.gdshader")
 const FireballShader = preload("res://scripts/looks/fire/fireball.gdshader")
@@ -143,7 +144,7 @@ static func _ensure_meshes() -> void:
 	_plane.size = Vector2(1, 1)
 
 
-func _mat(shader: Shader, params: Dictionary, priority := 0) -> ShaderMaterial:
+static func _mat(shader: Shader, params: Dictionary, priority := 0) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = shader
 	m.render_priority = priority
@@ -191,15 +192,6 @@ static func _basis_z(dir: Vector3) -> Basis:
 	if absf(dir.y) > 0.98:
 		up = Vector3.RIGHT
 	return Basis.looking_at(-dir, up)
-
-
-static func _basis_y(n: Vector3) -> Basis:
-	var ref := Vector3.FORWARD
-	if absf(n.dot(ref)) > 0.9:
-		ref = Vector3.RIGHT
-	var x := n.cross(ref).normalized()
-	var z := x.cross(n).normalized()
-	return Basis(x, n, z)
 
 
 ## Where the four flames come from: [left hand, right hand, left foot, right foot], world space.
@@ -508,7 +500,7 @@ func _update_ripple(delta: float, hover_on: bool, centre: Vector3) -> void:
 	_ripple_mi.visible = true
 	var n: Vector3 = hit.normal
 	var size := 7.0
-	_ripple_mi.global_transform = Transform3D(_basis_y(n).scaled(Vector3(size, 1.0, size)), hit.position + n * 0.06)
+	_ripple_mi.global_transform = Transform3D(Fx.basis_from_up(n).scaled(Vector3(size, 1.0, size)), hit.position + n * 0.06)
 	_ripple_mat.set_shader_parameter("amount", _ripple_amt)
 
 
@@ -519,7 +511,7 @@ func _ring(pos: Vector3, axis: Vector3, r0: float, r1: float, dur: float, col: C
 		gaps := 0.0, thin_end := 0.03, priority := 4) -> void:
 	var m := _mat(RingShader, {"col": col, "col2": col2, "gaps": gaps, "seed": randf() * 10.0, "alpha": 1.0})
 	var mi := _mesh_node(_torus, m, priority)
-	var bs := _basis_y(axis.normalized())
+	var bs := Fx.basis_from_up(axis.normalized())
 	mi.global_transform = Transform3D(bs.scaled(Vector3.ONE * r0), pos)
 	var tw := mi.create_tween()
 	tw.set_parallel(true)
@@ -580,7 +572,7 @@ func blast(point: Vector3, normal := Vector3.ZERO) -> void:
 	var root := Node3D.new()
 	add_child(root)
 	var up := normal if normal.length() > 0.5 else Vector3.UP
-	root.global_transform = Transform3D(_basis_y(up).rotated(up, randf() * TAU), point + up * 0.25)
+	root.global_transform = Transform3D(Fx.basis_from_up(up).rotated(up, randf() * TAU), point + up * 0.25)
 
 	# Anticipation: one tight white-hot star, gone in a few frames.
 	_flash(point + up * 0.3, 7.0, 0.14, Color(1.0, 0.86, 0.6), 1.0)

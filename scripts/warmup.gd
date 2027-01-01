@@ -23,6 +23,7 @@ static var _keep := {}      # path -> Script or Shader
 static var _done := false
 
 var _queue := PackedStringArray()
+var _shader_paths := PackedStringArray()
 var _models := PackedStringArray()
 var _looks: Array[Script] = []
 var _shaders: Array[Shader] = []
@@ -50,11 +51,25 @@ func _ready() -> void:
 		for f in ResourceLoader.list_directory(d):
 			if f.ends_with("/"):
 				dirs.append(d.path_join(f.trim_suffix("/")))
-			elif (f.ends_with(".gd") or f.ends_with(".gdshader")) and not _keep.has(d.path_join(f)):
+			elif _keep.has(d.path_join(f)):
+				pass
+			elif f.ends_with(".gdshader"):
+				_shader_paths.append(d.path_join(f))
+			elif f.ends_with(".gd"):
 				_queue.append(d.path_join(f))
 
 
 func _process(_delta: float) -> void:
+	# Shaders first, on the main thread, and kept: a shader loaded on the background thread
+	# (directly, or preloaded by a script there) needs the renderer, and if the game quits at
+	# that moment _exit_tree would wait on the thread forever. Once they are cached here the
+	# thread only ever gets cache hits for them.
+	if not _shader_paths.is_empty():
+		for i in mini(SHADERS_PER_FRAME, _shader_paths.size()):
+			var sp := _shader_paths[-1]
+			_shader_paths.remove_at(_shader_paths.size() - 1)
+			_took(sp, load(sp))
+		return
 	if _thread == null and not _queue.is_empty():
 		_thread = Thread.new()
 		_thread.start(_load_all.bind(_queue))

@@ -43,12 +43,9 @@ func _slot(el: String) -> Dictionary:
 	var body := Node3D.new()          # stands in for the player body: origin = capsule centre
 	body.position = Vector3(0, 0.9, 0)
 	turner.add_child(body)
-	var character: Node3D = null
-	var path := "res://scripts/characters/%s_character.gd" % el
-	if ResourceLoader.exists(path):
-		character = load(path).new()
-		body.add_child(character)
-		character.setup(body)
+	var character: Node3D = load("res://scripts/characters/%s_character.gd" % el).new()
+	body.add_child(character)
+	character.setup(body)
 	_base(slot, el)
 	var e := {"slot": slot, "turner": turner, "character": character, "skin": "default"}
 	_slots[el] = e

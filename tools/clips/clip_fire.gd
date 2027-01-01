@@ -60,7 +60,7 @@ func shot_dune() -> void:
 	var a := dune(47.0)
 	var b := dune(70.0)
 	var crest := dune(100.0)
-	await setup("fire", a, heading_to_from(a, b), 0.0)
+	await setup("fire", a, heading_between(a, b), 0.0)
 	press("move_forward")
 	await tick(30)
 	press("slide")
@@ -102,11 +102,6 @@ func shot_dune() -> void:
 	hl_end("fire_dune")
 	end_take()
 	release_all()
-
-
-func heading_to_from(a: Vector3, b: Vector3) -> float:
-	var d := b - a
-	return atan2(-d.x, -d.z)
 
 
 ## Off the West Mesa rim, jet dive through the West Gate arch, skim the plaza, afterburner out.

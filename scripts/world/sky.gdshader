@@ -77,7 +77,7 @@ void sky() {
 				if (a > 0.0) {
 					// lit rim on top, shaded belly: offset the shade test away from the sun side
 					float inner2;
-					float d2 = puff(p + vec2(0.07 * sign(sd.x * dir.z - sd.z * dir.x), 0.17), seed, inner2);
+					puff(p + vec2(0.07 * sign(sd.x * dir.z - sd.z * dir.x), 0.17), seed, inner2);
 					float sh = smoothstep(0.0, aa, min(inner2, inner - 0.05));
 					vec3 c = mix(cloud_lit, cloud_shade, sh);
 					c = mix(c, horizon_col, fl * 0.22);

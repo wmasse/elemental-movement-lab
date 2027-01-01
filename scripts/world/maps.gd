@@ -50,16 +50,13 @@ static func current_id() -> String:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--map="):
 			var id := a.substr(6).to_lower()
-			if not _entry(id).is_empty() and ResourceLoader.exists(_entry(id)["path"]):
+			if not _entry(id).is_empty():
 				return id
 	return MAPS[0]["id"]
 
 
 static func world_path() -> String:
-	var e := _entry(current_id())
-	if e.is_empty() or not ResourceLoader.exists(e["path"]):
-		return MAPS[0]["path"]
-	return e["path"]
+	return _entry(current_id())["path"]
 
 
 static func display_name(id: String) -> String:

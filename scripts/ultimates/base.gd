@@ -12,7 +12,7 @@ extends RefCounted
 ##                    run restart): drop everything without a goodbye animation
 ##   lingering()      return true after end() for as long as visuals still need frame() calls
 ##                    (a retract animation); the framework frees the object when it turns false
-## Read-only for everyone else: is_active(), time_left, elapsed, duration().
+## Read-only for everyone else: active, time_left, elapsed, duration().
 
 var p                      # the player body (scripts/player.gd)
 var sys                    # the ult system node that owns this object
@@ -61,10 +61,6 @@ func lingering() -> bool:
 	return false
 
 
-func is_active() -> bool:
-	return active
-
-
 ## Extra keys for the character's animation state (see ult_system.add_state).
 func anim_state() -> Dictionary:
 	return {}
@@ -104,10 +100,6 @@ func override_player(values: Dictionary) -> void:
 	_override(p, values, false)
 
 
-func scale_player(factors: Dictionary) -> void:
-	_override(p, factors, true)
-
-
 func _override(obj, values: Dictionary, as_factor: bool) -> void:
 	for k in values:
 		if not (k in obj):
@@ -127,10 +119,6 @@ func _override(obj, values: Dictionary, as_factor: bool) -> void:
 		else:
 			_saved.append([obj, k, cur])
 			obj.set(k, values[k])
-
-
-func restore_kit() -> void:
-	restore_all()
 
 
 func restore_all() -> void:

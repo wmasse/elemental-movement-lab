@@ -25,7 +25,6 @@ const GLB := "res://assets/characters/ice/ice.glb"
 
 # rest skeleton, in rig space (origin on the ground between the feet, -Z forward, +X right)
 const PELVIS := Vector3(0, 1.0, 0)
-const TORSO_OFF := Vector3(0, 0.09, 0)        # pelvis -> waist joint
 const SHOULDER_OFF := Vector3(0.2, 0.365, 0)   # waist joint -> right shoulder (rest pose)
 const CHEST_OFF := Vector3(0, 0.21, 0)         # waist joint -> chest joint
 const THIGH := 0.43
@@ -743,7 +742,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		var he: Vector3 = p["a" + lo + "r"]
 		L[b["hand"]] = Basis.from_euler(Vector3(he.x, he.z * sg, he.y * sg))
 
-	_tails(dt, pb, lv, speed)
+	_tails(dt, pb, lv)
 	_write(Transform3D(pb, ppos))
 
 
@@ -773,7 +772,7 @@ var prev_fall := 0.0
 ## by the airflow and is never allowed to pass through the thigh in front of it; each link
 ## after that chases the same pull a little later and a little more loosely than the one
 ## above, so a change of speed travels down the cloth as a wave and the hem arrives last.
-func _tails(dt: float, pb: Basis, lv: Vector3, speed: float) -> void:
+func _tails(dt: float, pb: Basis, lv: Vector3) -> void:
 	var world_to_pelvis := (rig.basis * pb).inverse()
 	var wind := -lv * 0.085
 	wind.y *= 0.6

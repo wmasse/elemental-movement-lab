@@ -21,8 +21,6 @@ const FIGURE := {"shade": 1.35, "sat": 1.15}
 const Figure = preload("res://scripts/characters/figure.gd")
 const GLB := "res://assets/characters/air/air.glb"
 
-const HIP_Y := 0.985
-const HIP_X := 0.09
 const L_THIGH := 0.47
 const L_SHIN := 0.425
 const BALL_R := 0.123          # ankle to ball of the foot

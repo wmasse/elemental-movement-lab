@@ -3,15 +3,12 @@ extends Node3D
 ## and (optionally) a world. Started by scripts/ultimates/ult_system.gd; `-- --nopickups` turns it off.
 ##
 ## WHERE they go (works on any map, no map edits needed):
-##   1. world.pickup_points() if the map has it: an Array of Vector3, or of
-##      {"pos": Vector3, "kind": "energy" | "overcharge" | "surge" | "ult"}. A map that wants ONLY
-##      its own can also define pickups_generic() -> bool returning false.
-##   2. the generic placer: walks world.course_points() gate to gate and puts
-##        - "line" pickups on the racing line near the ground (energy, some surge), and
-##        - "sky" pickups well above and to one side of it (overcharge, ult): rewards for the
-##          aerial route, the way racing games put the strong item on the risky line.
-##      Every spot is checked against the collision world (clear sphere, not inside a solid,
-##      standing room below a line pickup); a spot that fails is nudged or dropped.
+##   the placer walks world.course_points() gate to gate and puts
+##     - "line" pickups on the racing line near the ground (energy, some surge), and
+##     - "sky" pickups well above and to one side of it (overcharge, ult): rewards for the
+##       aerial route, the way racing games put the strong item on the risky line.
+##   Every spot is checked against the collision world (clear sphere, not inside a solid,
+##   standing room below a line pickup); a spot that fails is nudged or dropped.
 ##
 ## Collecting: fly through it. The radius grows with your speed and the test is swept along
 ## the path you travelled this tick, so a fast player cannot tunnel past one.
@@ -191,28 +188,7 @@ func _place() -> void:
 				gates.append(g)
 			loop = bool(mode.get("loop"))
 
-	# 1. the map's own picks
-	var generic := true
-	if world != null and world.has_method("pickup_points"):
-		var k := 0
-		for e in world.pickup_points():
-			var pos := Vector3.ZERO
-			var kind: String = line_pattern[k % line_pattern.size()]
-			if e is Vector3:
-				pos = e
-			elif e is Dictionary and e.has("pos"):
-				pos = e["pos"]
-				kind = e.get("kind", kind)
-			else:
-				continue
-			if _clear(pos):
-				_spawn(kind, pos)
-				k += 1
-		if world.has_method("pickups_generic"):
-			generic = bool(world.pickups_generic())
-
-	# 2. the generic placer
-	if generic and gates.size() >= 2:
+	if gates.size() >= 2:
 		var n := gates.size()
 		var segs := n if loop else n - 1
 		var li := 0

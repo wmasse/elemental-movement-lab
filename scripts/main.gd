@@ -6,8 +6,8 @@ const HudScript = preload("res://scripts/hud.gd")
 
 var player
 var grid_tex: ImageTexture
-var world   # res://scripts/world/world.gd instance, if it exists
-var mode    # res://scripts/modes/time_trial.gd instance, if it exists
+var world   # the map's script instance (see scripts/world/maps.gd); null with --greybox
+var mode    # res://scripts/modes/time_trial.gd instance; null with --nomode and in the tutorial
 var dev := false
 var net     # res://scripts/net/net.gd: multiplayer (hosting, joining, remote players, shared builds)
 
@@ -26,38 +26,31 @@ func _ready() -> void:
 
 	# Warm-up hook (performance pass): compiles every hero, kit and effect script and parses
 	# the hero models in the background, so a first use does not stall a frame. Starts behind
-	# the home screen. Guarded: without that file nothing changes.
-	if ResourceLoader.exists("res://scripts/warmup.gd"):
-		add_child(load("res://scripts/warmup.gd").new())
+	# the home screen.
+	add_child(load("res://scripts/warmup.gd").new())
 
 	# Home screen hook (front-end agent): scripts/ui/home/boot.gd opens the home screen
 	# INSTEAD of the game on a normal launch; Play reloads this scene into the game. Never
-	# for automated runs or direct-launch flags (see that file). Guarded: without it nothing changes.
-	var home_boot = load("res://scripts/ui/home/boot.gd") if ResourceLoader.exists("res://scripts/ui/home/boot.gd") else null
-	if home_boot != null and home_boot.open_home(self, run_script):
+	# for automated runs or direct-launch flags (see that file).
+	var home_boot = load("res://scripts/ui/home/boot.gd")
+	if home_boot.open_home(self, run_script):
 		return
 
 	# Tutorial hook: the element to teach in this game, or "" for a normal one (scripts/tutorial/).
-	var teach := ""
-	if ResourceLoader.exists("res://scripts/tutorial/launch.gd"):
-		teach = load("res://scripts/tutorial/launch.gd").take()
+	var teach: String = load("res://scripts/tutorial/launch.gd").take()
 
 	# The map: a Node3D script that builds sky, light and all level geometry in _ready().
 	# Optional: func spawn_point() -> Vector3.
-	var world_path := "res://scripts/world/world.gd"
 	# Map selection hook (maps agent): scripts/world/maps.gd is the registry. It picks the map
 	# from Maps.select(id) or `-- --map=<id>` (default Sunwash Basin) and, as a node, lets M
-	# cycle maps by reloading the scene. Guarded: without that file nothing changes.
-	var maps_path := "res://scripts/world/maps.gd"
-	if ResourceLoader.exists(maps_path):
-		var maps_script = load(maps_path)
-		world_path = maps_script.world_path()
-		var map_switch = maps_script.new()
-		map_switch.name = "Maps"
-		map_switch.set("main", self)
-		add_child(map_switch)
-	if ResourceLoader.exists(world_path) and not "--greybox" in OS.get_cmdline_user_args():
-		world = load(world_path).new()
+	# cycle maps by reloading the scene.
+	var maps_script = load("res://scripts/world/maps.gd")
+	var map_switch = maps_script.new()
+	map_switch.name = "Maps"
+	map_switch.main = self
+	add_child(map_switch)
+	if not "--greybox" in OS.get_cmdline_user_args():
+		world = load(maps_script.world_path()).new()
 		world.name = "World"
 		add_child(world)
 	else:
@@ -77,44 +70,35 @@ func _ready() -> void:
 	add_child(player)
 
 	# Screen-space look (outlines etc).
-	var style_path := "res://scripts/style/style.gd"
-	if ResourceLoader.exists(style_path):
-		load(style_path).setup(self)
+	load("res://scripts/style/style.gd").setup(self)
 
 	var hud = HudScript.new()
 	hud.player = player
 	add_child(hud)
 
 	# Game mode. A Node script with `player` and `world` properties.
-	var mode_path := "res://scripts/modes/time_trial.gd"
-	if ResourceLoader.exists(mode_path) and teach == "" and not "--nomode" in OS.get_cmdline_user_args():
-		mode = load(mode_path).new()
-		mode.set("player", player)
-		mode.set("world", world)
+	if teach == "" and not "--nomode" in OS.get_cmdline_user_args():
+		mode = load("res://scripts/modes/time_trial.gd").new()
+		mode.player = player
+		mode.world = world
 		add_child(mode)
 
 	# Multiplayer. Stays out of the way (and changes nothing) until a game is hosted or joined.
-	var net_path := "res://scripts/net/net.gd"
-	if ResourceLoader.exists(net_path):
-		net = load(net_path).new()
-		net.name = "Net"
-		net.main = self
-		add_child(net)
+	net = load("res://scripts/net/net.gd").new()
+	net.name = "Net"
+	net.main = self
+	add_child(net)
 
 	# Sound hook (audio agent): one node that makes every sound in the game. It only watches
-	# the player, built pieces, the game mode and the menus. Guarded: without that file
-	# nothing changes.
-	var audio_path := "res://scripts/audio/audio.gd"
-	if ResourceLoader.exists(audio_path):
-		var audio = load(audio_path).new()
-		audio.name = "Audio"
-		audio.main = self
-		add_child(audio)
+	# the player, built pieces, the game mode and the menus.
+	var audio = load("res://scripts/audio/audio.gd").new()
+	audio.name = "Audio"
+	audio.main = self
+	add_child(audio)
 
 	# Home screen hook, second half: the game is built. Applies the player's settings, key
 	# bindings, chosen hero and skin, and adds the Esc pause menu (skins only in automated runs).
-	if home_boot != null:
-		home_boot.game_ready(self)
+	home_boot.game_ready(self)
 
 	if teach != "":
 		var tutorial = load("res://scripts/tutorial/tutorial.gd").new()

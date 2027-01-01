@@ -113,10 +113,9 @@ func _ready() -> void:
 ## every button by itself (scripts/audio/world_voice.gd); only its in-game key sounds
 ## (respawn, restart) are switched off, they mean nothing on this screen.
 func _add_sound() -> void:
-	var path := "res://scripts/audio/audio.gd"
-	if not ResourceLoader.exists(path) or DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless":
 		return
-	var audio: Node = load(path).new()
+	var audio: Node = load("res://scripts/audio/audio.gd").new()
 	audio.name = "Audio"
 	audio.set("main", main)
 	main.add_child(audio)
@@ -416,13 +415,11 @@ func _on_browse() -> void:
 func _kit_lines(el: String) -> Array:
 	if not _kits.has(el):
 		var lines: Array = []
-		var path := "res://scripts/elements/%s.gd" % el
-		if ResourceLoader.exists(path):
-			for l in load(path).new().help():
-				var parts: Array = Roster.split_help(String(l))
-				parts[0] = Settings.key_label(parts[0])
-				parts[2] = Settings.sentence(parts[2])
-				lines.append(parts)
+		for l in load("res://scripts/elements/%s.gd" % el).new().help():
+			var parts: Array = Roster.split_help(String(l))
+			parts[0] = Settings.key_label(parts[0])
+			parts[2] = Settings.sentence(parts[2])
+			lines.append(parts)
 		_kits[el] = lines
 	return _kits[el]
 

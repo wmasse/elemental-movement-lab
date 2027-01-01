@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://scripts/world/shared/map_kit.gd"
 ## The map: "Sunwash Basin", a sun-bleached canyon bowl built entirely in code.
 ##
 ## Layout (x = east, z = south; the player spawns at the origin facing north, -Z):
@@ -20,44 +20,13 @@ extends Node3D
 ## The layout is drawn from _rng; all later detail (rock slabs, drips, flora, ruins, cloth) from
 ## _rng2, so adding detail never moves a rock.
 ## Public: spawn_point(), course_points(), course_is_loop(), course_medals(), height_at(x, z).
-## Dev: run with "-- --wstats" to print triangle counts per mesh.
-
-const Style = preload("res://scripts/style/style.gd")
 
 const HORIZON := Color(0.98, 0.89, 0.76)
 const ZENITH := Color(0.30, 0.55, 0.72)
-# Distance goes cooler and a little lighter, never white: far rock keeps its bands (a pale haze
-# on top of pre-hazed colours used to bleach the high views).
-const HAZE := Color(0.76, 0.78, 0.90)
 # Sun from the south-south-west and fairly high: it looks down the slot canyon (which runs
 # north-south) instead of across it, and keeps the oasis out of the mesa's shadow.
 const SUN_DIR := Vector3(-0.2, 0.78, 0.6)
 
-const PAL := {
-	"sand_w": Color(0.69, 0.58, 0.48),
-	"sand_b": Color(0.83, 0.70, 0.54),
-	"sand_a": Color(0.90, 0.78, 0.61),
-	"sand_c": Color(0.95, 0.86, 0.70),
-	"inlay": Color(0.90, 0.81, 0.68),
-	"inlay_d": Color(0.70, 0.56, 0.53),
-	"r0": Color(0.91, 0.84, 0.73),   # bleached bone
-	"r1": Color(0.84, 0.69, 0.59),   # buff
-	"r2": Color(0.75, 0.56, 0.53),   # dusty rose
-	"r3": Color(0.49, 0.37, 0.42),   # thin dark varnish band
-	"r4": Color(0.64, 0.51, 0.56),   # plum grey
-	"cap": Color(0.94, 0.88, 0.77),
-	"cap_in": Color(0.87, 0.77, 0.63),   # weathered middle of a mesa top; the pale lip stays "cap"
-	"sage": Color(0.60, 0.70, 0.54),
-	"teal": Color(0.27, 0.52, 0.48),
-	"trunk": Color(0.58, 0.45, 0.41),
-	"water": Color(0.36, 0.76, 0.72),
-	"shore": Color(0.80, 0.90, 0.84),
-	"bloom": Color(0.90, 0.47, 0.44),
-	"straw": Color(0.80, 0.66, 0.40),
-	"ruin": Color(0.93, 0.89, 0.82),
-	"ruin_d": Color(0.62, 0.52, 0.55),
-	"rope": Color(0.35, 0.27, 0.30),
-}
 # Cloth colours: one per element, as on the plaza star.
 const CLOTH := [Color(0.80, 0.42, 0.27), Color(0.45, 0.82, 0.88), Color(0.70, 0.62, 0.90),
 	Color(0.96, 0.62, 0.20), Color(0.20, 0.36, 0.78), Color(0.95, 0.90, 0.80)]
@@ -84,23 +53,12 @@ const P_WALL := [[0.0, 1.03], [0.1, 1.0], [1.0, 0.93]]
 const P_ISLE := [[0.0, 0.06], [0.35, 0.42], [0.7, 0.8], [0.9, 1.0], [1.0, 0.96]]
 
 
-class Buf:
-	var v := PackedVector3Array()
-	var n := PackedVector3Array()
-
-
-var _bufs := {}
-var _col_rock := PackedVector3Array()
-var _col_ground := PackedVector3Array()
-var _rng := RandomNumberGenerator.new()
 var _rng2 := RandomNumberGenerator.new()   # detail only: never touches the layout's random sequence
 var _cloth := Buf.new()
 var _cloth_c := PackedColorArray()
 var _cloth_uv := PackedVector2Array()
-var _noise := FastNoiseLite.new()
 var _band_y := PackedFloat32Array()
 var _band_c := PackedInt32Array()
-var _feet: Array = []      # Vector3(x, z, radius) of every solid rock footprint
 var _spires: Array = []    # Vector3(x, top_y, z) of the anchor spires
 var _islands: Array = []   # top centres of the spiral islands
 var _anchors_extra: Array = []   # arch crowns and other high swing points that are not spires
@@ -115,12 +73,41 @@ var _stones: Array = []    # tops of the five plaza standing stones
 var _course_xz := PackedVector2Array()
 
 
+func _init() -> void:
+	PAL = {
+		"sand_w": Color(0.69, 0.58, 0.48),
+		"sand_b": Color(0.83, 0.70, 0.54),
+		"sand_a": Color(0.90, 0.78, 0.61),
+		"sand_c": Color(0.95, 0.86, 0.70),
+		"inlay": Color(0.90, 0.81, 0.68),
+		"inlay_d": Color(0.70, 0.56, 0.53),
+		"r0": Color(0.91, 0.84, 0.73),   # bleached bone
+		"r1": Color(0.84, 0.69, 0.59),   # buff
+		"r2": Color(0.75, 0.56, 0.53),   # dusty rose
+		"r3": Color(0.49, 0.37, 0.42),   # thin dark varnish band
+		"r4": Color(0.64, 0.51, 0.56),   # plum grey
+		"cap": Color(0.94, 0.88, 0.77),
+		"cap_in": Color(0.87, 0.77, 0.63),   # weathered middle of a mesa top; the pale lip stays "cap"
+		"sage": Color(0.60, 0.70, 0.54),
+		"teal": Color(0.27, 0.52, 0.48),
+		"trunk": Color(0.58, 0.45, 0.41),
+		"water": Color(0.36, 0.76, 0.72),
+		"shore": Color(0.80, 0.90, 0.84),
+		"bloom": Color(0.90, 0.47, 0.44),
+		"straw": Color(0.80, 0.66, 0.40),
+		"ruin": Color(0.93, 0.89, 0.82),
+		"ruin_d": Color(0.62, 0.52, 0.55),
+		"rope": Color(0.35, 0.27, 0.30),
+	}
+	# Distance goes cooler and a little lighter, never white: far rock keeps its bands (a pale haze
+	# on top of pre-hazed colours used to bleach the high views).
+	HAZE = Color(0.76, 0.78, 0.90)
+	FAR_MIX = [0.0, 0.30, 0.52]
+	MATS = {"water": Style.wash(PAL["water"], 0.82)}
+
+
 func spawn_point() -> Vector3:
 	return Vector3(0, 2, 0)
-
-
-func height_at(x: float, z: float) -> float:
-	return _h(x, z)
 
 
 ## Point on the Great Dune's centre line: s = metres from its north foot (crest ~100, end ~268).
@@ -133,18 +120,19 @@ func course_points() -> Array:
 	# Every gate sits 1.5 m above something you can stand on, in open air (checked with ray and
 	# containment queries by tools/world_capture.gd --gates): never inside or against rock.
 	var pts: Array = []
-	pts.append(_gate(Vector2(0, -16)))
+	pts.append(_gate(0, -16, 1.5))
 	pts.append(Vector3(0, 6.3, -36.0))                          # lip of the first kicker
-	pts.append(_gate(Vector2(0, -62)))                          # under the North Gate
-	pts.append(_gate(Vector2(58, -92)))                         # round the table mesa
+	pts.append(_gate(0, -62, 1.5))                          # under the North Gate
+	pts.append(_gate(58, -92, 1.5))                         # round the table mesa
 	# up the dune's west flank to where its ridge comes clear of the rim wall, then the ride
 	for s in [60.0, 100.0, 165.0, 236.0]:
-		pts.append(_gate(_dune_point(s, 0.0)))
-	pts.append(_gate(Vector2(8, 96)))                           # salt flats, past the lone hoodoo
-	pts.append(_gate(Vector2(-52, 80)))                         # oasis shore
-	pts.append(_gate(Vector2(-103, 77)))                        # south mouth of the slot canyon
-	pts.append(_gate(Vector2(-91.5, 41)))                       # the slot's east bend
-	pts.append(_gate(Vector2(-108.5, -5)))                      # the west bend, past the chockstone
+		var p := _dune_point(s, 0.0)
+		pts.append(_gate(p.x, p.y, 1.5))
+	pts.append(_gate(8, 96, 1.5))                           # salt flats, past the lone hoodoo
+	pts.append(_gate(-52, 80, 1.5))                         # oasis shore
+	pts.append(_gate(-103, 77, 1.5))                        # south mouth of the slot canyon
+	pts.append(_gate(-91.5, 41, 1.5))                       # the slot's east bend
+	pts.append(_gate(-108.5, -5, 1.5))                      # the west bend, past the chockstone
 	# the Needle's staircase, joined at the island that hangs over the slot's north mouth:
 	# every fifth island, so each gate is in plain view of the last and well clear of the rim
 	for i in [4, 9, 14, 19, 24]:
@@ -153,10 +141,6 @@ func course_points() -> Array:
 	pts.append(Vector3(-30, 1.5, -36))                          # the dive back down
 	pts.append(Vector3(0, 1.5, 8))
 	return pts
-
-
-func _gate(p: Vector2) -> Vector3:
-	return Vector3(p.x, _h(p.x, p.y) + 1.5, p.y)
 
 
 func _ready() -> void:
@@ -186,14 +170,14 @@ func _ready() -> void:
 	_scatter_flora()
 	_build_cloth()
 
-	_commit("ground", false, true)
-	_commit("decal", false, false)
-	_commit("rock", true, true)
-	_commit("rockd", false, false)
-	_commit("far", false, false)
-	_commit("veg", true, false)
-	_commit("water", false, false)
-	_commit("prop", true, false)
+	_commit("ground", false)
+	_commit("decal", false)
+	_commit("rock", true)
+	_commit("rockd", false)
+	_commit("far", false)
+	_commit("veg", true)
+	_commit("water", false)
+	_commit("prop", true)
 	_commit_cloth()
 	_body("Ground", _col_ground)
 	_body("Rocks", _col_rock)
@@ -204,136 +188,15 @@ func _ready() -> void:
 # ------------------------------------------------------------------ sky and light
 
 func _build_sky() -> void:
-	var sm := ShaderMaterial.new()
-	sm.shader = load("res://scripts/world/sky.gdshader")
-	sm.set_shader_parameter("horizon_col", HORIZON)
-	sm.set_shader_parameter("zenith_col", ZENITH)
-	sm.set_shader_parameter("ground_col", PAL["sand_a"].lerp(HAZE, 0.6))
-	sm.set_shader_parameter("sun_dir", SUN_DIR.normalized())
-	var sky := Sky.new()
-	sky.sky_material = sm
-	sky.radiance_size = Sky.RADIANCE_SIZE_64
-	sky.process_mode = Sky.PROCESS_MODE_QUALITY
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.78, 0.74, 0.88)
-	env.ambient_light_energy = 0.55
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	var we := WorldEnvironment.new()
-	we.name = "WorldEnvironment"
-	we.environment = env
-	add_child(we)
-
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
-	sun.light_color = Color(1.0, 0.97, 0.9)
-	sun.light_energy = 1.0
-	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 260.0
-	sun.directional_shadow_blend_splits = true
-	sun.shadow_normal_bias = 1.5
-	add_child(sun)
-
-	var style_script: Script = Style
-	# Distance haze is drawn by the Style pass: tune it for a 300 m basin with far backdrops.
-	for m in style_script.get_script_method_list():
-		if m["name"] == "set_sky_colors":
-			style_script.call("set_sky_colors", HORIZON.lerp(HAZE, 0.6), ZENITH.lerp(HAZE, 0.3))
-		elif m["name"] == "set_haze":
-			style_script.call("set_haze", 0.0010, 105.0, 0.62)
-		elif m["name"] == "set_shadow_tint":
-			# a lighter, warmer violet than the default: sun-bleached rock, not gloomy
-			style_script.call("set_shadow_tint", Color(0.74, 0.71, 0.88))
-
-
-# ------------------------------------------------------------------ mesh plumbing
-
-func _buf(group: String, key: String) -> Buf:
-	if not _bufs.has(group):
-		_bufs[group] = {}
-	var g: Dictionary = _bufs[group]
-	if not g.has(key):
-		g[key] = Buf.new()
-	return g[key]
-
-
-func _color(key: String) -> Color:
-	var parts := key.split("@")
-	var c: Color = PAL[parts[0]]
-	if parts.size() > 1:
-		# Atmospheric perspective baked in: farther = lighter, cooler, less saturated.
-		c = c.lerp(HAZE, 0.30 if parts[1] == "1" else 0.52)
-	return c
-
-
-## Flat-shaded triangle. `out` is any vector pointing away from the solid.
-func _emit(buf: Buf, a: Vector3, b: Vector3, c: Vector3, out: Vector3, collide: bool) -> void:
-	var n := (b - a).cross(c - a)
-	if n.length_squared() < 1e-9:
-		return
-	n = n.normalized()
-	if n.dot(out) < 0.0:
-		n = -n
-		var t := b
-		b = c
-		c = t
-	buf.v.append(a)
-	buf.v.append(c)
-	buf.v.append(b)
-	buf.n.append(n)
-	buf.n.append(n)
-	buf.n.append(n)
-	if collide:
-		_col_rock.append(a)
-		_col_rock.append(c)
-		_col_rock.append(b)
-
-
-func _commit(group: String, shadows: bool, _unused: bool) -> void:
-	if not _bufs.has(group):
-		return
-	var mesh := ArrayMesh.new()
-	for key in _bufs[group]:
-		var b: Buf = _bufs[group][key]
-		if b.v.is_empty():
-			continue
-		var arr := []
-		arr.resize(Mesh.ARRAY_MAX)
-		arr[Mesh.ARRAY_VERTEX] = b.v
-		arr[Mesh.ARRAY_NORMAL] = b.n
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		var alpha := 0.82 if key == "water" else 1.0
-		mesh.surface_set_material(mesh.get_surface_count() - 1, Style.wash(_color(key), alpha))
-	if OS.get_cmdline_user_args().has("--wstats"):
-		var tris := 0
-		for si in mesh.get_surface_count():
-			tris += mesh.surface_get_array_len(si) / 3
-		print("World mesh ", group, ": ", tris, " tris, ", mesh.get_surface_count(), " surfaces")
-	var mi := MeshInstance3D.new()
-	mi.name = "Mesh_" + group
-	mi.mesh = mesh
-	mi.cast_shadow = (GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows
-		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF)
-	add_child(mi)
-
-
-func _body(body_name: String, faces: PackedVector3Array) -> void:
-	var body := StaticBody3D.new()
-	body.name = body_name
-	body.collision_layer = 1
-	body.collision_mask = 0
-	var shape := ConcavePolygonShape3D.new()
-	shape.backface_collision = true
-	shape.set_faces(faces)
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	body.add_child(cs)
-	add_child(body)
+	_env({
+		"sky": "res://scripts/world/sky.gdshader",
+		"sky_params": {"horizon_col": HORIZON, "zenith_col": ZENITH, "ground_col": PAL["sand_a"].lerp(HAZE, 0.6)},
+		"sun_dir": SUN_DIR,
+		# tuned for a 300 m basin with far backdrops
+		"haze": [0.0010, 105.0, 0.62], "haze_horizon": HORIZON.lerp(HAZE, 0.6), "haze_zenith": ZENITH.lerp(HAZE, 0.3),
+		# a lighter, warmer violet than the default: sun-bleached rock, not gloomy
+		"shadow_tint": Color(0.74, 0.71, 0.88),
+	})
 
 
 # ------------------------------------------------------------------ strata
@@ -352,24 +215,6 @@ func _make_bands() -> void:
 
 func _band_index(y: float) -> int:
 	return clampi(_band_y.bsearch(y) - 1, 0, _band_y.size() - 1)
-
-
-func _prof(prof: Array, t: float) -> float:
-	for i in prof.size() - 1:
-		if t <= prof[i + 1][0]:
-			var a: float = prof[i][0]
-			var b: float = prof[i + 1][0]
-			return lerpf(prof[i][1], prof[i + 1][1], (t - a) / maxf(b - a, 0.0001))
-	return prof[prof.size() - 1][1]
-
-
-func _blob(c: Vector2, rx: float, rz: float, rot: float, n: int, jit: float) -> PackedVector2Array:
-	var pts := PackedVector2Array()
-	for i in n:
-		var a := TAU * (i + _rng.randf_range(-0.3, 0.3) * minf(jit * 6.0, 1.0)) / n
-		var r := 1.0 + _rng.randf_range(-jit, jit)
-		pts.append(Vector2(cos(a) * rx * r, sin(a) * rz * r).rotated(rot) + c)
-	return pts
 
 
 ## A layered rock: the polygon `pts` (x,z) extruded from y0 to y1 in strata bands. `prof` gives
@@ -831,35 +676,6 @@ func _build_ground() -> void:
 			fb.n.append(Vector3.UP)
 
 
-## Sutherland-Hodgman against a scalar carried on each vertex ([pos, normal, value]).
-func _clip(poly: Array, thr: float, keep_above: bool) -> Array:
-	var out: Array = []
-	var n := poly.size()
-	for i in n:
-		var a: Array = poly[i]
-		var b: Array = poly[(i + 1) % n]
-		var ina: bool = (a[2] >= thr) == keep_above
-		var inb: bool = (b[2] >= thr) == keep_above
-		if ina:
-			out.append(a)
-		if ina != inb:
-			var t: float = (thr - a[2]) / (b[2] - a[2])
-			out.append([a[0].lerp(b[0], t), a[1].lerp(b[1], t).normalized(), thr])
-	return out
-
-
-func _flat_ring(key: String, r0: float, r1: float, y: float, seg := 72, c := Vector2.ZERO, group := "decal") -> void:
-	var buf := _buf(group, key)
-	for i in seg:
-		var a0 := TAU * i / seg
-		var a1 := TAU * (i + 1) / seg
-		var d0 := Vector3(cos(a0), 0, sin(a0))
-		var d1 := Vector3(cos(a1), 0, sin(a1))
-		var o := Vector3(c.x, y, c.y)
-		_emit(buf, o + d0 * r0, o + d1 * r0, o + d1 * r1, Vector3.UP, false)
-		_emit(buf, o + d0 * r0, o + d1 * r1, o + d0 * r1, Vector3.UP, false)
-
-
 # ------------------------------------------------------------------ features
 
 func _build_plaza() -> void:
@@ -1271,8 +1087,8 @@ func _scatter_props() -> void:
 			var s := _rng.randf_range(0.7, 1.7)
 			var o := Vector3(_rng.randf_range(-0.9, 0.9), 0.15 * s, _rng.randf_range(-0.9, 0.9))
 			target.append(Transform3D(Basis().rotated(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s * 0.85, s)), p + o))
-	_multimesh("Shrubs", shrub, PAL["sage"], xf)
-	_multimesh("ShrubsDark", shrub, PAL["teal"], xf2)
+	_multimesh("Shrubs", shrub, Style.wash(PAL["sage"]), xf)
+	_multimesh("ShrubsDark", shrub, Style.wash(PAL["teal"]), xf2)
 
 	var rock := SphereMesh.new()
 	rock.radius = 0.5
@@ -1286,8 +1102,8 @@ func _scatter_props() -> void:
 		var b := Basis().rotated(Vector3.UP, _rng.randf() * TAU).rotated(Vector3.RIGHT, _rng.randf_range(-0.3, 0.3))
 		b = b.scaled(Vector3(s * _rng.randf_range(0.8, 1.4), s * 0.75, s))
 		(xf if _rng.randf() < 0.55 else xf2).append(Transform3D(b, p + Vector3.UP * 0.1 * s))
-	_multimesh("Boulders", rock, PAL["r1"], xf)
-	_multimesh("BouldersDark", rock, PAL["r4"], xf2)
+	_multimesh("Boulders", rock, Style.wash(PAL["r1"]), xf)
+	_multimesh("BouldersDark", rock, Style.wash(PAL["r4"]), xf2)
 
 	# Grass tuft: five thin three-sided blades.
 	var tb := Buf.new()
@@ -1321,7 +1137,7 @@ func _scatter_props() -> void:
 			var s := _rng.randf_range(0.8, 1.8)
 			var o := Vector3(_rng.randf_range(-0.7, 0.7), 0, _rng.randf_range(-0.7, 0.7))
 			xf.append(Transform3D(Basis().rotated(Vector3.UP, _rng.randf() * TAU).scaled(Vector3(s, s, s)), p + o))
-	_multimesh("Tufts", tuft, PAL["teal"].lerp(PAL["sage"], 0.35), xf)
+	_multimesh("Tufts", tuft, Style.wash(PAL["teal"].lerp(PAL["sage"], 0.35)), xf)
 
 
 # ------------------------------------------------------------------ second pass: ruins, flora, cloth
@@ -1470,7 +1286,7 @@ func _spike_mesh(count: int, ring_r: float, tip_r: float, tip_h: float, w: float
 				tb.v.append_array([t[0], tip, t[1]])
 			n = n.normalized()
 			tb.n.append_array([n, n, n])
-	return [_buf_mesh(tb), tips]
+	return [_mesh_of(tb), tips]
 
 
 ## Small double pyramids at the given points (blossoms, cattail heads).
@@ -1493,17 +1309,7 @@ func _bud_mesh(points: Array, r: float, h: float) -> ArrayMesh:
 					tb.v.append_array([a0, apex, a1])
 				n = n.normalized()
 				tb.n.append_array([n, n, n])
-	return _buf_mesh(tb)
-
-
-func _buf_mesh(b: Buf) -> ArrayMesh:
-	var m := ArrayMesh.new()
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = b.v
-	arr[Mesh.ARRAY_NORMAL] = b.n
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	return m
+	return _mesh_of(tb)
 
 
 func _xf(p: Vector3, s: float, squash := 1.0) -> Transform3D:
@@ -1609,36 +1415,36 @@ func _scatter_flora() -> void:
 				sz *= 0.76
 
 	var am: Array = _spike_mesh(11, 0.12, 0.85, 0.95, 0.17, 0.45)
-	_multimesh("Agave", am[0], PAL["sage"].lerp(PAL["teal"], 0.3), agave)
+	_multimesh("Agave", am[0], Style.wash(PAL["sage"].lerp(PAL["teal"], 0.3)), agave)
 	var om: Array = _spike_mesh(6, 0.1, 0.95, 3.3, 0.1, 0.25)
-	_multimesh("Ocotillo", om[0], PAL["trunk"].lerp(PAL["sage"], 0.45), ocotillo)
-	_multimesh("OcotilloBloom", _bud_mesh(om[1], 0.21, 0.6), PAL["bloom"], ocotillo)
+	_multimesh("Ocotillo", om[0], Style.wash(PAL["trunk"].lerp(PAL["sage"], 0.45)), ocotillo)
+	_multimesh("OcotilloBloom", _bud_mesh(om[1], 0.21, 0.6), Style.wash(PAL["bloom"]), ocotillo)
 	var rm: Array = _spike_mesh(7, 0.2, 0.42, 2.1, 0.085, 0.3)
-	_multimesh("Reeds", rm[0], PAL["sage"], reed)
-	_multimesh("ReedHeads", _bud_mesh(rm[1].slice(0, 4), 0.07, 0.3), PAL["trunk"], reed)
+	_multimesh("Reeds", rm[0], Style.wash(PAL["sage"]), reed)
+	_multimesh("ReedHeads", _bud_mesh(rm[1].slice(0, 4), 0.07, 0.3), Style.wash(PAL["trunk"]), reed)
 	var ball := SphereMesh.new()
 	ball.radius = 0.5
 	ball.height = 1.0
 	ball.radial_segments = 8
 	ball.rings = 3
-	_multimesh("Barrel", ball, PAL["teal"].lerp(PAL["sage"], 0.25), barrel)
+	_multimesh("Barrel", ball, Style.wash(PAL["teal"].lerp(PAL["sage"], 0.25)), barrel)
 	var tops: Array = []
 	for t in barrel:
 		tops.append(Transform3D(t.basis * 0.3, t.origin + t.basis.y * 0.5))
-	_multimesh("BarrelBloom", ball, PAL["bloom"], tops)
+	_multimesh("BarrelBloom", ball, Style.wash(PAL["bloom"]), tops)
 	var rough := SphereMesh.new()
 	rough.radius = 0.5
 	rough.height = 0.9
 	rough.radial_segments = 6
 	rough.rings = 2
-	_multimesh("DryBush", rough, PAL["straw"], bush)
-	_multimesh("Cairns", rough, PAL["r4"].lerp(PAL["r1"], 0.4), cairn)
+	_multimesh("DryBush", rough, Style.wash(PAL["straw"]), bush)
+	_multimesh("Cairns", rough, Style.wash(PAL["r4"].lerp(PAL["r1"], 0.4)), cairn)
 	if not _tufts_extra.is_empty():
 		var tm: Array = _spike_mesh(5, 0.16, 0.45, 0.85, 0.07, 0.2)
 		var txf: Array = []
 		for p in _tufts_extra:
 			txf.append(_xf(p, _rng2.randf_range(0.9, 1.7)))
-		_multimesh("TuftsHigh", tm[0], PAL["teal"].lerp(PAL["sage"], 0.35), txf)
+		_multimesh("TuftsHigh", tm[0], Style.wash(PAL["teal"].lerp(PAL["sage"], 0.35)), txf)
 
 
 # ---- cloth: pennant lines, element banners on the plaza stones, kites
@@ -1827,29 +1633,6 @@ func _commit_cloth() -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.extra_cull_margin = 3.0
 	add_child(mi)
-
-
-func _multimesh(node_name: String, mesh: Mesh, color: Color, xforms: Array) -> void:
-	if xforms.is_empty():
-		return
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = xforms.size()
-	for i in xforms.size():
-		mm.set_instance_transform(i, xforms[i])
-	if OS.get_cmdline_user_args().has("--wstats"):
-		print("World multimesh ", node_name, ": ", xforms.size(), " x ", mesh.get_faces().size() / 3, " tris")
-	var mmi := MultiMeshInstance3D.new()
-	mmi.name = node_name
-	mmi.multimesh = mm
-	mmi.material_override = Style.wash(color)
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mmi)
-
-
-func course_is_loop() -> bool:
-	return true
 
 
 ## Set from full laps run by tools/course_bot_*.gd with each element (88 to 118 s): bronze is

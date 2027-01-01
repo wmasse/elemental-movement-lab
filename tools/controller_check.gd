@@ -7,7 +7,6 @@ extends "res://scripts/dev/capture.gd"
 ## Prints one OK / FAIL line per check and "CHECKS n ok, m failed" at the end of each scene.
 
 const Settings = preload("res://scripts/ui/settings/settings.gd")
-const Boot = preload("res://scripts/ui/home/boot.gd")
 
 static var phase := 0
 static var ok := 0

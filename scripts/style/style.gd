@@ -5,7 +5,7 @@ extends RefCounted
 ##     const Style = preload("res://scripts/style/style.gd")
 ##
 ## MATERIALS (all return a ShaderMaterial; identical requests return the SAME cached
-## material, so do not call set_shader_parameter on a result: ask for wash_unique instead)
+## material, so do not call set_shader_parameter on a result)
 ##
 ##   Style.wash(color, alpha := 1.0, glow := 0.0) -> Material
 ##       Flat wash with 3 soft-stepped light bands, cool shadows, subtle pigment variation.
@@ -41,11 +41,6 @@ extends RefCounted
 ##                                       scripts/characters/figure.gd applies it to a rig.)
 ##       "priority": int (0)             render_priority (transparent sorting)
 ##
-##   Style.wash_unique(color, opts := {}) -> ShaderMaterial
-##       Same, but a private copy you may animate with set_shader_parameter(). Parameter
-##       names: albedo, albedo2, grad_range, glow, glow_color, rim, rim_color, variation,
-##       band_mid, band_edge, band_soft, shade, edge_dark, ink.
-##
 ##   Style.restyle(root)     imported / StandardMaterial3D surfaces under root -> washes
 ##                           (keeps colour, alpha, albedo texture, emission, culling).
 ##
@@ -57,9 +52,6 @@ extends RefCounted
 ##                                           (default cool blue-violet Color(0.63, 0.67, 0.86))
 ##   Style.set_ink(color, strength := 0.9, width := 1.5)   outline colour, opacity and
 ##                                           thickness in pixels at 720p (scales with resolution)
-##   Style.set_ink_tremor(pixels := 2.0)     hand wobble of the lines (0 = ruler straight)
-##   Style.set_ink_crease_range(start, end)  distance over which inner crease lines fade out
-##                                           (default 45 .. 130 m; silhouettes stay, thinner)
 ##   Style.setup(main)       called once by main: installs the ink + haze pass. It works with
 ##                           whichever camera is current. Outlines appear on every OPAQUE
 ##                           surface automatically (any material, any runtime mesh);
@@ -84,9 +76,9 @@ static var _g := {
 	"style_horizon": Color(0.75, 0.82, 0.9),
 	"style_zenith": Color(0.25, 0.45, 0.8),
 	"style_shadow_tint": Color(0.63, 0.67, 0.86),
-	"style_haze": Vector4(0.003, 35.0, 0.9, 2.0),
+	"style_haze": Vector4(0.003, 35.0, 0.9, 2.0),            # density, start, max, hand wobble of the lines (pixels)
 	"style_ink": Color(0.13, 0.11, 0.24, 1.0),
-	"style_ink_p": Vector4(1.7, 45.0, 130.0, 0.0),
+	"style_ink_p": Vector4(1.7, 45.0, 130.0, 0.0),           # width, inner creases fade from .. to (m), debug
 }
 
 
@@ -104,10 +96,6 @@ static func wash_ex(color: Color, opts := {}) -> ShaderMaterial:
 		m = _make(color, opts)
 		_mats[key] = m
 	return m
-
-
-static func wash_unique(color: Color, opts := {}) -> ShaderMaterial:
-	return _make(color, opts)
 
 
 ## Replace every imported material under `root` with a wash of the same colour.
@@ -279,12 +267,6 @@ static func set_haze(density := 0.003, start := 35.0, max_amount := 0.9) -> void
 	_set_g("style_haze", Vector4(density, start, max_amount, h.w))
 
 
-## How far (pixels at 720p) the hand tremor may push a line off true. 0 = ruler straight.
-static func set_ink_tremor(pixels: float) -> void:
-	var h: Vector4 = _g["style_haze"]
-	_set_g("style_haze", Vector4(h.x, h.y, h.z, pixels))
-
-
 static func set_shadow_tint(color: Color) -> void:
 	_set_g("style_shadow_tint", Color(color.r, color.g, color.b))
 
@@ -293,11 +275,6 @@ static func set_ink(color: Color, strength := 0.9, width := 1.5) -> void:
 	_set_g("style_ink", Color(color.r, color.g, color.b, strength))
 	var p: Vector4 = _g["style_ink_p"]
 	_set_g("style_ink_p", Vector4(width, p.y, p.z, p.w))
-
-
-static func set_ink_crease_range(start: float, end: float) -> void:
-	var p: Vector4 = _g["style_ink_p"]
-	_set_g("style_ink_p", Vector4(p.x, start, maxf(end, start + 0.01), p.w))
 
 
 ## Dev: show only the line mask (black lines on white).

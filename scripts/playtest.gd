@@ -662,7 +662,6 @@ func _earth_ramp_case(label: String, approach: String, jump_at_lip: bool) -> voi
 	n = 0
 	var jumped := false
 	while n < 240:
-		var before: Vector3 = p.velocity
 		var s = _newest_structure()
 		if jump_at_lip and not jumped and s != null:
 			# press jump in the last metre and a half of the ramp
@@ -1134,7 +1133,6 @@ func _t_ice() -> void:
 				press("ability_1")
 			await tick(40)
 			var a2: Vector3 = p.global_position
-			var dashes := 0
 			var pk := 0.0
 			for i in 360:
 				if i % 31 == 0:
@@ -1295,15 +1293,10 @@ func _t_air() -> void:
 	await tick(2)
 	press("ability_2")
 	var start: Vector3 = p.global_position
-	var bar_out := -1
-	var bar_pos := Vector3.ZERO
 	n = 0
 	while n < 3600:
 		await tick()
 		n += 1
-		if bar_out < 0 and p.energy <= 0.01:
-			bar_out = n
-			bar_pos = p.global_position
 		if p.is_on_floor():
 			break
 	var ratio: float = hdist(start, p.global_position) / maxf(0.01, start.y - p.global_position.y)
@@ -1395,7 +1388,6 @@ func _fire_jet(label: String, pitch: float, w: bool) -> void:
 	var apex := bar_h
 	var s05 := 0.0
 	var land := -1
-	var regen_started := -1
 	var full := -1
 	var stop_d := -1.0
 	for i in 1200:
@@ -1936,7 +1928,6 @@ func _water_zip_top() -> void:
 		look_at_point(target)
 		await tick(8)
 		look_at_point(target)
-		var a: Vector3 = p.global_position
 		press("ability_2")
 		if mode == "hold_W":
 			press("move_forward")
@@ -2214,7 +2205,6 @@ func _traverse(label: String, el: String, policy: String) -> void:
 	var n := 0
 	var peak := 0.0
 	var e_min := 999.0
-	var ground := 0
 	var jet_on := false
 	var since := 99
 	while n < 2400 and p.global_position.z > LANE.z - 200.0:
@@ -2429,10 +2419,6 @@ func _clear_around(pos: Vector3, r: float) -> bool:
 		if not p.ray(pos, pos + Vector3(cos(a), 0, sin(a)) * r).is_empty():
 			return false
 	return p.ray(pos, pos + Vector3.UP * 30.0).is_empty()
-
-
-func _on_ground(x: float, z: float) -> Vector3:
-	return Vector3(x, ground_y(x, z) + 0.95, z)
 
 
 func _b_begin(label: String, el: String, site: String, infinite := true, yaw_off := 0.0) -> void:

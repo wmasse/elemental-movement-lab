@@ -4,6 +4,7 @@ extends Node3D
 ## sags and quivers when slack, pulls straight under load and whips when it is thrown or let go.
 ## The tube itself is bent in tendril.gdshader; this script only feeds it a few uniforms.
 
+const Fx = preload("res://scripts/fx.gd")
 const WaterFx = preload("res://scripts/looks/water/water_fx.gd")
 
 enum { HIDDEN, EXTEND, ATTACHED, RETRACT }
@@ -137,7 +138,7 @@ func _arrive() -> void:
 	_ov1 += (side * randf_range(-1.0, 1.0) + Vector3.UP * randf_range(-0.3, 0.8)) * kick
 	_ov2 -= (side * randf_range(-1.0, 1.0) + Vector3.UP * randf_range(-0.3, 0.8)) * kick
 	_sucker.visible = true
-	_sucker.global_transform = Transform3D(WaterFx.basis_up(normal), anchor + normal * 0.04)
+	_sucker.global_transform = Transform3D(Fx.basis_from_up(normal), anchor + normal * 0.04)
 	var cam := get_viewport().get_camera_3d()
 	if cam != null:
 		_cam_dist = cam.global_position.distance_to(anchor)
@@ -356,4 +357,4 @@ func _update_sucker(dt: float) -> void:
 	var s := k * (1.0 + 0.45 * sin(k * PI)) if target > 0.5 else k
 	s *= 1.0 + 0.04 * sin(st_time * 9.0)
 	var size := 1.9 * s * _far_scale()
-	_sucker.global_transform = Transform3D(WaterFx.basis_up(normal).scaled(Vector3.ONE * size), anchor + normal * 0.04)
+	_sucker.global_transform = Transform3D(Fx.basis_from_up(normal).scaled(Vector3.ONE * size), anchor + normal * 0.04)

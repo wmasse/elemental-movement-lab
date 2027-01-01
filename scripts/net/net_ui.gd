@@ -8,6 +8,7 @@ extends CanvasLayer
 ##   - short notices in the middle of the screen ("Ana joined", "The host left")
 ## Everything is laid out in 720p design units and scaled to the window, like the HUD.
 
+const Kit = preload("res://scripts/ui/home/kit.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const INK: Color = Hud.INK
@@ -451,12 +452,6 @@ func _poly(pts: PackedVector2Array, fill: Color, line := 2.2) -> void:
 		canvas.draw_polyline(p, Color(INK.r, INK.g, INK.b, fill.a if fill.a > 0.0 else 1.0), line * s, true)
 
 
-func _para(x: float, y: float, w: float, h: float, shift := 0.0) -> PackedVector2Array:
-	var k := SKEW * h
-	return PackedVector2Array([Vector2(x + k + shift, y + shift), Vector2(x + w + k + shift, y + shift),
-		Vector2(x + w + shift, y + h + shift), Vector2(x + shift, y + h + shift)])
-
-
 func _text(pos: Vector2, t: String, size: float, c: Color, align := 0, outline := 0.0) -> void:
 	var fs := maxi(6, int(round(size * s)))
 	var p := pos * s
@@ -481,8 +476,8 @@ func _draw() -> void:
 		# The panel leans like every HUD plate; the controls sit inside its upright middle.
 		var x := o.x - SKEW * PANEL_H - 4.0
 		var pw := PANEL_W + SKEW * PANEL_H - 30.0
-		_poly(_para(x, o.y, pw, PANEL_H, 8.0), Color(wash.r, wash.g, wash.b, 0.9), 0.0)
-		_poly(_para(x, o.y, pw, PANEL_H), PAPER, 3.0)
+		_poly(Kit.para(x, o.y, pw, PANEL_H, 8.0), Color(wash.r, wash.g, wash.b, 0.9), 0.0)
+		_poly(Kit.para(x, o.y, pw, PANEL_H), PAPER, 3.0)
 		_text(Vector2(o.x + PANEL_W - 60.0, o.y + PANEL_H - 14.0), "B closes this" if Settings.pad_mode else "F1 opens and closes this", 12,
 			Color(INK.r, INK.g, INK.b, 0.55), 2)
 	elif net.online or net.connecting:
@@ -492,8 +487,8 @@ func _draw() -> void:
 		var w := tw + 44.0
 		var y := (64.0 if open else 118.0) - (1.0 - toast_t) * 10.0
 		var x := (W - w) * 0.5 - SKEW * 17.0
-		_poly(_para(x, y, w, 34, 4.0), Color(wash.r, wash.g, wash.b, 0.85 * toast_t), 0.0)
-		_poly(_para(x, y, w, 34), Color(PAPER.r, PAPER.g, PAPER.b, toast_t), 2.2)
+		_poly(Kit.para(x, y, w, 34, 4.0), Color(wash.r, wash.g, wash.b, 0.85 * toast_t), 0.0)
+		_poly(Kit.para(x, y, w, 34), Color(PAPER.r, PAPER.g, PAPER.b, toast_t), 2.2)
 		_text(Vector2(W * 0.5, y + 23.5), toast, 17, Color(INK.r, INK.g, INK.b, toast_t), 1)
 
 
@@ -508,8 +503,8 @@ func _draw_roster(wash: Color) -> void:
 	var h := 30.0 + names.size() * 19.0
 	var x := W - 26.0 - w - SKEW * h
 	var y := 22.0
-	_poly(_para(x, y, w, h, 4.0), Color(wash.r, wash.g, wash.b, 0.85), 0.0)
-	_poly(_para(x, y, w, h), Color(PAPER.r, PAPER.g, PAPER.b, 0.95), 2.2)
+	_poly(Kit.para(x, y, w, h, 4.0), Color(wash.r, wash.g, wash.b, 0.85), 0.0)
+	_poly(Kit.para(x, y, w, h), Color(PAPER.r, PAPER.g, PAPER.b, 0.95), 2.2)
 	var ry := y + 19.0
 	_text(Vector2(x + SKEW * (h - 19.0) + 14.0, ry), title, 13, wash.darkened(0.3))
 	_text(Vector2(x + SKEW * (h - 19.0) + w - 12.0, ry), open_key, 12, Color(INK.r, INK.g, INK.b, 0.5), 2)

@@ -273,16 +273,15 @@ func _draw_hud() -> void:
 	_draw_marker()
 	_draw_crosshair()
 	_draw_badge(main_c, acc_c)
-	# Ult meter + pickup buff chips, under the energy cells. Guarded: no file, no change.
-	if _ext == null and ResourceLoader.exists("res://scripts/ultimates/hud_ext.gd"):
+	# Ult meter + pickup buff chips, under the energy cells.
+	if _ext == null:
 		_ext = load("res://scripts/ultimates/hud_ext.gd").new()
-	if _ext != null:
-		_ext.draw(self, main_c, acc_c)
+	_ext.draw(self, main_c, acc_c)
 	_draw_speed(main_c, acc_c)
 	if mode != null and not mode.points.is_empty():
 		_draw_clock(main_c)
 		_draw_flash()
-		_draw_finish(main_c, acc_c)
+		_draw_finish()
 	_draw_help(main_c)
 	_a = 1.0
 
@@ -502,7 +501,7 @@ func _draw_flash() -> void:
 			_a = 1.0
 
 
-func _draw_finish(_main_c: Color, _acc_c: Color) -> void:
+func _draw_finish() -> void:
 	if finish_t < 0.02 or mode.result.is_empty():
 		return
 	var r: Dictionary = mode.result

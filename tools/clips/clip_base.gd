@@ -248,7 +248,11 @@ func pos() -> Vector3:
 
 
 func heading_to(target: Vector3) -> float:
-	var d: Vector3 = target - p.global_position
+	return heading_between(p.global_position, target)
+
+
+func heading_between(a: Vector3, b: Vector3) -> float:
+	var d := b - a
 	return atan2(-d.x, -d.z)
 
 

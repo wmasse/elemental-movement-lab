@@ -43,9 +43,6 @@ const INK := Color(0.13, 0.11, 0.16)
 const PAPER := Color(0.97, 0.94, 0.86)
 
 var p                      # the remote body (scripts/player.gd)
-var net                    # scripts/net/net.gd
-var peer_id := 0
-var player_name := "Player"
 var tag: Label3D
 var updates := 0           # how many updates have arrived (for tests)
 var delay := 0.1           # seconds in the past the copy is shown right now (adapts, see _physics_process)
@@ -56,7 +53,6 @@ var stat_jumps := 0        # ...and how many times the copy was moved in one ste
 var _snaps: Array = []     # [time, position, velocity, model yaw], oldest first
 var _offset := 0.0         # local clock minus the sender's clock
 var _have_offset := false
-var _model_yaw := 0.0
 var _placed := false
 var _jitter := 0.0         # how unevenly updates arrive (seconds, recent worst)
 var _last_arrive := 0.0
@@ -114,10 +110,8 @@ static func valid(a: Array) -> bool:
 
 # ---------------------------------------------------------------- setup
 
-func setup(body, the_net, id: int, shown_name: String) -> void:
+func setup(body, _net, _id: int, shown_name: String) -> void:
 	p = body
-	net = the_net
-	peer_id = id
 	tag = Label3D.new()
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	tag.no_depth_test = true
@@ -140,9 +134,7 @@ func setup(body, the_net, id: int, shown_name: String) -> void:
 
 
 func set_player_name(n: String) -> void:
-	player_name = n
-	if tag:
-		tag.text = n
+	tag.text = n
 
 
 # ---------------------------------------------------------------- receiving side
@@ -222,8 +214,7 @@ func fx(el_name: String, what: String, a: Array) -> void:
 	p.fx_fired.emit(what, a)   # sound hook (scripts/audio/)
 	# ULTIMATES / PICKUPS hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
 	if what.begins_with("ult_"):
-		if ResourceLoader.exists("res://scripts/ultimates/remote.gd"):
-			load("res://scripts/ultimates/remote.gd").fx(p, el_name, what, a)
+		load("res://scripts/ultimates/remote.gd").fx(p, el_name, what, a)
 		return
 	var el = p.el
 	var root: Node = p.get_parent()
@@ -328,7 +319,6 @@ func _physics_process(delta: float) -> void:
 			stat_jumps += 1
 	p.global_position = pos
 	p.velocity = vel
-	_model_yaw = yaw
 	p.model.rotation.y = yaw
 	if jumped:
 		p.reset_physics_interpolation()
@@ -341,9 +331,6 @@ func _physics_process(delta: float) -> void:
 func frame(delta: float) -> void:
 	if not _placed:
 		return
-	# The ice breath / skate spray lives in one shared effect node that can only follow one
-	# skater at a time, so only one ice player per screen gets it (the local one first).
-	# Ice effects are per player now (scripts/looks/ice/ice_fx.gd), so every skater shows them.
 	p.el.frame(delta)
 	if p.character:
 		p.character.animate(delta, p.anim_state())

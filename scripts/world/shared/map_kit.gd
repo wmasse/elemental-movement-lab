@@ -3,7 +3,7 @@ extends Node3D
 ## buffers per colour, one merged mesh per group, one concave collider for rock and one for
 ## ground, banded "strata" solids, tubes, boxes, lathes, a toned heightfield and props.
 ## A map `extends` this file, fills PAL / bands in _ready() and implements _h() and _tone().
-## (Sunwash Basin, scripts/world/world.gd, predates this file and carries its own copy.)
+## Dev: run with "-- --wstats" to print triangle counts per mesh.
 
 const Style = preload("res://scripts/style/style.gd")
 
@@ -46,14 +46,6 @@ func course_is_loop() -> bool:
 
 func course_points() -> Array:
 	return []
-
-
-func course_medals() -> Array:
-	var pts := course_points()
-	var length := 0.0
-	for i in pts.size():
-		length += pts[i].distance_to(pts[(i + 1) % pts.size()])
-	return [snappedf(length / 15.0, 1.0), snappedf(length / 11.0, 1.0), snappedf(length / 7.5, 1.0)]
 
 
 ## Gate centre standing on whatever is under (x, z): the whole 6.5 m ring clears the floor.
@@ -187,6 +179,11 @@ func _commit(group: String, shadows: bool) -> void:
 		mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
 	if mesh.get_surface_count() == 0:
 		return
+	if OS.get_cmdline_user_args().has("--wstats"):
+		var tris := 0
+		for si in mesh.get_surface_count():
+			tris += mesh.surface_get_array_len(si) / 3
+		print("World mesh ", group, ": ", tris, " tris, ", mesh.get_surface_count(), " surfaces")
 	var mi := MeshInstance3D.new()
 	mi.name = "Mesh_" + group
 	mi.mesh = mesh
@@ -621,6 +618,8 @@ func _multimesh(node_name: String, mesh: Mesh, mat: Material, xforms: Array, sha
 	mm.instance_count = xforms.size()
 	for i in xforms.size():
 		mm.set_instance_transform(i, xforms[i])
+	if OS.get_cmdline_user_args().has("--wstats"):
+		print("World multimesh ", node_name, ": ", xforms.size(), " x ", mesh.get_faces().size() / 3, " tris")
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm

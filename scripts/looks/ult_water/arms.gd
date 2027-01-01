@@ -12,6 +12,7 @@ extends Node3D
 ##   retract()                         all arms draw back in; done() turns true when they are gone
 ##   update(delta, look, guard_centre) every rendered frame
 
+const Fx = preload("res://scripts/fx.gd")
 const WaterFx = preload("res://scripts/looks/water/water_fx.gd")
 const Drops = preload("res://scripts/looks/water/drops.gd")
 const DIR := "res://scripts/looks/ult_water/"
@@ -397,4 +398,4 @@ func _sucker(a: Arm, dt: float, on: bool) -> void:
 	var k := a.sucker_k
 	var s := k * (1.0 + 0.45 * sin(k * PI)) if on else k
 	var size := 1.5 * s * _far(get_viewport().get_camera_3d(), a.anchor)
-	a.sucker.global_transform = Transform3D(WaterFx.basis_up(a.normal).scaled(Vector3.ONE * size), a.anchor + a.normal * 0.04)
+	a.sucker.global_transform = Transform3D(Fx.basis_from_up(a.normal).scaled(Vector3.ONE * size), a.anchor + a.normal * 0.04)

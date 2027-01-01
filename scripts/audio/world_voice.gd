@@ -22,9 +22,8 @@ var _tt_result := -100000
 func _ready() -> void:
 	process_physics_priority = 100    # after the game mode has updated
 	var id := ""
-	var maps_path := "res://scripts/world/maps.gd"
-	if main.get("world") != null and ResourceLoader.exists(maps_path):
-		id = load(maps_path).current_id()
+	if main.get("world") != null:
+		id = load("res://scripts/world/maps.gd").current_id()
 	for bed in [Table.AMBIENCE.get(id, Table.AMBIENCE[""]), Table.MUSIC]:
 		var l = audio.loop(bed)
 		if l != null:

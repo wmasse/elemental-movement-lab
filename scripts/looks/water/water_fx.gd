@@ -1,6 +1,7 @@
 extends RefCounted
 ## Shared pieces of the water kit's look: shader cache, one-shot splash rings, steam, geyser.
 
+const Fx = preload("res://scripts/fx.gd")
 const DIR := "res://scripts/looks/water/"
 
 static var _shaders := {}
@@ -19,16 +20,6 @@ static func material(name: String, params := {}) -> ShaderMaterial:
 	for k in params:
 		m.set_shader_parameter(k, params[k])
 	return m
-
-
-## A basis whose Y axis points along `n`.
-static func basis_up(n: Vector3) -> Basis:
-	var ref := Vector3.FORWARD
-	if absf(n.dot(ref)) > 0.9:
-		ref = Vector3.RIGHT
-	var x := n.cross(ref).normalized()
-	var z := x.cross(n).normalized()
-	return Basis(x, n, z)
 
 
 ## Unit quad lying in the XZ plane, facing +Y.
@@ -83,7 +74,7 @@ static func _fx_node(root: Node, mesh: Mesh, mat: Material) -> MeshInstance3D:
 static func ring(root: Node, pos: Vector3, normal: Vector3, radius: float, life := 0.4, delay := 0.0) -> void:
 	var mat := material("ring", {"t": 0.0, "seed": randf() * 20.0})
 	var mi := _fx_node(root, flat_quad(), mat)
-	mi.global_transform = Transform3D(basis_up(normal).scaled(Vector3.ONE * radius * 2.0), pos + normal * 0.05)
+	mi.global_transform = Transform3D(Fx.basis_from_up(normal).scaled(Vector3.ONE * radius * 2.0), pos + normal * 0.05)
 	var tw := mi.create_tween()
 	if delay > 0.0:
 		mi.visible = false

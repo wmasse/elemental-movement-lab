@@ -12,7 +12,6 @@ var _life := PackedFloat32Array()
 var _max := PackedFloat32Array()
 var _size := PackedFloat32Array()
 var _next := 0
-var _alive := 0
 
 
 func _init() -> void:

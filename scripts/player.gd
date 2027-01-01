@@ -115,9 +115,7 @@ var pivot: Node3D
 var arm: SpringArm3D
 var cam: Camera3D
 var model: Node3D
-var body_mat: StandardMaterial3D
-var placeholder: Node3D   # capsule stand-in, hidden when an element has a real character
-var character: Node3D     # res://scripts/characters/<element>_character.gd, if it exists
+var character: Node3D     # res://scripts/characters/<element>_character.gd
 var dev_mode := false     # set by main for automated runs: do not grab the mouse
 
 # ---- multiplayer (scripts/net/) ----
@@ -145,26 +143,8 @@ func _ready() -> void:
 	cs.shape = cap
 	add_child(cs)
 
-	# Placeholder body: capsule plus a visor so you can see which way it faces.
-	model = Node3D.new()
+	model = Node3D.new()                 # turns with the body; set_element() puts the character in it
 	add_child(model)
-	var mi := MeshInstance3D.new()
-	var cm := CapsuleMesh.new()
-	cm.radius = 0.4
-	cm.height = HALF_HEIGHT * 2.0
-	mi.mesh = cm
-	body_mat = StandardMaterial3D.new()
-	mi.material_override = body_mat
-	placeholder = Node3D.new()
-	model.add_child(placeholder)
-	placeholder.add_child(mi)
-	var visor := MeshInstance3D.new()
-	var vm := BoxMesh.new()
-	vm.size = Vector3(0.5, 0.18, 0.2)
-	visor.mesh = vm
-	visor.position = Vector3(0, 0.5, -0.35)
-	visor.material_override = Fx.mat(Color(0.08, 0.08, 0.1))
-	placeholder.add_child(visor)
 
 	# Camera rig lives outside the body's transform and follows it smoothly.
 	pivot = Node3D.new()
@@ -190,9 +170,9 @@ func _ready() -> void:
 		cam.make_current()
 
 	set_element("earth")
-	# Ultimates and pickups hook: one child node, local player only. Guarded: without the
-	# file nothing changes, and it does nothing until the ult key is pressed or a pickup is touched.
-	if not remote and ResourceLoader.exists("res://scripts/ultimates/ult_system.gd"):
+	# Ultimates and pickups hook: one child node, local player only. It does
+	# nothing until the ult key is pressed or a pickup is touched.
+	if not remote:
 		ult = load("res://scripts/ultimates/ult_system.gd").new()
 		ult.name = "Ult"
 		ult.p = self
@@ -208,21 +188,16 @@ func set_element(n: String) -> void:
 	el = ELEMENT_SCRIPTS[n].new()
 	el.p = self
 	el.enter()
-	body_mat.albedo_color = Fx.COLORS[n]
-	# Each element can have its own character: a Node3D script with
+	# Each element has its own character: a Node3D script with
 	#   func setup(player) -> void                       build the visuals as children
 	#   func animate(delta: float, state: Dictionary)    called every rendered frame
 	#   func hand_position() -> Vector3                  (optional) world point abilities come from
 	# Its local origin is the capsule centre: feet at y = -0.9, facing -Z.
 	if character:
 		character.queue_free()
-		character = null
-	var cpath := "res://scripts/characters/%s_character.gd" % n
-	if ResourceLoader.exists(cpath):
-		character = load(cpath).new()
-		model.add_child(character)
-		character.setup(self)
-	placeholder.visible = character == null
+	character = load("res://scripts/characters/%s_character.gd" % n).new()
+	model.add_child(character)
+	character.setup(self)
 
 
 func _unhandled_input(e: InputEvent) -> void:

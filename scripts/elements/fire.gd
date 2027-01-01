@@ -24,7 +24,6 @@ var burn_time := 0.9
 var blast_cd := 0.0
 var burn_left := 0.0
 var burn_dir := Vector3.FORWARD
-var puff_t := 0.0
 var jet_time := 0.0
 var jet_off := 9.0           # seconds since the jet last burned
 var jet_dir := Vector3.FORWARD
@@ -69,7 +68,6 @@ func can_regen() -> bool:
 
 func physics(delta: float) -> void:
 	blast_cd -= delta
-	puff_t -= delta
 	var flame := false
 	vis_mode = ""
 

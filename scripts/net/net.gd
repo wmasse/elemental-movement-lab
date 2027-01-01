@@ -29,6 +29,7 @@ signal notice(text)       # a short message for the player ("Ana joined")
 
 const Hook = preload("res://scripts/net/hook.gd")
 const Fx = preload("res://scripts/fx.gd")
+const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 
 const PROTOCOL := 3               # bump when the messages change, so mismatched builds say so
@@ -58,7 +59,6 @@ var lan_addresses: Array = []     # this machine's addresses on the local networ
 var upnp_state := ""              # "", "working", "ok", "failed"
 var external_address := ""
 var peers := {}                   # peer id -> {"name": String, "puppet": Node, "body": Node}
-var ice_owner := 0                # which remote ice player gets the shared ice effects (see puppet.gd)
 var found_games := {}             # "ip:port" -> {"name", "ip", "port", "players", "seen"}
 
 var _structs := {}                # piece id -> node
@@ -75,7 +75,6 @@ var _upnp: UPNP
 var _beacon: PacketPeerUDP
 var _beacon_t := 0.0
 var _listener: PacketPeerUDP
-var _listen_retry := 0.0
 var protocol := PROTOCOL          # what this copy says it speaks (tests override it: --fakeproto=N)
 
 # Simulated bad connection, for testing (see _send). All zero = off, messages go out directly.
@@ -438,17 +437,11 @@ func _on_peer_disconnected(id: int) -> void:
 	changed.emit()
 
 
-## The map this machine is playing: an id from scripts/world/maps.gd ("" if that file is gone).
+## The map this machine is playing: an id from scripts/world/maps.gd.
 func map_name() -> String:
 	if "--greybox" in OS.get_cmdline_user_args():
 		return "greybox"
-	var maps = _maps()
-	return String(maps.current_id()) if maps != null else ""
-
-
-func _maps():
-	var path := "res://scripts/world/maps.gd"
-	return load(path) if ResourceLoader.exists(path) else null
+	return Maps.current_id()
 
 
 ## The host's map wins. A guest on another map selects the host's map, reloads the scene
@@ -456,8 +449,7 @@ func _maps():
 func _follow_host_map(host_map: String) -> void:
 	if host_map == map_name():
 		return
-	var maps = _maps()
-	if maps == null or map_name() == "greybox" or not maps.select(host_map):
+	if map_name() == "greybox" or not Maps.select(host_map):
 		notice.emit("The host is on a different map. Things will not line up.")
 		return
 	print("NET switching to the host's map: ", host_map)
@@ -516,12 +508,6 @@ func _process(delta: float) -> void:
 		_connect_t += delta
 		if _connect_t > CONNECT_TIMEOUT:
 			_on_connection_failed()
-	# Which remote ice player may use the shared ice effect node (never one if we are ice ourselves).
-	ice_owner = 0
-	if online and player.el_name != "ice":
-		for id in peers:
-			if peers[id]["body"].el_name == "ice" and (ice_owner == 0 or id < ice_owner):
-				ice_owner = id
 	_flush_outbox()
 	if online:
 		_check_peers()
@@ -818,13 +804,9 @@ func _build(d: Array) -> void:
 			Fx.box_structure(root, xf, size, element, d[5], d[6], kind)
 			Fx.build_extra = null
 			if chained:
-				_look("ice").path_done()
+				Fx.look_for("ice").path_done()
 	applying = false
 	_apply_id = 0
-
-
-func _look(element: String):
-	return Fx.look_for(element)
 
 
 ## Ice path pieces are drawn as one joined ribbon: hand the look the same data the owner's kit did.
@@ -834,14 +816,11 @@ func _chain_begin(id: int, kind: String, xf: Transform3D, extra) -> bool:
 			or typeof(extra[0]) != TYPE_BOOL or typeof(extra[1]) != TYPE_TRANSFORM3D \
 			or typeof(extra[2]) != TYPE_FLOAT or typeof(extra[3]) != TYPE_FLOAT:
 		return false
-	var look = _look("ice")
-	if look == null or not look.has_method("path_next") or not look.has_method("path_done"):
-		return false
 	if not extra[1].is_finite() or not is_finite(extra[2]) or not is_finite(extra[3]):
 		return false
 	var from := id >> 24
 	var chain = null if extra[0] else _chains.get(from)
-	_chains[from] = look.path_next(chain, extra[1], xf, extra[2], extra[3])
+	_chains[from] = Fx.look_for("ice").path_next(chain, extra[1], xf, extra[2], extra[3])
 	return true
 
 
@@ -1038,7 +1017,6 @@ func listen_for_games(on: bool) -> void:
 		_listener = PacketPeerUDP.new()
 		if _listener.bind(DISCOVERY_PORT) != OK:
 			_listener = null   # another copy of the game on this machine is already listening
-			_listen_retry = 3.0
 	elif not on and _listener != null:
 		_listener.close()
 		_listener = null
@@ -1067,4 +1045,3 @@ func _run_listener(delta: float) -> void:
 			dirty = true
 	if dirty:
 		changed.emit()
-	_listen_retry -= delta

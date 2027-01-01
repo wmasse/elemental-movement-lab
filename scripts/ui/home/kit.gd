@@ -196,7 +196,7 @@ func hold_sides(c: Control) -> void:
 
 # ------------------------------------------------------------------ drawing (on any CanvasItem)
 
-func para(x: float, y: float, w: float, h: float, shift := 0.0) -> PackedVector2Array:
+static func para(x: float, y: float, w: float, h: float, shift := 0.0) -> PackedVector2Array:
 	var k := SKEW * h
 	return PackedVector2Array([Vector2(x + k + shift, y + shift), Vector2(x + w + k + shift, y + shift),
 		Vector2(x + w + shift, y + h + shift), Vector2(x + shift, y + h + shift)])

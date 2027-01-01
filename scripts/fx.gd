@@ -1,5 +1,5 @@
 extends RefCounted
-## Shared helpers: element colours, built structures, simple placeholder effects.
+## Shared helpers: element colours, built structures.
 
 const StructureScript = preload("res://scripts/structure.gd")
 const UpdraftScript = preload("res://scripts/updraft.gd")
@@ -187,53 +187,3 @@ static func damage_radius(tree: SceneTree, pos: Vector3, radius: float, amount: 
 	for s in tree.get_nodes_in_group("structure"):
 		if is_instance_valid(s) and s.global_position.distance_to(pos) <= radius + s.reach:
 			s.hit(amount, by)
-
-
-## Expanding, fading ball. Stand-in for every particle effect for now.
-static func puff(root: Node, pos: Vector3, color: Color, size := 1.0, life := 0.35) -> void:
-	var mi := MeshInstance3D.new()
-	mi.mesh = SphereMesh.new()
-	var m := mat(color, 0.7, 1.5)
-	mi.material_override = m
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(mi)
-	mi.global_position = pos
-	mi.scale = Vector3.ONE * size * 0.4
-	mi.reset_physics_interpolation()
-	var t := mi.create_tween()
-	t.set_parallel(true)
-	t.tween_property(mi, "scale", Vector3.ONE * size, life)
-	t.tween_property(m, "albedo_color:a", 0.0, life)
-	t.chain().tween_callback(mi.queue_free)
-
-
-## Flat expanding shockwave ring.
-static func ring(root: Node, pos: Vector3, color: Color, radius := 7.0) -> void:
-	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.height = 0.15
-	mi.mesh = mesh
-	var m := mat(color, 0.6, 1.0)
-	mi.material_override = m
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(mi)
-	mi.global_position = pos + Vector3.UP * 0.1
-	mi.reset_physics_interpolation()
-	var t := mi.create_tween()
-	t.set_parallel(true)
-	t.tween_property(mi, "scale", Vector3(radius * 2.0, 1.0, radius * 2.0), 0.3)
-	t.tween_property(m, "albedo_color:a", 0.0, 0.3)
-	t.chain().tween_callback(mi.queue_free)
-
-
-## Stretch a unit-length box mesh (long axis = Z) between two points.
-static func stretch_between(mi: MeshInstance3D, a: Vector3, b: Vector3) -> void:
-	var d := b - a
-	var length := d.length()
-	if length < 0.01:
-		return
-	var up := Vector3.UP
-	if absf(d.normalized().y) > 0.99:
-		up = Vector3.RIGHT
-	var bs := Basis.looking_at(d, up)
-	mi.global_transform = Transform3D(Basis(bs.x, bs.y, bs.z * length), (a + b) * 0.5)

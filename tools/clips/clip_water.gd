@@ -191,17 +191,6 @@ func shot_gate() -> void:
 	release_all()
 
 
-func nearest_spire(x: float, z: float) -> Vector3:
-	var out := Vector3(x, 34.0, z)
-	var best := 1e9
-	for sp in spires():
-		var d := hdist(sp, Vector3(x, 0, z))
-		if d < best:
-			best = d
-			out = sp
-	return out
-
-
 ## Slide off the crest of the Great Dune, catch the arch over the chute with a tendril, and
 ## swing on down the chute from spire to spire.
 func shot_dune() -> void:
@@ -228,8 +217,3 @@ func shot_dune() -> void:
 	end_take()
 	extra_anchors = []
 	release_all()
-
-
-func heading_between(a: Vector3, b: Vector3) -> float:
-	var d := b - a
-	return atan2(-d.x, -d.z)

@@ -60,10 +60,9 @@ func _ready() -> void:
 	_remote = p.remote
 	_el_name = p.el_name
 	_prev_pos = p.global_position
-	var maps_path := "res://scripts/world/maps.gd"
 	var id := ""
-	if audio.main.get("world") != null and ResourceLoader.exists(maps_path):
-		id = load(maps_path).current_id()
+	if audio.main.get("world") != null:
+		id = load("res://scripts/world/maps.gd").current_id()
 	_map_step = Table.GROUND_STEP.get(id, Table.GROUND_STEP[""])
 	if p.get("ult") != null:
 		_ready_stamp = p.ult.ready_stamp

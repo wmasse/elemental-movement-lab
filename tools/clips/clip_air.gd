@@ -5,8 +5,6 @@ extends "res://tools/clips/clip_base.gd"
 
 const G := 26.0
 
-var hop_log := ""
-
 
 func run() -> void:
 	await tick(20)
@@ -117,7 +115,7 @@ func hop(target: Vector3, use_dash := true) -> void:
 
 func shot_stairs() -> void:
 	var start := ground(-36.0, -72.0)
-	await setup("air", start, heading_to_from(start, isle(0)), -0.1)
+	await setup("air", start, heading_between(start, isle(0)), -0.1)
 	press("move_forward")
 	await tick(24)
 	begin_take()
@@ -150,7 +148,7 @@ func shot_glide() -> void:
 	var draft := ground(0.0, -44.0, 0.0)
 	var top := isle(24)
 	var s0: Vector3 = top + (top - turn_pt).normalized() * Vector3(1, 0, 1) * 6.0
-	await setup("air", s0, heading_to_from(s0, turn_pt), -0.1)
+	await setup("air", s0, heading_between(s0, turn_pt), -0.1)
 	follow(Vector3(6.5, 1.5, -5.0), true, 60.0, 0.05, 4.0)
 	press("move_forward")
 	# sprint off the top island: jump, gust dash, open the glide
@@ -205,8 +203,3 @@ func shot_glide() -> void:
 	hl_end("air_glide")
 	end_take()
 	release_all()
-
-
-func heading_to_from(a: Vector3, b: Vector3) -> float:
-	var d := b - a
-	return atan2(-d.x, -d.z)

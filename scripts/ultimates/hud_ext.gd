@@ -87,8 +87,6 @@ func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
 
 func _buffs(hud, sys, y: float) -> void:
 	var buffs = sys.buffs
-	if buffs == null:
-		return
 	var ink: Color = hud.INK
 	var paper: Color = hud.PAPER
 	var x := X0

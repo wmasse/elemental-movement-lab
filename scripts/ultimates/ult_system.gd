@@ -25,7 +25,7 @@ signal ult_ended(element: String)
 const BASE_PATH := "res://scripts/ultimates/%s.gd"
 const NetHook = preload("res://scripts/net/hook.gd")
 const Remote = preload("res://scripts/ultimates/remote.gd")
-const BUFFS_PATH := "res://scripts/pickups/buffs.gd"
+const Buffs = preload("res://scripts/pickups/buffs.gd")
 const PICKUPS_PATH := "res://scripts/pickups/pickups.gd"
 
 # ---- charge tuning (percent of a full ult) ----
@@ -48,8 +48,8 @@ var charge := 0.0                  # 0..100
 var always_ready := false          # dev: --ultready
 var ult                            # active ult object, or null
 var _linger: Array = []            # ended ults whose visuals are still finishing
-var buffs                          # scripts/pickups/buffs.gd, or null
-var pickups                        # scripts/pickups/pickups.gd node, or null
+var buffs                          # scripts/pickups/buffs.gd
+var pickups                        # scripts/pickups/pickups.gd node, or null (--nopickups)
 var _scripts := {}                 # element -> script or null
 var _el_obj
 var _el_name := ""
@@ -99,11 +99,10 @@ func _ready() -> void:
 	pre.process_priority = -100
 	add_child(pre)
 
-	if ResourceLoader.exists(BUFFS_PATH):
-		buffs = load(BUFFS_PATH).new()
-		buffs.p = p
-		buffs.sys = self
-	if ResourceLoader.exists(PICKUPS_PATH) and not "--nopickups" in OS.get_cmdline_user_args():
+	buffs = Buffs.new()
+	buffs.p = p
+	buffs.sys = self
+	if not "--nopickups" in OS.get_cmdline_user_args():
 		_spawn_pickups.call_deferred()
 
 
@@ -133,8 +132,6 @@ func _on_collected(i: int, _kind: String) -> void:
 
 ## Someone joined: tell them which pickups are gone right now (everyone does; it is idempotent).
 func _net_tick(delta: float) -> void:
-	if Remote == null:
-		return
 	Remote.tick(delta)
 	var n: int = NetHook.inst.peers.size() if _online() else 0
 	if n > _peer_count:
@@ -310,8 +307,7 @@ func _physics_process(delta: float) -> void:
 		for u in _linger:
 			u.end(false)
 		_linger.clear()
-		if buffs != null:
-			buffs.clear()
+		buffs.clear()
 	_mode_bridge(jumped)
 
 	if ult == null:
@@ -331,8 +327,7 @@ func _physics_process(delta: float) -> void:
 		ult.physics(delta)
 		if ult != null and ult.time_left <= 0.0:
 			end_ult(true)
-	if buffs != null:
-		buffs.physics(delta)
+	buffs.physics(delta)
 	if always_ready and ult == null:
 		charge = 100.0
 
@@ -400,8 +395,7 @@ func _on_restart() -> void:
 	end_ult(false)
 	if not always_ready:
 		charge = 0.0
-	if buffs != null:
-		buffs.clear()
+	buffs.clear()
 	# online the pickups are shared: one player's restart must not put them back for everyone
 	if is_instance_valid(pickups) and not _online():
 		pickups.reset_all()
@@ -425,9 +419,8 @@ func _process(delta: float) -> void:
 	var kick := 0.0
 	if ult != null:
 		kick += ult.fov_kick()
-	if buffs != null:
-		buffs.frame(delta)
-		kick += buffs.fov_kick()
+	buffs.frame(delta)
+	kick += buffs.fov_kick()
 	if kick != 0.0 and p.cam != null:
 		p.cam.fov += kick
 		_fov_applied = kick
