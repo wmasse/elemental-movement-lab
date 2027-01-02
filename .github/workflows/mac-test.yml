@@ -69,6 +69,8 @@ jobs:
           codesign/codesign=1
           notarization/notarization=0
           P
+          # The game reads the .glb files itself: "keep" puts them into the app as they are (as build_installer.ps1 does).
+          find assets -name '*.glb' | while read -r f; do printf '[remap]\n\nimporter="keep"\n' > "$f.import"; done
           python3 - <<'P'
           p = 'project.godot'
           s = open(p, encoding='utf8').read()
@@ -135,12 +137,12 @@ jobs:
       - name: Two copies play together
         if: success() || failure()
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           "$BIN" --headless --audio-driver Dummy -- --host --port=25300 --noupnp --friends=user://ci_host.cfg > out/pair-host.txt 2>&1 &
           host=$!
           sleep 20
           perl -e 'alarm shift; exec @ARGV or die $!' 40 "$BIN" --headless --audio-driver Dummy -- --join=127.0.0.1:25300 --noupnp --friends=user://ci_guest.cfg > out/pair-guest.txt 2>&1
-          kill "$host" || true
+          kill "$host"; wait "$host" 2>/dev/null
           grep "^NET" out/pair-host.txt out/pair-guest.txt
           grep -q "NET connected" out/pair-guest.txt
       # A runner is a virtual Mac with a virtual graphics chip: a failure here is a reason to read the log, no proof
@@ -148,21 +150,23 @@ jobs:
       - name: Self test in a window, with a picture
         if: success() || failure()
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           bad=0
+          # The virtual Intel Mac aborts on Metal argument buffers; real ones are another matter. No effect on Apple chips.
+          export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0
           for map in sunwash duskwater cloudrest; do
             echo "== $map"
             perl -e 'alarm shift; exec @ARGV or die $!' 400 "$BIN" --verbose --audio-driver Dummy --resolution 1280x720 -- --selftest "--map=$map" "--shot=$PWD/out/window-$map.png" > "out/window-$map.txt" 2>&1 || { echo "exit $?"; tail -60 "out/window-$map.txt"; bad=1; }
             grep -m3 -E "Metal|Vulkan|OpenGL" "out/window-$map.txt"
             grep -q "SELFTEST DONE" "out/window-$map.txt" || { echo "not finished"; bad=1; }
             test -s "out/window-$map.png" || { echo "no picture"; bad=1; }
-            if grep -E "SCRIPT ERROR|SHADER ERROR|Error compiling shader|Failed to compile" "out/window-$map.txt"; then bad=1; fi
+            if grep -E "Can't open file|SCRIPT ERROR|SHADER ERROR|Error compiling shader|Failed to compile" "out/window-$map.txt"; then bad=1; fi
           done
           exit $bad
       - name: The home screen, opened as a player would
         if: success() || failure()
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           open "$APP"; sleep 45
           screencapture -x out/home.png || true
           n=$(pgrep -f "Contents/MacOS/Elemental Movement Lab" | wc -l | tr -d ' ')
