@@ -1,0 +1,179 @@
+# Builds the Mac game from this repository and starts it on GitHub's own Macs. Only runs when started by hand.
+# It publishes nothing: the zip and the pictures stay with the run for 7 days.
+name: Mac test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the Mac app
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      GODOT: https://github.com/godotengine/godot/releases/download/4.8-stable
+      TEMPLATES_SHA256: b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78
+    steps:
+      - uses: actions/checkout@v7
+      - name: Godot and its Mac template
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$GODOT/Godot_v4.8-stable_macos.universal.zip"
+          curl -fsSL -o templates.tpz "$GODOT/Godot_v4.8-stable_export_templates.tpz"
+          echo "$TEMPLATES_SHA256  templates.tpz" | shasum -a 256 -c
+          ditto -x -k Godot_v4.8-stable_macos.universal.zip godot
+          to="$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+          mkdir -p "$to"
+          unzip -j -o templates.tpz templates/macos.zip templates/version.txt -d "$to"
+          rm templates.tpz
+      - name: Mac settings (only in this copy)
+        run: |
+          set -euo pipefail
+          cat >> export_presets.cfg <<'P'
+
+          [preset.1]
+
+          name="macOS"
+          platform="macOS"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter="*.glb, *.gdshaderinc, *.json, assets/ui/maps/*.png"
+          exclude_filter="tools/*, build/*, assets/characters/*/*_v1.glb, assets/characters/*/*_rigid_backup*"
+          export_path="build/mac.zip"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          seed=0
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.1.options]
+
+          export/distribution_type=1
+          binary_format/architecture="universal"
+          application/bundle_identifier="game.elementallab.movementlab"
+          application/app_category="Action-games"
+          application/short_version="0.0.1"
+          application/version="0.0.1"
+          application/min_macos_version_x86_64="11.00"
+          application/min_macos_version_arm64="13.00"
+          display/high_res=true
+          codesign/codesign=1
+          notarization/notarization=0
+          P
+          python3 - <<'P'
+          p = 'project.godot'
+          s = open(p, encoding='utf8').read()
+          assert s.count('[rendering]') == 1
+          open(p, 'w', encoding='utf8').write(s.replace('[rendering]', '[rendering]\n\ntextures/vram_compression/import_etc2_astc=true'))
+          P
+      - name: Build
+        run: |
+          set -euo pipefail
+          godot="$(find "$RUNNER_TEMP/godot" -path '*MacOS/Godot' | head -1)"
+          "$godot" --headless --path . --import
+          mkdir -p build
+          "$godot" --headless --path . --export-release macOS "$PWD/build/mac.zip"
+          ls -l build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac-zip
+          path: build/mac.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  run:
+    name: Start it on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      APP: /Applications/Elemental Movement Lab.app
+      BIN: /Applications/Elemental Movement Lab.app/Contents/MacOS/Elemental Movement Lab
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac-zip
+          path: zip
+      - name: Unpack as the Finder does, move to Applications
+        run: |
+          set -euo pipefail
+          mkdir -p out unpacked
+          ditto -x -k zip/mac.zip unpacked
+          find unpacked -maxdepth 4 | head -20
+          mv "unpacked/Elemental Movement Lab.app" /Applications/
+      - name: Signature and system
+        run: |
+          set -uo pipefail
+          codesign --verify --deep --strict --verbose=4 "$APP" 2>&1 | tee out/signature.txt
+          codesign -dvv "$APP" 2>&1 | tee -a out/signature.txt
+          plutil -lint "$APP/Contents/Info.plist"
+          lipo -archs "$BIN"
+          sw_vers | tee out/system.txt
+          system_profiler SPDisplaysDataType | tee -a out/system.txt
+          echo "Gatekeeper (expected: rejected, the app is not notarised):"
+          spctl --assess --type execute --verbose=4 "$APP" 2>&1 | tee out/gatekeeper.txt || true
+      - name: Self test without a window
+        run: |
+          set -euo pipefail
+          perl -e 'alarm shift; exec @ARGV or die $!' 300 "$BIN" --headless -- --selftest > out/selftest-headless.txt 2>&1 || { echo "exit $?"; tail -40 out/selftest-headless.txt; exit 1; }
+          tail -8 out/selftest-headless.txt
+          grep -q "SELFTEST DONE" out/selftest-headless.txt
+          if grep -E "SCRIPT ERROR|Parse Error|Cannot open file|Failed to load" out/selftest-headless.txt; then exit 1; fi
+      - name: Two copies play together
+        if: success() || failure()
+        run: |
+          set -uo pipefail
+          "$BIN" --headless --audio-driver Dummy -- --host --port=25300 --noupnp --friends=user://ci_host.cfg > out/pair-host.txt 2>&1 &
+          host=$!
+          sleep 20
+          perl -e 'alarm shift; exec @ARGV or die $!' 40 "$BIN" --headless --audio-driver Dummy -- --join=127.0.0.1:25300 --noupnp --friends=user://ci_guest.cfg > out/pair-guest.txt 2>&1
+          kill "$host" || true
+          grep "^NET" out/pair-host.txt out/pair-guest.txt
+          grep -q "NET connected" out/pair-guest.txt
+      # A runner is a virtual Mac with a virtual graphics chip: a failure here is a reason to read the log, no proof
+      # that a real Mac fails.
+      - name: Self test in a window, with a picture
+        if: success() || failure()
+        run: |
+          set -uo pipefail
+          bad=0
+          for map in sunwash duskwater cloudrest; do
+            echo "== $map"
+            perl -e 'alarm shift; exec @ARGV or die $!' 400 "$BIN" --verbose --audio-driver Dummy --resolution 1280x720 -- --selftest "--map=$map" "--shot=$PWD/out/window-$map.png" > "out/window-$map.txt" 2>&1 || { echo "exit $?"; tail -60 "out/window-$map.txt"; bad=1; }
+            grep -m3 -E "Metal|Vulkan|OpenGL" "out/window-$map.txt"
+            grep -q "SELFTEST DONE" "out/window-$map.txt" || { echo "not finished"; bad=1; }
+            test -s "out/window-$map.png" || { echo "no picture"; bad=1; }
+            if grep -E "SCRIPT ERROR|SHADER ERROR|Error compiling shader|Failed to compile" "out/window-$map.txt"; then bad=1; fi
+          done
+          exit $bad
+      - name: The home screen, opened as a player would
+        if: success() || failure()
+        run: |
+          set -uo pipefail
+          open "$APP"; sleep 45
+          screencapture -x out/home.png || true
+          n=$(pgrep -f "Contents/MacOS/Elemental Movement Lab" | wc -l | tr -d ' ')
+          pkill -TERM -f "Contents/MacOS/Elemental Movement Lab"
+          echo "copies still running after 45 s: $n"
+          test "$n" = 1
+      - name: Crash reports
+        if: always()
+        run: cp "$HOME/Library/Logs/DiagnosticReports/"*Elemental* out/ 2>/dev/null || echo "no crash reports"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.os }}
+          path: out
+          retention-days: 7
