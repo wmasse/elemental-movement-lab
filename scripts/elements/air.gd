@@ -3,15 +3,24 @@ extends "res://scripts/elements/base.gd"
 
 var extra_jumps := 2
 var air_jump_speed := 16.5   # each air jump is much bigger than a ground jump (about 5 m)
-var air_jump_push := 4.0     # forward speed each air jump adds
-var dash_speed := 24.0
+var air_jump_push := 6.0     # forward speed each air jump adds
+var dash_speed := 30.0
 var glide_gravity := 0.12
 var glide_fall := 2.5
-var glide_speed := 16.0
+var glide_speed := 20.0
+
+var dash_add := 5.0          # m/s a dash adds when you are already fast ...
+var dash_top := 50.0         # ... and it never takes you past this
+var dash_wait := 0.3         # s between two dashes
+var jump_cost := 5.0
+var dash_cost := 22.0
+var draft_cost := 40.0
+var draft_wait := 4.0        # s between two updrafts: a fresh one stops shots (shot_cover.gd), so not without end
+var draft_cd := 0.0
 
 var jumps_left := 2
-var air_dashes := 2      # dashes allowed before touching the ground again
-var dashes_left := 2
+var air_dashes := 3      # dashes allowed before touching the ground again
+var dashes_left := 3
 var dash_cd := 0.0
 var gliding := false
 var dash_wind := 0.0     # seconds the last gust still blows along with you (dries what it passes)
@@ -34,9 +43,9 @@ func title() -> String:
 func help() -> Array:
 	return [
 		"Space      Double and triple jump in mid-air",
-		"LMB        Gust dash: fling yourself exactly where you look",
+		"LMB        Gust dash: exactly where you look, or sideways with A, D or S held",
 		"RMB (hold) Glide: fall slowly and float where you steer",
-		"Q / Shift  Updraft: a column of rising air where you aim. Lasts 8 seconds",
+		"Q / Shift  Updraft: a column of rising air where you aim. Lasts 8 seconds, and stops shots for the first 2",
 	]
 
 
@@ -120,7 +129,7 @@ func can_regen() -> bool:
 
 
 func air_jump() -> bool:
-	if jumps_left <= 0 or not p.spend(5.0):
+	if jumps_left <= 0 or not p.spend(jump_cost):
 		return false
 	jumps_left -= 1
 	since_cast = 0.0
@@ -128,7 +137,7 @@ func air_jump() -> bool:
 	# Let an air jump redirect you a bit toward where you're steering.
 	if p.wish_dir != Vector3.ZERO:
 		var sp = maxf(p.hv().length() + air_jump_push, 8.0)
-		p.set_hv(p.hv().lerp(p.wish_dir * sp, 0.6))
+		p.set_hv(p.hv().lerp(p.wish_dir * sp, 0.8))
 	AirFx.jump(p.get_parent(), p.feet(), p.velocity)
 	Fx.wind(p.get_tree(), p.feet(), p.feet() + Vector3.DOWN * 1.5, 2.0, 0.3)
 	p.fx_event("jump", [p.feet(), p.velocity])
@@ -144,15 +153,21 @@ func physics(delta: float) -> void:
 		jumps_left = extra_jumps
 		dashes_left = air_dashes
 	dash_cd -= delta
+	draft_cd -= delta
 
-	if Input.is_action_just_pressed("ability_1") and dash_cd <= 0.0 and dashes_left > 0 and p.spend(25.0):
+	if Input.is_action_just_pressed("ability_1") and dash_cd <= 0.0 and dashes_left > 0 and p.spend(dash_cost):
 		if not p.is_on_floor():
 			dashes_left -= 1
-		dash_cd = 0.35
+		dash_cd = dash_wait
 		since_cast = 0.0
-		p.boost(0.5)
+		p.boost(0.7)
 		var d = p.cam_forward()
-		p.velocity = d * maxf(p.velocity.length() + 5.0, dash_speed)
+		var sp: float = p.velocity.length()
+		var vy: float = p.velocity.y
+		p.velocity = d * maxf(sp, clampf(sp + dash_add, dash_speed, maxf(dash_top, dash_speed)))
+		if sidestep():
+			d = p.wish_dir
+			p.velocity = d * maxf(p.hv().length(), dash_speed) + Vector3.UP * clampf(vy, -2.0, 6.0)
 		dash_wind = 0.35
 		wind_from = p.global_position
 		wind_t = 0.1
@@ -185,13 +200,14 @@ func physics(delta: float) -> void:
 		var f = p.wish_dir
 		var v = p.hv()
 		if f != Vector3.ZERO and v.dot(f) < glide_speed:
-			p.set_hv(v + f * 14.0 * delta)
+			p.set_hv(v + f * 22.0 * delta)
 
-	if Input.is_action_just_pressed("ability_3"):
+	if Input.is_action_just_pressed("ability_3") and draft_cd <= 0.0:
 		var res = p.aim_ray(32.0)
 		if res.is_empty():
 			res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 40.0)
-		if not res.is_empty() and p.spend(35.0):
+		if not res.is_empty() and p.spend(draft_cost):
+			draft_cd = draft_wait
 			Fx.updraft(p.structures_root, res.position)
 			since_cast = 0.0
 			vis_target = res.position

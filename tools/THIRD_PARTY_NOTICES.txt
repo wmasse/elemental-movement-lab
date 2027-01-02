@@ -27,12 +27,13 @@ https://docs.godotengine.org/en/stable/about/complying_with_licenses.html
 --------------------------------------------------------------------------------
 Sound and music (assets/audio/)
 
-Every file in assets/audio/ is original to this project. Each one is synthesised
+Every file directly in assets/audio/ is original to this project (the weapon sounds
+in assets/audio/weapons/ also use CC0 recordings: see below). Each one is synthesised
 from scratch (noise, sine partials and envelopes; no recordings, no samples, no
 sound libraries, nothing downloaded) by tools/audio_synth.py and, for the music,
 tools/music_synth.py, which are part of this repository and rebuild all of them.
-The tunes, chords and arrangements were written for this project. There is no third-party audio in the
-game, so there is nothing to attribute; the files are covered by the project's
+The tunes, chords and arrangements were written for this project. There is no third-party audio in
+those files, so there is nothing to attribute; they are covered by the project's
 own licence.
 
 Music, composed and synthesised by tools/music_synth.py:
@@ -72,6 +73,31 @@ ult_start_fire.wav  ult_start_ice.wav  ult_start_water.wav  wade_loop.ogg
 water_attach.wav  water_cast.wav  water_geyser.wav  water_puddle.wav
 water_release.wav  water_swing_loop.ogg  water_zip_loop.ogg
 wind_high_loop.ogg  wind_low_loop.ogg
+
+Weapons and chests (assets/audio/weapons/), mixed by tools/weapon_audio.py out of
+synthesised layers and pieces of the recordings below. Every recording is CC0 1.0
+(public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/), as
+stated on its own page; CC0 asks for no credit, it is given gladly. The recordings
+themselves are not part of the repository or of the game.
+
+  The Free Firearm Sound Library, by Ben Jaszczak and others
+    https://opengameart.org/content/the-free-firearm-sound-library
+    used in: every wpn_<gun>_fire and wpn_<gun>_fire_far
+  Handgun Reload Sound Effect, by zer0_sol
+    https://opengameart.org/content/handgun-reload-sound-effect
+    used in: wpn_sidearm_reload and _equip, wpn_repeater_reload, wpn_longshot_reload
+  Gun Reload Sounds, by SpringySpringo
+    https://opengameart.org/content/gun-reload-sounds
+    used in: every _reload and _equip, wpn_scatter_fire
+  Equipment Clicks III, by LFA
+    https://opengameart.org/content/equipment-clicks-iii
+    used in: wpn_sidearm_fire, wpn_repeater_fire, wpn_longshot_fire, wpn_repeater_reload, wpn_scatter_reload, wpn_longshot_reload,
+    wpn_longshot_equip, wpn_dry, chest_open
+  Metal Impact Sounds, by BMacZero (Brian MacIntosh)
+    https://opengameart.org/content/metal-impact-sounds
+    used in: wpn_hit, wpn_hit_heavy, wpn_elim, wpn_hurt, chest_open
+
+Synthesised only, like the rest: wpn_whiz, chest_hum.
 
 If a sound is ever replaced with one from outside the project, record its source
 and licence here.

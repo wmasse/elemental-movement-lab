@@ -159,9 +159,32 @@ Same files, plus in `skin.gd`:
 - The picker on the skins page, saving, and sending parts, colourway and charge are done. Test with `--way=N`
   (2 bits per slot, then the colourway from bit 6: slot 1 second choice and colourway 3 = `1 + (2 << 6)` = 129).
 
-Proven so far with a stand-in only (three colourways, two slots, charge by speed, seen on a second machine). No real mythic exists yet. Still
-open: a charge that changes effects mid-cast (effects can read `p.get_meta("skin_charge")`), layered music ("one more drum per three lanterns":
-`motion` has a single loop), and choices that change effects (`effect` gets `p`; the parts are `p.get_meta("skin_parts")`, 2 bits each).
+Proven with a stand-in (three colourways, two slots, charge by speed, seen on a second machine). The first real one, White Hart, is
+written; its model is built, its code had not been run when this was added. Choices that change effects: `effect` gets `p`, and the parts
+are `Worn.parts_of(p.get_meta("skin_parts"))`.
+
+### Recipe for a mythic (from White Hart)
+
+1. **Charge first.** Say in one line what fills it, what keeps it and what loses it, then write `charge()`. The skin object is shared by all
+   wearers: memory goes into player metas. Everything else reads `p.get_meta("skin_charge", 0.0)`; on other screens it comes in 16 steps, so
+   ease it in the rig. A sudden loss is best seen in the rig as "drawn value far above the charge": that also works for other players.
+2. **Model** (`skin_white_hart_build.py`). Always-on groups, then one group per choice (`antA antB antC`), then loose pieces per stage of the
+   charge with the pivot where each leaves the one before (scale 0 to 1). The shadow model holds the always-on groups only; the rig switches
+   `cast_shadow` on for the chosen ones. Hand choices start with "hand": the first-person arms take those groups along.
+3. **Size.** Three choices in three slots came to 5.2 MB. `pack_glb()` in that build script stores colours and weights in 8 bits:
+   3.99 MB with the same triangles. Copy it. If that is not enough, thin the Hull meshes of the small pieces.
+4. **Rig**: four things at least: the charge, the face (here ears and eyes), a hanging piece, the hands. Lights that follow the charge need
+   the wearer's own copy of the material (`_own` in `white_hart/rig.gd`): dressed materials are shared. Particles and sounds only when
+   `Worn.of(player) != null`, which is how "Simple" is kept. `player` is null on the home screen: show the full charge there.
+5. **Effects**: one idea drawn everywhere (here the hoof and the antler, `hart.gdshaderinc`), and something alive in the dash and the
+   ultimate. A crowd is one MultiMesh whose shader does the running (`fx.gd`, `stag.gdshader`). Lasting things hang on the node given to
+   `made()`, so they end with it; `ice:ult_end` hands them to a node that frees itself.
+6. **Layered sound**: `voices()` in `skin.gd` returns a level per loop every tick. Loops with `"grid": true` start on one shared beat; make them
+   the same length. Your own sound names need every key written out (`f vol loop rise out reach far`).
+7. **Colourways**: one table with `body` and effect colours; `set_colourway` fills `body_colors`, `palette`, `swatch`, `tint`. No colour
+   anywhere else, also not in your shaders (use the palette names).
+8. **Test** with `--charge=0`, `0.5`, `1` (holds the charge) and `--way=N` for every colourway and every choice once; then once without
+   `--charge`, to see it fill and break.
 
 ## Work list
 

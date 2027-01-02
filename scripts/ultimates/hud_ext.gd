@@ -1,8 +1,8 @@
 extends RefCounted
-## HUD additions for ultimates and pickup buffs, drawn with the HUD's own helpers (same tilt,
+## HUD additions for ultimates, drawn with the HUD's own helpers (same tilt,
 ## ink, paper and element colours: see the rules at the top of scripts/hud.gd).
 ## Lives under the energy cells, top-left: the ult meter (key chip, bar, percent / READY /
-## countdown), then one small chip per running buff. Also adds the ult's line to the controls list.
+## countdown). Also adds the ult's line to the controls list.
 ## Called from hud._draw_hud() as  ext.draw(hud, main_c, acc_c).
 
 const X0 := 108.0                 # left edge, lined up with the energy cells
@@ -24,12 +24,9 @@ func draw(hud, main_c: Color, acc_c: Color) -> void:
 	var now := Time.get_ticks_usec()
 	var dt := clampf((now - _last_usec) / 1000000.0, 0.0, 0.1)
 	_last_usec = now
-	var y := Y_ULT
 	if sys.has_ult():
 		_ult(hud, sys, main_c, acc_c, dt)
 		_help(hud, sys, p)
-		y += 22.0
-	_buffs(hud, sys, y)
 
 
 func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
@@ -86,34 +83,6 @@ func _ult(hud, sys, main_c: Color, acc_c: Color, dt: float) -> void:
 		hud._text(Vector2(lx, by + 11.5), sys.note, 13, paper, 0, 5.0, null, main_c.darkened(0.45))
 	else:
 		hud._text(Vector2(lx, by + 11.5), "%d%%" % int(floor(sys.charge)), 13, paper, 0, 5.0)
-
-
-func _buffs(hud, sys, y: float) -> void:
-	var buffs = sys.buffs
-	var ink: Color = hud.INK
-	var paper: Color = hud.PAPER
-	var x := X0
-	var ms := Time.get_ticks_msec()
-	for b: Dictionary in buffs.active():
-		var label: String = b["label"]
-		var w: float = hud._tw(label, 12) + 46.0
-		var c: Color = b["color"]
-		hud._shape(hud._shift(hud._para(x, y, w, 17.0), Vector2(3, 3)), Color(c.r, c.g, c.b, 0.85), 0.0)
-		hud._shape(hud._para(x, y, w, 17.0), paper, 1.8)
-		# the chip drains from the right as the buff runs out
-		hud._shape(hud._para(x, y + 13.0, w * clampf(b["frac"], 0.0, 1.0), 4.0), c.darkened(0.15), 0.0)
-		hud._text(Vector2(x + 9.0, y + 12.0), label, 12, ink)
-		hud._text(Vector2(x + w - 7.0, y + 12.0), "%.0f" % ceilf(b["left"]), 12, ink, 2)
-		x += w + 12.0
-	# a short word when something instant was picked up (energy / ult charge)
-	var age: float = (ms - buffs.stamp) / 1000.0
-	if age < 1.1 and (buffs.last == "energy" or buffs.last == "ult"):
-		var word := "ENERGY FULL" if buffs.last == "energy" else "+%d%% ULT" % int(buffs.ult_chunk)
-		var c2: Color = buffs.COLORS[buffs.last]
-		var keep: float = hud._a
-		hud._a = keep * clampf((1.1 - age) / 0.4, 0.0, 1.0)
-		hud._text(Vector2(x + 2.0, y + 13.0 - 6.0 * minf(age * 3.0, 1.0)), word, 13, c2, 0, 5.0)
-		hud._a = keep
 
 
 ## Put the ult's line at the end of the element's ability list in the controls panel.

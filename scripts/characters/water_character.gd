@@ -19,6 +19,7 @@ const Style = preload("res://scripts/style/style.gd")
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
 const Act = preload("res://scripts/characters/act.gd")
+const Aim = preload("res://scripts/characters/aim.gd")
 # A sleeping mask (scripts/characters/face.gd): the eyes are shut at rest and open, lit, when
 # he works the water; in the Maelstrom they stand wide.
 const FACE := {"rest_open": 0.0, "eye_min": 0.03, "eye_wide": 1.0, "eye_tilt": 13.0, "eye_look": Vector2(0.004, 0.002),
@@ -41,7 +42,19 @@ const SHADE := {
 	"pearl_hot": {"glow": 0.95, "shade": 0.0},
 	"eye_tide": {"glow": 0.95, "shade": 0.0, "ao": 0.0},
 	"trim_foam": {"shade": 0.7},
+	"wrap_foam": {"shade": 0.85, "soft": 0.07},
 	"sash_tide": {"glow": 0.1},
+	# what things are made of: heavy wool (soft steps, painted folds), leather (a broad sheen), old
+	# iron (two hard tones, a worn edge), skin (warm where the light turns)
+	"sash_tide_cloth": {"soft": 0.08, "glow": 0.03, "paint_depth": 1.0, "variation": 1.1},
+	"robe_cobalt": {"soft": 0.08, "paint_depth": 1.0, "variation": 1.1},
+	"hood_deep": {"soft": 0.08},
+	"hood_deep_cloth": {"soft": 0.08, "paint_depth": 1.0, "rim": 0.25},
+	"hood_deep_iron": {"bands": 2, "soft": 0.014, "metal": 0.8, "gloss": 0.55, "gloss_size": 0.08, "edge_light": 0.5,
+		"gloss_color": Color(0.8, 0.92, 1.0)},
+	"under_navy": {"soft": 0.06},
+	"under_navy_leather": {"sheen": 0.18, "gloss": 0.15, "gloss_size": 0.2, "gloss_color": Color(0.7, 0.84, 1.0), "variation": 0.9},
+	"skin": {"terminator": 0.35, "soft": 0.06},
 }
 
 # ---- pose vector layout
@@ -148,6 +161,7 @@ var face: Face
 var floor_gap := 0.0
 # acting (scripts/characters/act.gd): wind-up, strike, follow-through for the three abilities and the
 # ultimate; a second beat for every haul of the ultimate's arms; the idle weight shift
+var gun := Aim.new()                  # the pistol mode's aiming pose (scripts/characters/aim.gd)
 var act := Act.new()
 var act_haul := Act.new()
 var ult_w := 0.0                       # the ultimate is running (eased)
@@ -541,6 +555,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		return
 	var dt := clampf(delta, 0.0001, 0.05)
 	t += dt
+	gun.step(dt, self, state.get("aim", -global_basis.z))
 	xf = skel.get_global_transform_interpolated()
 	var inv_b := xf.basis.inverse()
 
@@ -567,7 +582,7 @@ func animate(delta: float, state: Dictionary) -> void:
 			roll_t = 0.0
 	if mode != prev_mode:
 		if mode == "swing":
-			cast_side = 0 if (inv_b * (target - xf.origin)).x >= 0.0 else 1
+			cast_side = 0 if gun.holding() or (inv_b * (target - xf.origin)).x >= 0.0 else 1      # (the right hand has the gun)
 	prev_mode = mode
 	prev_on_floor = on_floor
 
@@ -682,6 +697,19 @@ func animate(delta: float, state: Dictionary) -> void:
 		spin = TAU * 2.0 * (1.0 - pow(1.0 - g, 2.2))
 	p[RYAW] += spin
 
+	# ---- pistol mode: the chest and the eyes onto the line of fire (the arm just below). The pistol
+	# is in the casting hand; on a rope that hand is holding it, so there only the body turns.
+	var gw: float = gun.k * (1.0 - 0.6 * ult_w) * (1.0 - sin(PI * roll_t))
+	if gw > 0.002:
+		var gun_s := inv_b.orthonormalized() * gun.dir
+		var gy := atan2(gun_s.x, gun_s.z) * smoothstep(0.05, 0.3, Vector2(gun_s.x, gun_s.z).length())
+		var tw := clampf(gy * 0.4, -0.5, 0.5) + (0.25 if cast_side == 1 else -0.25)
+		if gun.holding():
+			tw = gun.twist(Vector3(-gun_s.x, gun_s.y, -gun_s.z))      # (this skeleton faces +z)
+		p[SYAW] += tw * gw
+		p[HYAW] += (clampf(gy, -1.2, 1.2) * 0.45 - tw) * gw
+		p[HPITCH] += clampf(-asin(clampf(gun_s.y, -1.0, 1.0)), -0.6, 0.6) * 0.4 * gw
+
 	# ---- casting arm reaches along the tendril
 	var want_aim := [0.0, 0.0]
 	if mode == "swing":
@@ -696,6 +724,9 @@ func animate(delta: float, state: Dictionary) -> void:
 		aim_w[s] = _ease(aim_w[s], want_aim[s], 0.06, dt)
 	if mode != "":
 		aim_dir = aim_dir.lerp(dir, 1.0 - exp(-0.6931 * dt / 0.05)).normalized()
+	elif gw > 0.002 and not gun.holding():
+		aim_w[cast_side] = maxf(aim_w[cast_side], gw)
+		aim_dir = gun.dir
 	var aim_dir_s := (inv_b * aim_dir).normalized()
 
 	_pose_body(p, roll_pitch, tilt, aim_dir_s)
@@ -703,6 +734,8 @@ func animate(delta: float, state: Dictionary) -> void:
 	_cloth(dt, on_floor, vel, vel_before)
 	_write_bones()
 	_floor_guard(on_floor)
+	gun.sleeve = 0.62                     # the wide sleeves would swallow the gun
+	gun.hold(dt, self, skel, state, 0 if mode != "" else -1)
 	if face != null:
 		# hands: soft and cupped at rest, the casting hand thrown open, both closed on the rope
 		var hp := [null, null]
@@ -711,6 +744,10 @@ func animate(delta: float, state: Dictionary) -> void:
 			var hold: float = w["swing"] * cast_k
 			hp[s] = {"grip": hold * 1.5, "splay": cast_k * (1.0 - w["swing"]) * 1.5 + w["geyser"], "fist": run_w * 0.35,
 					"cup": maxf(0.0, 1.0 - cast_k - run_w * 0.35) + 0.001}
+		if gw > 0.4:
+			hp[1 if gun.holding() else cast_side] = [34.0, 82.0, 40.0]
+		if gun.hands[0] > 0.5:
+			hp[0] = gun.left_grip
 		face.hands(hp[1], hp[0])
 		face.update(dt, state, {"effort": clampf(maxf(aim_w[0], aim_w[1]) + w["geyser"], 0.0, 1.0) * (1.0 - ult_w), "ult": ult_w})
 	prev_xf = xf
@@ -1257,9 +1294,16 @@ func _write_bones() -> void:
 		skel.set_bone_pose_rotation(b, loc.basis.get_rotation_quaternion())
 
 
+## The pistol mode: a shot of this player went to `point`; hold the aiming pose for `seconds`.
+func aim_at(point: Vector3, seconds := 0.7) -> void:
+	gun.at(point, seconds)
+
+
 ## World position of the casting hand (the one reaching for the anchor).
 func hand_position() -> Vector3:
 	if not ready_ok or not have_hand:
 		return global_position + Vector3(0, 0.4, 0)
+	if gun.holding():
+		return gun.palm(0 if gun.on_rope else 1)
 	# follow this frame's interpolated body even if animate() has not run yet
 	return hand_world + (skel.get_global_transform_interpolated().origin - xf.origin)

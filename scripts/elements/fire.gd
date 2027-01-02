@@ -6,23 +6,42 @@ const FireFx = preload("res://scripts/looks/fire/fire_fx.gd")
 const Gusts = preload("res://scripts/gusts.gd")
 const Waters = preload("res://scripts/waters.gd")
 
-var jet_thrust_min := 30.0   # thrust the moment you ignite
+var jet_thrust_min := 42.0   # thrust the moment you ignite
 var jet_thrust := 72.0       # thrust once the jet has spooled up
-var jet_spool := 0.6         # seconds to reach full thrust
-var jet_kick := 7.0          # instant shove on ignition
+var jet_spool := 0.35         # seconds to reach full thrust
+var jet_kick := 10.0          # instant shove on ignition
 var jet_kick_rest := 0.7     # seconds the jet must have been off for a full kick (tapping the jet gives almost none)
-var jet_turn := 2.8          # how fast the thrust swings round to where you look (lower = heavier, less controlled)
-var jet_grip := 1.6          # the flight path bends toward the thrust at least this fast (rad/s), so old sideways speed never drags you along
+var jet_turn := 4.5          # how fast the thrust swings round to where you look (lower = heavier, less controlled)
+var jet_grip := 2.6          # the flight path bends toward the thrust at least this fast (rad/s), so old sideways speed never drags you along
 var jet_lift := 0.2         # share of gravity the jet cancels
 var jet_max := 44.0           # the jet never pushes your total speed past this; above it, thrust only turns you
-var jet_climb_max := 16.0    # fastest the jet can lift you (m/s): one full tank straight up is about the height of the Needle
-var burn_max := 58.0         # the afterburner may overshoot jet_max, up to this
-var blast_max := 66.0        # a blast may overshoot that again, up to this: the fastest fire can throw itself
-var hover_lift := 16.0
-var hover_max_rise := 7.0
-var blast_force := 19.0
-var burn_thrust := 38.0
-var burn_time := 0.9
+var jet_climb_max := 16.0    # fastest the jet can lift you (m/s): one full tank straight up is about 105 m
+var burn_max := 48.0         # the afterburner may overshoot jet_max, up to this
+var blast_max := 56.0        # a blast may overshoot that again, up to this: the fastest fire can throw itself
+var hover_lift := 20.0
+var hover_max_rise := 8.0
+var blast_force := 23.0
+var burn_thrust := 30.0
+var burn_time := 0.55
+
+var hover_after := 0.2       # s in the air before held Space lights the hover
+var blast_wait := 0.4
+var blast_damage := 75.0     # to built earth: two blasts clear a pillar or ramp
+var jet_drain := 36.0        # energy a second
+var hover_drain := 30.0
+var blast_cost := 28.0
+var blast_side := 0.85       # a blast at your feet with keys held: this much along them ...
+var blast_up := 0.5          # ... for this much up (with none held it throws you straight up)
+var hover_strafe := 17.0     # m/s the keys ask for in the hover
+var hover_push := 60.0       # m/s^2
+var burn_kick := 32.0        # m/s at once when the afterburner lights
+var burn_side := 0.2         # s it burns as a sidestep
+var burn_turn := 3.5         # rad/s it swings round to where you look (not as a sidestep)
+var burn_wait := 0.45        # s from one to the next
+var burn_cd := 0.0
+var burn_aimed := true
+var burn_cost := 24.0
+var air_refill := 0.25       # share of the refill while in the air (not enough to stay up for ever)
 
 var blast_cd := 0.0
 var burn_left := 0.0
@@ -61,9 +80,9 @@ func title() -> String:
 func help() -> Array:
 	return [
 		"LMB (hold)   Jet: thrust in the direction you look",
-		"Space (hold) Hover: in the air, hold to rise on your flames. Fuel only refills on the ground",
+		"Space (hold) Hover: in the air, hold to rise on your flames. Fuel refills fast on the ground, slowly in the air",
 		"RMB          Blast: explosion at close range that throws you away from it (aim at your feet to rocket-jump)",
-		"Q / Shift    Afterburner: a huge burst locked to the direction you were looking",
+		"Q / Shift    Afterburner: an instant burst that follows your look, or a sidestep with A, D or S held",
 	]
 
 
@@ -85,18 +104,19 @@ func frame(delta: float) -> void:
 		fx.update(delta)
 
 
-## Fuel only comes back on the ground, so you cannot hover forever.
-func can_regen() -> bool:
-	return p.is_on_floor()
+## Fuel comes back slowly in the air, so you cannot hover forever.
+func regen_share() -> float:
+	return 1.0 if p.is_on_floor() else air_refill
 
 
 func physics(delta: float) -> void:
 	blast_cd -= delta
+	burn_cd -= delta
 	var flame := false
 	vis_mode = ""
 	_feel_wind(delta)
 
-	if Input.is_action_pressed("ability_1") and p.drain(28.0 * delta):
+	if Input.is_action_pressed("ability_1") and p.drain(jet_drain * delta):
 		var look = p.cam_forward()
 		if jet_time <= 0.0:
 			# Ignition: the thrust starts where you look and shoves you.
@@ -148,17 +168,20 @@ func physics(delta: float) -> void:
 		jet_time = 0.0
 		jet_off += delta
 
-	if Input.is_action_pressed("jump") and not p.is_on_floor() and p.air_time > 0.25 \
-			and p.velocity.y < hover_max_rise * draught and p.drain(36.0 * delta):
+	if Input.is_action_pressed("jump") and not p.is_on_floor() and p.air_time > hover_after \
+			and p.velocity.y < hover_max_rise * draught and p.drain(hover_drain * delta):
 		p.velocity.y += (p.gravity + hover_lift * draught) * delta
+		var strafe: float = hover_strafe - p.hv().dot(p.wish_dir)
+		if p.wish_dir != Vector3.ZERO and strafe > 0.0:
+			p.set_hv(p.hv() + p.wish_dir * minf(hover_push * delta, strafe))
 		flame = true
 		vis_mode = "hover"
 
-	if Input.is_action_just_pressed("ability_2") and blast_cd <= 0.0 and p.spend(30.0):
-		blast_cd = 0.5
+	if Input.is_action_just_pressed("ability_2") and blast_cd <= 0.0 and p.spend(blast_cost):
+		blast_cd = blast_wait
 		fan_over = false     # a blast has its own limit
 		since_cast = 0.0
-		p.boost(0.5)
+		p.boost(0.7)
 		var res = p.aim_ray(5.0)
 		var point: Vector3 = p.global_position + p.cam_forward() * 4.0
 		if not res.is_empty():
@@ -169,6 +192,8 @@ func physics(delta: float) -> void:
 		var flat_off := Vector3(point.x - p.global_position.x, 0, point.z - p.global_position.z)
 		if p.is_on_floor() and flat_off.length() < 3.0 and point.y < p.global_position.y:
 			away = Vector3.UP.lerp(away, 0.25).normalized()
+			if p.wish_dir != Vector3.ZERO:
+				away = (Vector3.UP * blast_up + p.wish_dir * blast_side).normalized()      # low and fast, not a slow arc
 		var bl0: float = p.velocity.length()
 		p.velocity += away * blast_force
 		if away.y > 0.3:
@@ -176,15 +201,23 @@ func physics(delta: float) -> void:
 		var bl1: float = p.velocity.length()
 		if bl1 > blast_max and bl1 > bl0:
 			p.velocity *= maxf(bl0, blast_max) / bl1
-		Fx.damage_radius(p.get_tree(), point, 6.0, 60.0, "fire")
+		Fx.damage_radius(p.get_tree(), point, 6.0, blast_damage, "fire")
 		vis_target = point
 		if fx != null and is_instance_valid(fx):
 			fx.blast(point, res.normal if not res.is_empty() else Vector3.ZERO)
 		p.fx_event("blast", [point, res.normal if not res.is_empty() else Vector3.ZERO])
 
-	if Input.is_action_just_pressed("ability_3") and burn_left <= 0.0 and p.spend(40.0):
-		burn_left = burn_time
-		burn_dir = p.cam_forward()
+	if Input.is_action_just_pressed("ability_3") and burn_left <= 0.0 and burn_cd <= 0.0 and p.spend(burn_cost):
+		burn_cd = burn_wait
+		burn_aimed = not sidestep()
+		if burn_aimed:
+			burn_left = burn_time
+			burn_dir = p.cam_forward()
+			p.velocity = burn_dir * maxf(p.velocity.length(), burn_kick)
+		else:
+			burn_left = burn_side
+			burn_dir = p.wish_dir
+			p.velocity = burn_dir * maxf(p.hv().length(), burn_kick) + Vector3.UP * clampf(p.velocity.y, -2.0, 6.0)
 		burn_held = p.wish_dir.dot(burn_dir) < p.brake_dot
 	# Pressing against the burn puts it out.
 	if burn_left > 0.0:
@@ -194,6 +227,15 @@ func physics(delta: float) -> void:
 		burn_held = burn_held and against
 	if burn_left > 0.0:
 		burn_left -= delta
+		if burn_aimed:
+			var to: Vector3 = p.cam_forward()
+			var bend := burn_dir.angle_to(to)
+			if bend > 0.01 and bend < 3.1:
+				burn_dir = burn_dir.slerp(to, minf(1.0, burn_turn * delta / bend)).normalized()
+			var speed: float = p.velocity.length()
+			var wide: float = p.velocity.angle_to(burn_dir) if speed > 1.0 else 0.0
+			if wide > 0.01 and wide < 3.1:
+				p.velocity = p.velocity.slerp(burn_dir * speed, minf(1.0, burn_turn * delta / wide))
 		var b0: float = p.velocity.length()
 		p.velocity += burn_dir * burn_thrust * draught * delta
 		if not p.is_on_floor():
@@ -205,7 +247,8 @@ func physics(delta: float) -> void:
 		vis_mode = "burn"
 
 	_melt(delta)
-	if flame:
+	# (the hover alone leaves the steering to the keys: strafe, or let go and hang still to shoot)
+	if flame and (jet_time > 0.0 or burn_left > 0.0):
 		p.boost(0.15)
 		p.steer_lock = 0.1   # the flames do the steering: no free air control while thrusting
 

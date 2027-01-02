@@ -31,10 +31,10 @@ var ult_duration := 8.0           # s
 var skate_speed := 50.0           # m/s the path carries you up to (normal ice: 20). "No cap", but closed-loop
 var max_speed := 56.0             # m/s: hard ceiling for anything (dash, downhill); above it speed bleeds off
 var overspeed_drag := 40.0        # m/s^2 of that bleed
-var push := 40.0                  # m/s^2 the path pushes you along it (kit trail_push, normal 25)
+var push := 50.0                  # m/s^2 the path pushes you along it (kit trail_push, normal 25)
 var friction := 0.2               # ice friction while it lasts (normal 0.45): speed is held, not eaten
-var carve := 6.5                  # how fast your travel turns toward your input on ice (normal 5)
-var dash_floor := 40.0            # m/s a dash takes you to at least (normal 28)
+var carve := 8.5                  # how fast your travel turns toward your input on ice (normal 5)
+var dash_floor := 44.0            # m/s a dash takes you to at least (normal 28)
 var dash_gain := 16.0             # m/s a dash adds when already faster (normal 12); never past max_speed
 var end_slick := 1.0              # s of low ground friction after the ult ends (momentum carries)
 var fov_add := 7.0                # degrees of extra field of view at full speed
@@ -42,7 +42,7 @@ var fov_add := 7.0                # degrees of extra field of view at full speed
 # ---- the run: shape ----
 var path_width := 6.5             # m (normal 4)
 var path_lead := 9.0              # m the path is frozen ahead of you (normal 5; keep below ~10)
-var path_life := 5.0              # s a path piece lasts (normal 9): shorter, because at speed far more are laid
+var path_life := 4.5              # s a path piece lasts (normal 9): shorter, because at speed far more are laid
 var auto_lay := false             # true: the path lays itself for the whole ult without holding LMB
 
 # ---- the banks (side walls) ----
@@ -366,7 +366,7 @@ func _flush_run() -> void:
 		var xf := Transform3D(Basis(d, yt, zt), foot + yt * (h * 0.5 - bank_sink))
 		if _in_the_way(xf, size):
 			continue
-		var s = Fx.box_structure(_root, xf, size, "ice", 1.0, bank_life, "wall")
+		var s = Fx.box_structure(_root, xf, size, "ice", 40.0, bank_life, "wall")
 		s.set_meta("whiteout_bank", true)
 		s.set_meta("whiteout_in", -out)
 		_banks.append(s)

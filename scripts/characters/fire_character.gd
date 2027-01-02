@@ -12,7 +12,8 @@ extends Node3D
 ## Nothing is baked as animation. Every frame this script
 ##   1. blends tables of joint angles by state weights (idle, run, air, jet, hover,
 ##      afterburner, slide, and the Phoenix ultimate's rise / hang / dive),
-##   2. adds springs for landing and blast recoil,
+##   2. adds springs for landing and blast recoil, the acting beats (act.gd: wind-up, strike past
+##      the pose, follow-through: tables BEATS) and the aiming pose of the pistol mode (aim.gd),
 ##   3. leans the whole body along its line of travel and keeps the lower foot on the floor,
 ##   4. swings the cloth chains as damped pendulums, and
 ##   5. writes the result to the Skeleton3D.
@@ -28,6 +29,8 @@ extends Node3D
 const Style = preload("res://scripts/style/style.gd")
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
+const Act = preload("res://scripts/characters/act.gd")
+const Aim = preload("res://scripts/characters/aim.gd")
 # The mask acts (scripts/characters/face.gd): burning eyes, gold brow blades, the grin.
 const FACE := {"eye_tilt": 9.0, "brow_tilt": 20.0, "brow_raise": 0.017, "eye_look": Vector2(0.007, 0.004),
 	"mouth_open": Vector2(1.05, 2.4), "eye_wide": 0.5,
@@ -43,10 +46,95 @@ const SHADE := {
 	"yellow": {"glow": 0.16, "gloss": 0.6, "gloss_size": 0.08, "gloss_color": Color(1.0, 0.95, 0.75), "metal": 0.9,
 		"edge_light": 0.5, "edge_color": Color(1.0, 0.96, 0.8), "bands": 2},
 	"magenta": {"glow": 0.28},
-	"ember": {"glow": 0.06},
+	# lacquered plates: hard light, a worn line on the edges
+	"ember": {"glow": 0.06, "gloss": 0.4, "gloss_size": 0.1, "gloss_color": Color(1.0, 0.86, 0.6), "bands": 2, "soft": 0.02,
+		"edge_light": 0.45, "edge_color": Color(1.0, 0.85, 0.5)},
+	"ember_cloth": {"glow": 0.05, "soft": 0.08, "paint_depth": 1.0, "variation": 1.2},
+	"ember_flame": {"glow": 0.34, "ao": 0.35, "soft": 0.14},
+	"red": {"soft": 0.05},
+	"red_cloth": {"soft": 0.08, "paint_depth": 1.0, "variation": 1.2},
+	"red_horn": {"gloss": 0.6, "gloss_size": 0.06, "gloss_color": Color(1.0, 0.8, 0.6), "sheen": 0.14, "soft": 0.02},
 	"ivory": {"gloss": 0.35, "gloss_size": 0.05, "glow": 0.08, "sheen": 0.1, "paint_depth": 1.0, "ao": 0.8},
 	"soot": {"gloss": 0.28, "gloss_size": 0.06, "gloss_color": Color(1.0, 0.62, 0.4)},
+	"soot_leather": {"sheen": 0.18, "gloss": 0.16, "gloss_size": 0.2, "gloss_color": Color(1.0, 0.72, 0.5), "variation": 0.9,
+		"edge_light": 0.3, "edge_color": Color(1.0, 0.7, 0.5)},
+	"charcoal_cloth": {"soft": 0.08, "paint_depth": 1.0},
+	"skin": {"terminator": 0.35, "soft": 0.06},
 }
+## The acting, laid over the pose tables further down (degrees, as there). Per beat:
+##   "wind"   the counter pose of the wind-up: she coils away from where the move goes
+##   "past"   added while the move is on, and overshot when it starts (act.strike goes past 1)
+##   "after"  what keeps going when it lets go
+const BEATS := {
+	"jet": {   # gathers the fire to her chest in a crouch, then slams both palms back; after: thrown open
+		"wind": {"tor": Vector3(-26, 16, 0), "hd": Vector3(12, -10, 0),
+			"uaR": Vector3(58, 0, -14), "faR": Vector3(66, 0, 0), "uaL": Vector3(58, 0, 14), "faL": Vector3(66, 0, 0),
+			"thR": Vector3(40, 0, 6), "shR": Vector3(-64, 0, 0), "ftR": Vector3(24, 0, 0),
+			"thL": Vector3(32, 0, -8), "shL": Vector3(-54, 0, 0), "ftL": Vector3(22, 0, 0)},
+		"past": {"tor": Vector3(9, 0, 0), "uaR": Vector3(-14, 0, 12), "uaL": Vector3(-14, 0, -12),
+			"thL": Vector3(-10, 0, 0)},
+		"after": {"tor": Vector3(-16, 14, 0), "hd": Vector3(-8, 0, 0),
+			"uaR": Vector3(46, 0, 30), "faR": Vector3(24, 0, 0), "uaL": Vector3(30, 0, -38), "faL": Vector3(30, 0, 0),
+			"thR": Vector3(26, 0, 0), "shR": Vector3(-34, 0, 0), "thL": Vector3(12, 0, 0), "shL": Vector3(-22, 0, 0)},
+	},
+	"hover": {   # a small dip, palms pulled up to the ribs, then pressed down; after: arms float up
+		"wind": {"tor": Vector3(-12, 0, 0), "uaR": Vector3(-26, 0, 8), "faR": Vector3(58, 0, 0),
+			"uaL": Vector3(-26, 0, -8), "faL": Vector3(58, 0, 0),
+			"thR": Vector3(22, 0, 0), "shR": Vector3(-34, 0, 0), "thL": Vector3(22, 0, 0), "shL": Vector3(-34, 0, 0)},
+		"past": {"tor": Vector3(5, 0, 0), "hd": Vector3(4, 0, 0), "uaR": Vector3(0, 0, 10), "uaL": Vector3(0, 0, -10)},
+		"after": {"tor": Vector3(6, 0, 0), "uaR": Vector3(0, 0, 36), "uaL": Vector3(0, 0, -36),
+			"thR": Vector3(14, 0, 0), "shR": Vector3(-20, 0, 0)},
+	},
+	"burn": {   # rolled up tight, arms crossed; then one long line; after: bursts open like a curtain call
+		"wind": {"tor": Vector3(-34, 0, 0), "hd": Vector3(-44, 0, 0),
+			"uaR": Vector3(66, 0, -26), "faR": Vector3(104, 0, 0), "uaL": Vector3(66, 0, 26), "faL": Vector3(104, 0, 0),
+			"thR": Vector3(66, 0, 0), "shR": Vector3(-92, 0, 0), "ftR": Vector3(30, 0, 0),
+			"thL": Vector3(54, 0, 0), "shL": Vector3(-80, 0, 0), "ftL": Vector3(30, 0, 0)},
+		"past": {"tor": Vector3(7, 0, 0), "uaR": Vector3(-8, 0, 8), "uaL": Vector3(-8, 0, -8),
+			"thR": Vector3(-5, 0, 0), "thL": Vector3(-5, 0, 0)},
+		"after": {"tor": Vector3(18, 0, 0), "hd": Vector3(-14, 0, 0),
+			"uaR": Vector3(24, 0, 78), "faR": Vector3(14, 0, 0), "uaL": Vector3(24, 0, -78), "faL": Vector3(14, 0, 0),
+			"thR": Vector3(44, 0, 0), "shR": Vector3(-58, 0, 0), "thL": Vector3(-10, 0, 0)},
+	},
+	"slide": {
+		"wind": {"tor": Vector3(-16, -18, 0), "uaL": Vector3(-30, 0, -20), "uaR": Vector3(34, 0, 10)},
+		"past": {"tor": Vector3(-5, 4, 0), "uaL": Vector3(0, 0, -12)},
+		"after": {"tor": Vector3(-14, 0, 0), "uaR": Vector3(30, 0, 14), "uaL": Vector3(20, 0, -20)},
+	},
+	# the Phoenix: one long wind-up (the deepest crouch she has), the launch, a held breath at the
+	# top with the wings mantled, the stoop, and the landing thrown open to the crowd
+	"ult_rise": {
+		"wind": {"tor": Vector3(-26, 0, 0), "hd": Vector3(-8, 0, 0), "uaR": Vector3(14, 0, -10), "uaL": Vector3(14, 0, 10),
+			"thR": Vector3(48, 0, 12), "shR": Vector3(-58, 0, 0), "ftR": Vector3(52, 0, 0),
+			"thL": Vector3(56, 0, -12), "shL": Vector3(-72, 0, 0), "ftL": Vector3(52, 0, 0)},
+		"past": {"tor": Vector3(8, 0, 0), "hd": Vector3(6, 0, 0), "uaR": Vector3(0, 0, 12), "uaL": Vector3(0, 0, -12)},
+		"after": {"tor": Vector3(8, 0, 0)},
+	},
+	"ult_hang": {
+		"wind": {"uaR": Vector3(0, 0, 26), "uaL": Vector3(0, 0, -26), "tor": Vector3(10, 0, 0)},
+		"past": {"uaR": Vector3(-12, 0, 0), "uaL": Vector3(-12, 0, 0)},
+		"after": {},
+	},
+	"ult_dive": {
+		"wind": {"tor": Vector3(-14, 0, 0), "uaR": Vector3(20, 0, 62), "faR": Vector3(30, 0, 0),
+			"uaL": Vector3(20, 0, -62), "faL": Vector3(30, 0, 0), "thR": Vector3(30, 0, 0), "shR": Vector3(-40, 0, 0)},
+		"past": {"uaR": Vector3(-8, 0, -4), "uaL": Vector3(-8, 0, 4), "hd": Vector3(4, 0, 0)},
+		"after": {"tor": Vector3(-24, 0, 0), "hd": Vector3(18, 0, 0),
+			"uaR": Vector3(30, 0, 66), "faR": Vector3(20, 0, 0), "uaL": Vector3(30, 0, -66), "faL": Vector3(20, 0, 0),
+			"thR": Vector3(30, 0, 10), "thL": Vector3(18, 0, -12), "shR": Vector3(-40, 0, 0), "shL": Vector3(-30, 0, 0)},
+	},
+	# the blast (a one-shot, over anything): the right shoulder is drawn back and the free hand
+	# points the way, then the whole side is thrown behind the palm; after: the arm kicks up
+	"blast": {
+		"wind": {"tor": Vector3(6, -38, 0), "hd": Vector3(0, 26, 0), "uaR": Vector3(-78, 0, 22), "faR": Vector3(84, 0, 0),
+			"uaL": Vector3(56, 0, 6), "faL": Vector3(16, 0, 0)},
+		"past": {"tor": Vector3(-4, 34, 0), "hd": Vector3(0, -22, 0), "uaL": Vector3(-34, 0, -16), "faL": Vector3(34, 0, 0),
+			"thL": Vector3(14, 0, -6), "shL": Vector3(-14, 0, 0), "thR": Vector3(-12, 0, 8)},
+		"after": {"uaR": Vector3(34, 0, 12), "faR": Vector3(26, 0, 0), "tor": Vector3(10, -12, 0), "uaL": Vector3(0, 0, -18)},
+	},
+}
+const BEAT_OF := {"jet": "jet", "hover": "hover", "burn": "burn", "slide": "slide",
+	"rise": "ult_rise", "hang": "ult_hang", "dive": "ult_dive"}      # state -> beat
 const LN2 := 0.69314718
 const FEET_Y := -0.9
 const HAND_SCALE := 1.42          # baked into the model (tools/fire_character_build.py)
@@ -111,12 +199,16 @@ var ground_fix := 0.0
 var ground_w := 1.0
 var chains: Array = []
 var plume: Array = []
+var plume_rest := Vector3(0, 0.8, 0.6)   # where the crown points at rest, head space (a skin may lay it back)
 var flourish := 0.0
 var hover_hold := 0.0
 var ult_dir := Vector3.UP
 var ult_k := 0.0
 var face: Face
 var squash := 1.0
+var act := Act.new()           # the beat of whatever state she is in
+var act_blast := Act.new()     # the blast runs on its own clock: it can go off in the middle of any of them
+var gun := Aim.new()
 
 
 static func load_glb(path: String) -> Node3D:
@@ -127,6 +219,9 @@ func setup(p) -> void:
 	player = p
 	for s in STATES:
 		weights[s] = 1.0 if s == "idle" else 0.0
+	act.times = {"jet": {"antic": 0.06}, "hover": {"antic": 0.06, "power": 0.7}, "slide": {"antic": 0.05, "power": 0.7},
+			"burn": {"antic": 0.09, "power": 1.15}, "ult_rise": {"antic": 0.17, "power": 1.2},
+			"ult_hang": {"antic": 0.08, "power": 0.6}, "ult_dive": {"antic": 0.12, "power": 1.2}}
 	rig = Node3D.new()
 	add_child(rig)
 	var scene := load_glb(GLB)
@@ -264,6 +359,8 @@ func _world() -> Transform3D:
 func hand_position() -> Vector3:
 	if not ok:
 		return global_position + Vector3.UP * 0.4
+	if gun.holding():
+		return gun.palm(1)
 	return _world() * (V[joints["haR"]] * (Vector3(-0.03, -0.06, 0.0) * HAND_SCALE))
 
 
@@ -271,6 +368,8 @@ func hand_position() -> Vector3:
 func hand_positions() -> Array:
 	if not ok:
 		return []
+	if gun.holding():
+		return [gun.palm(0), gun.palm(1)]
 	var w := _world()
 	return [w * (V[joints["haL"]] * (Vector3(0.03, -0.06, 0.0) * HAND_SCALE)),
 			w * (V[joints["haR"]] * (Vector3(-0.03, -0.06, 0.0) * HAND_SCALE))]
@@ -282,6 +381,11 @@ func foot_positions() -> Array:
 		return []
 	var w := _world()
 	return [w * (V[joints["ftL"]] * Vector3(0, -0.08, -0.06)), w * (V[joints["ftR"]] * Vector3(0, -0.08, -0.06))]
+
+
+## The pistol mode: a shot of hers went to `point`; hold the aiming pose for `seconds`.
+func aim_at(point: Vector3, seconds := 0.7) -> void:
+	gun.at(point, seconds)
 
 
 # ------------------------------------------------------------------ helpers
@@ -309,6 +413,14 @@ static func _spring(x: float, v: float, goal: float, f: float, z: float, dt: flo
 
 static func _add(into: Dictionary, pose: Dictionary, w: float) -> void:
 	if w <= 0.0005:
+		return
+	for k in pose:
+		into[k] = into.get(k, Vector3.ZERO) + pose[k] * w
+
+
+## The same for a weight that may go below zero (a beat that swings past rest).
+static func _lay(into: Dictionary, pose: Dictionary, w: float) -> void:
+	if absf(w) <= 0.0005:
 		return
 	for k in pose:
 		into[k] = into.get(k, Vector3.ZERO) + pose[k] * w
@@ -394,10 +506,11 @@ func _jet() -> Dictionary:
 	return {
 		"pel": Vector3(0, 0, 0),
 		"tor": Vector3(10, 0, f2 * 1.5), "hd": Vector3(42, 0, 0),
-		# both palms thrust back and down like rocket nozzles
-		"uaR": Vector3(-34 + fl * 1.5, 0, 30 + f2 * 2.0), "faR": Vector3(8, 0, 0), "haR": Vector3(0, 0, 68),
-		"uaL": Vector3(-34 - fl * 1.5, 0, -30 - f2 * 2.0), "faL": Vector3(8, 0, 0), "haL": Vector3(0, 0, -68),
-		"thR": Vector3(-10 + fl * 2.0, 0, 5), "shR": Vector3(-14 - fl * 3.0, 0, 0), "ftR": Vector3(-58, 0, 0),
+		# both palms thrust back and down like rocket nozzles, one knee drawn up (so that from
+		# behind it is a flying figure, not a standing one)
+		"uaR": Vector3(-36 + fl * 1.5, 0, 38 + f2 * 2.0), "faR": Vector3(8, 0, 0), "haR": Vector3(0, 0, 68),
+		"uaL": Vector3(-36 - fl * 1.5, 0, -38 - f2 * 2.0), "faL": Vector3(8, 0, 0), "haL": Vector3(0, 0, -68),
+		"thR": Vector3(26 + fl * 2.0, 0, 14), "shR": Vector3(-66 - fl * 3.0, 0, 0), "ftR": Vector3(-46, 0, 0),
 		"thL": Vector3(-4 - fl * 2.0, 0, -5), "shL": Vector3(-26 + fl * 3.0, 0, 0), "ftL": Vector3(-58, 0, 0),
 	}
 
@@ -408,11 +521,12 @@ func _hover() -> Dictionary:
 	return {
 		"pel": Vector3(0, 0, b * 2.0),
 		"tor": Vector3(6 + a * 2.0, 0, -b * 3.0), "hd": Vector3(4, b * 5.0, 0),
-		# palms and soles down, arms out for balance, correcting against the wobble
-		"uaR": Vector3(-6 + a * 5.0, 0, 44 + b * 9.0), "faR": Vector3(22, 0, 0), "haR": Vector3(0, 0, 46 - b * 8.0),
-		"uaL": Vector3(-6 - a * 5.0, 0, -44 + b * 9.0), "faL": Vector3(22, 0, 0), "haL": Vector3(0, 0, -46 - b * 8.0),
-		"thR": Vector3(16 + a * 3.0, 0, 10), "shR": Vector3(-30, 0, 0), "ftR": Vector3(-12 + b * 6.0, 0, 0),
-		"thL": Vector3(8 - a * 3.0, 0, -10), "shL": Vector3(-20, 0, 0), "ftL": Vector3(-12 - b * 6.0, 0, 0),
+		# standing on nothing: one knee up and turned out, the other leg long with a pointed toe,
+		# palms down and wide, correcting against the wobble
+		"uaR": Vector3(-8 + a * 5.0, 0, 56 + b * 9.0), "faR": Vector3(16, 0, 0), "haR": Vector3(0, 0, 40 - b * 8.0),
+		"uaL": Vector3(-8 - a * 5.0, 0, -56 + b * 9.0), "faL": Vector3(16, 0, 0), "haL": Vector3(0, 0, -40 - b * 8.0),
+		"thR": Vector3(52 + a * 3.0, 0, 26), "shR": Vector3(-96, 0, 0), "ftR": Vector3(-26 + b * 6.0, 0, 0),
+		"thL": Vector3(-4 - a * 3.0, 0, -5), "shL": Vector3(-8, 0, 0), "ftL": Vector3(-44 - b * 6.0, 0, 0),
 	}
 
 
@@ -502,6 +616,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		return
 	var dt := clampf(delta, 0.0001, 0.05)
 	t += dt
+	gun.step(dt, self, state.get("aim", -global_basis.z))
 	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var on_floor: bool = state.get("on_floor", true)
 	var mode: String = state.get("mode", "")
@@ -526,7 +641,7 @@ func animate(delta: float, state: Dictionary) -> void:
 			ult_dir = d2.normalized() if (d2 is Vector3 and d2.length() > 0.5 and ult_phase == "dive") else Vector3.UP
 			var ph_t = rn.get("_phase_t")
 			var pt := float(ph_t) if ph_t is float else 0.5
-			ult_k = clampf(pt / (0.4 if ult_phase == "hang" else 1.0), 0.0, 1.0)
+			ult_k = clampf(pt / (0.1 if ult_phase == "hang" else 0.45), 0.0, 1.0)
 
 	# ---- which state are we in
 	hover_hold = 0.45 if mode == "hover" else hover_hold - dt
@@ -566,6 +681,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		land_v -= 7.0                      # push off: a stretch up through the toes
 	if since < prev_since - 0.05 and since < 0.3:
 		recoil_v += 34.0
+		act_blast.pulse("blast", 0.05, 1.0, 0.16)
 		var tgt: Vector3 = state.get("target", Vector3.ZERO)
 		var dirw: Vector3 = state.get("aim", Vector3.FORWARD)
 		if tgt != Vector3.ZERO and tgt.distance_to(global_position) < 30.0:
@@ -584,6 +700,9 @@ func animate(delta: float, state: Dictionary) -> void:
 	var fl_goal := 1.0 if (fmod(t, 6.5) > 5.2 and cur == "idle") else 0.0
 	flourish = lerpf(flourish, fl_goal, _damp(dt, 0.14))
 
+	act.update(dt, BEAT_OF.get(cur, ""), cur == "idle")
+	act_blast.update(dt, "")
+
 	# ---- blend the pose tables
 	var pose := {}
 	_add(pose, _idle(), weights["idle"])
@@ -601,6 +720,18 @@ func animate(delta: float, state: Dictionary) -> void:
 		curl[0] += CURL[s][0] * weights[s]
 		curl[1] += CURL[s][1] * weights[s]
 	curl[1] = lerpf(curl[1], 4.0, flourish)
+
+	# idle: the weight moves from one leg to the other every few seconds
+	act.weight_shift(pose, {"pel": "pel", "tor": "tor", "hd": "hd", "thR": "thR", "thL": "thL"}, 4.5 * weights["idle"])
+	# the beat of the state she is in. What is added while it is on fades with the state's own
+	# weight, so going from one move straight into another does not jump.
+	var bt: Dictionary = BEATS.get(act.key, {})
+	if not bt.is_empty():
+		_lay(pose, bt["wind"], act.antic)
+		_lay(pose, bt["after"], act.follow)
+	for s in BEAT_OF:
+		if weights[s] > 0.001:
+			_lay(pose, BEATS[BEAT_OF[s]]["past"], weights[s] * (act.strike + maxf(act.strike - 1.0, 0.0) * 2.0))
 
 	# landing: deep showman's crouch with the arms flared, then a rebound up onto the toes
 	var cr := clampf(land, -0.35, 1.15)
@@ -628,6 +759,11 @@ func animate(delta: float, state: Dictionary) -> void:
 		pose["haR"] = cur_ha.lerp(Vector3(-70, 0, 0), w)
 		curl[0] = lerpf(curl[0], -6.0, w)
 		_add(pose, {"tor": Vector3(14, -22, 0), "hd": Vector3(-8, 14, 0), "uaL": Vector3(-30, 0, -40)}, rc)
+	if act_blast.key != "":
+		var bb: Dictionary = BEATS["blast"]
+		_lay(pose, bb["wind"], act_blast.antic)
+		_lay(pose, bb["past"], act_blast.strike)
+		_lay(pose, bb["after"], act_blast.follow)
 
 	# the head leads a turn, the chest follows it
 	var lead: float = clampf(turn_rate * 7.0, -20.0, 20.0) * (1.0 - weights["idle"])
@@ -639,12 +775,13 @@ func animate(delta: float, state: Dictionary) -> void:
 	var qt := _q(pose.get("tor", Vector3.ZERO))
 	q[b_spine] = Quaternion.IDENTITY.slerp(qt, 0.45)
 	q[b_chest] = q[b_spine].inverse() * qt
+	var gw: float = gun.k * (1.0 - 0.85 * (weights["rise"] + weights["hang"] + weights["dive"]))
 	# hands (face.gd writes the finger bones): fists when she runs, palms thrown open when they
 	# are nozzles, the index lifted a little whenever a hand is showing off
 	if face != null:
 		var show: float = weights["idle"] * flourish + weights["air"] * 0.6
-		face.hands([curl[0] - 4.0, curl[0] + 2.0, curl[0] * 0.5],
-				[curl[1] - 4.0 - 14.0 * show, curl[1] + 2.0 + 10.0 * show, curl[1] * 0.5])
+		face.hands([lerpf(curl[0] - 4.0, 34.0, gw), lerpf(curl[0] + 2.0, 82.0, gw), lerpf(curl[0] * 0.5, 40.0, gw)],
+				gun.left_grip if gun.hands[0] > 0.5 else [curl[1] - 4.0 - 14.0 * show, curl[1] + 2.0 + 10.0 * show, curl[1] * 0.5])
 	_solve()
 
 	# ---- whole-body line: which way is "up" for the body
@@ -706,6 +843,8 @@ func animate(delta: float, state: Dictionary) -> void:
 	roll = -turn_rate * 0.22 * prone
 	var side_lean := Quaternion(Vector3.BACK, turn_rate * 0.07 * (1.0 - prone) * clampf(hspeed / 10.0, 0.0, 1.0))
 	rig.quaternion = side_lean * tilt * Quaternion(Vector3.UP, roll)
+	if gw > 0.002:
+		_aim_pose(gw)
 
 	# ---- keep the lower foot on the floor (hip-shot idle, crouches, leaning runs)
 	rig.position = Vector3.ZERO
@@ -740,17 +879,35 @@ func animate(delta: float, state: Dictionary) -> void:
 	# squash and stretch: the whole figure compresses into a landing and stretches off the floor
 	var sq_goal: float = 1.0 - 0.09 * clampf(land, -0.5, 1.15) + 0.05 * clampf(vel.y / 14.0, -0.6, 1.0) * (1.0 - ground_w)
 	squash = lerpf(squash, sq_goal, _damp(dt, 0.03))
-	rig.scale = Vector3(1.0 / sqrt(squash), squash, 1.0 / sqrt(squash))
-	rig.position.y += FEET_Y * (1.0 - squash) * ground_w
+	var sq := clampf(squash * act.stretch * lerpf(1.0, act_blast.stretch, 0.6), 0.84, 1.14)
+	rig.scale = Vector3(1.0 / sqrt(sq), sq, 1.0 / sqrt(sq))
+	rig.position.y += FEET_Y * (1.0 - sq) * ground_w
 
 	_cloth(dt, vel, pose)
 	_solve()
 	_write()
+	gun.hold(dt, self, skel, state)
 	if face != null:
 		# a performer: the afterburner and the Phoenix are her favourite parts
 		face.update(dt, state, {"joy": clampf(weights["burn"] * 0.75 + weights["hover"] * 0.3 + flourish * 0.5, 0.0, 1.0),
 				"effort": clampf(weights["jet"] * 0.5 + absf(rc), 0.0, 1.0),
 				"ult": weights["rise"] + weights["hang"] + weights["dive"]})
+
+
+## The pistol arm, the chest and the eyes onto the line of fire, by weight `w`, over the solved pose.
+func _aim_pose(w: float) -> void:
+	var d: Vector3 = (rig.global_basis.orthonormalized() * skel_rel.basis.orthonormalized()).inverse() * gun.dir
+	q[b_chest] = q[b_chest] * Quaternion(Vector3.UP, gun.twist(d) * w)
+	_solve()
+	var ua: int = joints["uaR"]
+	var hd: int = joints["hd"]
+	var in_arm: Vector3 = V[par[ua]].basis.inverse() * d
+	var in_neck: Vector3 = V[par[hd]].basis.inverse() * d
+	q[ua] = q[ua].normalized().slerp(Aim.arm(in_arm, 0.12), w)
+	q[joints["faR"]] = q[joints["faR"]].normalized().slerp(Quaternion(Vector3.RIGHT, 0.2 + 0.25 * gun.kick), w)
+	q[joints["haR"]] = q[joints["haR"]].normalized().slerp(Quaternion.IDENTITY, w)
+	q[hd] = q[hd].normalized().slerp(Aim.gaze(in_neck), w * 0.85)
+	_solve()
 
 
 func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
@@ -825,9 +982,9 @@ func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
 		c["s"] = cs
 		c["sv"] = csv
 
-	# plume: rests streaming back off the crown; wind and gravity bend it, each link later
+	# plume: a crown of fire standing up off the skull; wind and gravity bend it, each link later
 	if not plume.is_empty():
-		var rest := Vector3(0, -0.2, 1).normalized()
+		var rest := plume_rest.normalized()
 		var hb: Basis = wb * V[joints["hd"]].basis
 		var pull: Vector3 = hb.inverse() * (wind * 0.9 + Vector3.DOWN * 0.3
 				+ Vector3(sin(t * 5.0), cos(t * 6.3), 0) * (0.06 + 0.12 * wl))
@@ -835,7 +992,7 @@ func _cloth(dt: float, vel: Vector3, pose: Dictionary) -> void:
 		var arc := Quaternion(rest, d2) if rest.dot(d2) > -0.99 else Quaternion(Vector3.RIGHT, PI * 0.95)
 		var rv := Vector3.ZERO
 		if arc.get_angle() > 0.0001:
-			rv = arc.get_axis() * arc.get_angle()
+			rv = arc.get_axis() * minf(arc.get_angle(), 1.0)      # (further and it lies down on the collar)
 		var share := 1.15 / float(plume.size())
 		for i in plume.size():
 			var e: Dictionary = plume[i]

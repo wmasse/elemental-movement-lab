@@ -1,6 +1,6 @@
 extends RefCounted
 ## Where the tutorial plugs into the game. It is the normal game on the training map with the time
-## trial and the pickups left out, plus one node (scripts/tutorial/tutorial.gd).
+## trial left out, plus one node (scripts/tutorial/tutorial.gd).
 ##
 ##     Launch.start(tree, "fire")   from a menu: load the game with Vesper's tutorial
 ##     Launch.take() -> String      main.gd asks once per scene load: "" = a normal game
@@ -48,6 +48,7 @@ static func take() -> String:
 ## Leave the tutorial for the time trial, on the map the player has chosen.
 static func to_course(tree: SceneTree) -> void:
 	Maps.select(String(Settings.val("map")))
+	load("res://scripts/modes/modes.gd").select("time_trial")
 	load("res://scripts/ui/home/boot.gd").start_game(tree)
 
 

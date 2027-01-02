@@ -20,6 +20,7 @@ const FIGURE := {"shade": 1.4, "sat": 1.3, "val": 0.95}
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
 const Act = preload("res://scripts/characters/act.gd")
+const Aim = preload("res://scripts/characters/aim.gd")
 # The carved mask moves (scripts/characters/face.gd). A patient man: small, slow, heavy-browed.
 const FACE := {"eye_tilt": 7.0, "brow_tilt": 12.0, "brow_raise": 0.011, "eye_look": Vector2(0.008, 0.003),
 	"mouth_open": Vector2(1.0, 3.2), "eye_wide": 0.9, "eye_min": 0.16,
@@ -154,6 +155,7 @@ var face: Face
 var squash := 1.0
 var w_cast := 0.0
 var act := Act.new()
+var gun := Aim.new()           # the pistol mode's aiming pose
 var prev_cast := 99.0
 var cast_on := false
 var cast_kind := 0            # 0 = raise (pillar), 1 = hurl (ramp)
@@ -254,10 +256,17 @@ func _cloth(prefix: String, k: float, d: float, drag: float, clear: float) -> vo
 
 
 func hand_position() -> Vector3:
+	if gun.holding() and ok:
+		return gun.palm(1)
 	if ok:
 		var h: int = bi["hand_R"]
 		return skel.global_transform * (J[h] + M[h] * Vector3(0, -0.13, 0))
 	return global_position + Vector3.UP * 0.4
+
+
+## The pistol mode: a shot of this player went to `point`; hold the aiming pose for `seconds`.
+func aim_at(point: Vector3, seconds := 0.7) -> void:
+	gun.at(point, seconds)
 
 
 # ============================================================================ poses
@@ -464,6 +473,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		return
 	var dt := clampf(delta, 0.0, 0.05)
 	t += dt
+	gun.step(dt, self, state.get("aim", -global_basis.z))
 	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var on_floor: bool = state.get("on_floor", true)
 	var sliding: bool = state.get("sliding", false)
@@ -630,6 +640,7 @@ func animate(delta: float, state: Dictionary) -> void:
 
 	grounded = on_floor and not surf
 	_apply(P, dt, vel)
+	gun.hold(dt, self, skel, state)
 
 	# squash and stretch: a heavy man compresses into a landing and a stomp
 	var sq_goal := 1.0 - 0.07 * clampf(land, -0.3, 1.4) + 0.035 * clampf(vel.y / 12.0, -0.6, 1.0) * wa \
@@ -646,7 +657,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		var open := clampf(wa * 0.7 + wu, 0.0, 1.0) * (1.0 - w_cast)
 		var mix := {"fist": fist + 0.001, "splay": open, "claw": w_cast * 1.2,
 				"grip": maxf(0.0, 1.0 - fist - open - w_cast)}
-		face.hands(mix, mix)
+		face.hands([34.0, 82.0, 40.0] if gun.k > 0.4 else mix, gun.left_grip if gun.hands[0] > 0.5 else mix)
 		face.update(dt, state, {"effort": clampf(ws + w_cast * (1.0 - clampf(since_cast / 0.75, 0.0, 1.0)) + slam_land
 				+ (act.antic if ak != "" else 0.0), 0.0, 1.0),
 				"ult": wu})
@@ -720,6 +731,10 @@ func _bone(b: int, r: Basis, extra := Vector3.ZERO) -> void:
 	skel.set_bone_pose_rotation(b, loc.basis.get_rotation_quaternion())
 
 
+static func _toward(r: Basis, to: Quaternion, w: float) -> Basis:
+	return Basis(r.get_rotation_quaternion().slerp(to, clampf(w, 0.0, 1.0)))
+
+
 func _apply(P: Dictionary, dt: float, vel: Vector3) -> void:
 	pivot.rotation = Vector3(P.get("root_x", 0.0), 0.0, P.get("root_z", 0.0))
 
@@ -728,8 +743,18 @@ func _apply(P: Dictionary, dt: float, vel: Vector3) -> void:
 	# the trunk bends over two joints (waist, then ribs) so the robe twists instead of hinging
 	var tr: Vector3 = P["torso_rot"]
 	_bone(bi["spine"], Basis.from_euler(tr * 0.45))
-	_bone(bi["chest"], Basis.from_euler(tr * 0.55))
-	_bone(bi["head"], Basis.from_euler(P["head_rot"]))
+	# pistol mode: the chest turns onto the line of fire, then the eyes and the right arm (below)
+	var aimed: float = gun.k * (1.0 - 0.8 * w_slam)
+	var aim_d := Vector3.FORWARD
+	var chest_r := Basis.from_euler(tr * 0.55)
+	if aimed > 0.002:
+		aim_d = skel.global_basis.orthonormalized().inverse() * gun.dir
+		chest_r = chest_r * Basis(Vector3.UP, gun.twist(bp.inverse() * aim_d) * aimed)
+	_bone(bi["chest"], chest_r)
+	var head_r := Basis.from_euler(P["head_rot"])
+	if aimed > 0.002:
+		head_r = _toward(head_r, Aim.gaze(M[par[bi["head"]]].inverse() * aim_d), aimed * 0.85)
+	_bone(bi["head"], head_r)
 
 	# ---- armour bounce (pauldrons, maul)
 	bounce_vel += (-bounce * 260.0 - bounce_vel * 14.0) * dt
@@ -754,9 +779,17 @@ func _apply(P: Dictionary, dt: float, vel: Vector3) -> void:
 		var pr := Vector3(ua.x * 0.14 + lag_dx * 0.35, 0.0, s * (lift * 0.55 + bounce * 0.5) + lag_dz * 0.3)
 		var po := Vector3(-s * lift * 0.035, lift * 0.045 + bounce * 0.02 + 0.006 * breath, 0.0)
 		_bone(bi["pauldron_" + tag], Basis.from_euler(pr), po)
-		_bone(bi["upperarm_" + tag], Basis.from_euler(ua), Vector3(0.0, 0.004 * breath, 0.0))
-		_bone(bi["forearm_" + tag], Basis.from_euler(Vector3(maxf(P["el_" + tag], 0.0), 0.0, 0.0)))
-		_bone(bi["hand_" + tag], Basis.from_euler(P["hand_" + tag]))
+		var b_ua: int = bi["upperarm_" + tag]
+		var ua_r := Basis.from_euler(ua)
+		var fa_r := Basis.from_euler(Vector3(maxf(P["el_" + tag], 0.0), 0.0, 0.0))
+		var ha_r := Basis.from_euler(P["hand_" + tag])
+		if tag == "R" and aimed > 0.002:
+			ua_r = _toward(ua_r, Aim.arm(M[par[b_ua]].inverse() * aim_d, 0.12), aimed)
+			fa_r = _toward(fa_r, Quaternion(Vector3.RIGHT, 0.2 + 0.18 * gun.kick), aimed)
+			ha_r = _toward(ha_r, Quaternion.IDENTITY, aimed)
+		_bone(b_ua, ua_r, Vector3(0.0, 0.004 * breath, 0.0))
+		_bone(bi["forearm_" + tag], fa_r)
+		_bone(bi["hand_" + tag], ha_r)
 	_bone(bi["maul"], Basis.from_euler(Vector3(bounce * 0.25 + lag_dx * 0.7, 0.0, bounce * 0.5 + lag_dz * 0.55)))
 
 	# ---- legs: two-bone IK from the hip to each foot target

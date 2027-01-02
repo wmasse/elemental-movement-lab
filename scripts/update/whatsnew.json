@@ -1,0 +1,39 @@
+{
+  "releases": [
+    {
+      "version": "0.5.0",
+      "date": "2027-01-01",
+      "sub": "1v1 and 2v2, with better guns, and updates inside the game.",
+      "new": [
+        "1v1 and 2v2 are the main modes: first to five, or first to eight for a team",
+        "Chests all over the map hold a repeater, a scatter or a longshot. The better ones are harder to reach",
+        "Four new guns, modeled from scratch, and heroes hold them up where you can see them",
+        "A new match display with painted score bar and hero portraits",
+        "Color schemes for the two sides, or pick your own two colors. Some were made with color blindness in mind",
+        "The game updates itself: it tells you on the home screen, you press UPDATE",
+        "Every sensitivity is in the first tab of the settings, and you can type the number"
+      ],
+      "changes": [
+        "Headshots do half as much damage again: a heart and a half with the sidearm",
+        "Much more energy, faster movement, and a quick sidestep for every hero",
+        "The power-ups are gone. Chests replace them",
+        "R reloads. Respawn is in the pause menu"
+      ],
+      "fixes": []
+    },
+    {
+      "version": "0.4.0",
+      "date": "2027-01-01",
+      "sub": "Three new game modes and five more legendary skins.",
+      "new": [
+        "A pistol duel: three hits take a player out, first to five",
+        "Wellspring: claim and hold five wells by changing what is in them",
+        "Wake: chase the leader through the rings they leave behind",
+        "Five more legendary skins: Stonebake, Rose Window, Thousand Folds, Shadow Play and Spring Tide",
+        "First-person view: F5, or in the settings"
+      ],
+      "changes": [],
+      "fixes": []
+    }
+  ]
+}

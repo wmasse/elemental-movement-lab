@@ -222,7 +222,7 @@ func fx(el_name: String, what: String, a: Array) -> void:
 		p.set_element(el_name)
 	Worn.act(p)
 	p.fx_fired.emit(what, a)   # sound hook (scripts/audio/)
-	# ULTIMATES / PICKUPS hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
+	# ULTIMATES hook: every "ult_..." event belongs to scripts/ultimates/remote.gd.
 	if what.begins_with("ult_"):
 		load("res://scripts/ultimates/remote.gd").fx(p, el_name, what, a)
 		return
@@ -236,6 +236,9 @@ func fx(el_name: String, what: String, a: Array) -> void:
 		["earth", "slam"]:
 			if _args(a, [TYPE_VECTOR3, TYPE_VECTOR3]):
 				el.EarthFx.slam_land(root, a[0], a[1], 7.0)
+		["earth", "step"]:
+			if _args(a, [TYPE_VECTOR3, TYPE_VECTOR3]):
+				el.EarthFx.build_burst(root, a[0], a[1], 0.9)
 		["ice", "dash"]:
 			if _args(a, [TYPE_VECTOR3]):
 				el.IceFx.get_inst().dash(p, a[0])

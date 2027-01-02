@@ -6,23 +6,34 @@ const IceLook = preload("res://scripts/looks/ice_look.gd")
 const IceFx = preload("res://scripts/looks/ice/ice_fx.gd")
 
 var trail_width := 4.0
-var trail_lead := 5.0
-var trail_life := 9.0
-var trail_push := 25.0
+var trail_lead := 6.0
+var trail_life := 7.0
+var trail_push := 34.0
 var path_follow := 5.0   # how hard your skating direction is pulled along the path you are laying (rad/s at most); 0 = off
 var max_pitch := 0.45
 var max_bend := 10.0     # most a path piece may bend from the one before it (degrees), so joints never form a lip
 var sheet_radius := 7.0
 var sheet_life := 16.0
 var sheet_same := 0.6    # aiming within this share of an existing rink's radius renews it; further out adds to it
-var wall_width := 7.0
+var wall_width := 8.0
 var wall_height := 5.0
-var wall_dist := 4.0   # how far ahead of you the stop-wall appears
-var wall_life := 6.0
-var dash_speed := 28.0
+var wall_dist := 3.5   # how far ahead of you the stop-wall appears
+var wall_life := 7.0
+var dash_speed := 32.0
 var dash_add := 12.0
-var dash_cap := 34.0     # dashing never pushes you past this speed
+var dash_cap := 40.0     # dashing never pushes you past this speed
 
+var dash_wait := 0.4
+var wall_hp := 100.0     # a shot takes 10 a point of damage (shot_cover.gd): five sidearm shots
+var wall_wait := 3.0     # s between two walls: a broken one leaves an opening
+var max_walls := 2       # of yours that stand at once; the older one breaks
+var path_cost := 2.0     # energy for each 2 m of path
+var dash_cost := 18.0
+var wall_cost := 24.0
+var sheet_cost := 36.0
+
+var wall_cd := 0.0
+var _walls: Array = []
 var trailing := false
 var head := Vector3.ZERO
 var dir := Vector3.FORWARD
@@ -38,7 +49,7 @@ func title() -> String:
 func help() -> Array:
 	return [
 		"LMB (hold) Ice path: freezes a road ahead of you. Aim up or down to climb or dive, even in mid-air",
-		"RMB        Ice wall: instant wall across your path to stop yourself (or block something)",
+		"RMB        Ice wall: instant cover where you look. It also stops you dead",
 		"E          Ice sheet: freezes a big rink where you aim (also freezes puddles)",
 		"Q / Shift  Skate dash: burst of speed along your movement",
 	]
@@ -75,6 +86,7 @@ func skating() -> bool:
 
 func physics(delta: float) -> void:
 	dash_cd -= delta
+	wall_cd -= delta
 	if Input.is_action_just_pressed("ability_1"):
 		_start_trail()
 	if trailing:
@@ -84,13 +96,13 @@ func physics(delta: float) -> void:
 			trailing = false
 
 	vis_mode = "trail" if trailing else ""
-	if Input.is_action_just_pressed("ability_2"):
+	if Input.is_action_just_pressed("ability_2") and wall_cd <= 0.0:
 		_wall()
 	if Input.is_action_just_pressed("ability_4"):
 		_sheet()
 
-	if Input.is_action_just_pressed("ability_3") and dash_cd <= 0.0 and p.spend(20.0):
-		dash_cd = 0.5
+	if Input.is_action_just_pressed("ability_3") and dash_cd <= 0.0 and p.spend(dash_cost):
+		dash_cd = dash_wait
 		since_cast = 0.0
 		p.boost(0.8)
 		var d = p.wish_dir
@@ -120,7 +132,7 @@ func _extend(delta: float) -> void:
 		_start_trail()
 	var made := 0
 	while (head - p.feet()).dot(flat) < trail_lead and made < 4:
-		if not p.drain(2.5):
+		if not p.drain(path_cost):
 			trailing = false
 			p.boost(1.0)  # glide out instead of stopping dead when the bar runs dry
 			return
@@ -174,17 +186,18 @@ func _extend(delta: float) -> void:
 
 
 func _wall() -> void:
-	# Across the direction you are travelling, so it catches you; if you are slow, across where you look.
-	var d = p.hv()
-	if d.length() < 3.0:
-		d = p.flat_forward()
-	d = d.normalized()
-	if not p.spend(20.0):
+	# Across where you look: you face what you take cover from, whichever way you are strafing.
+	var d: Vector3 = p.flat_forward()
+	if not p.spend(wall_cost):
 		return
+	wall_cd = wall_wait
+	_walls = _walls.filter(func(w): return is_instance_valid(w) and not w.dying)
+	while _walls.size() >= max_walls:
+		_walls.pop_front().destroy(false)
 	var center = p.feet() + d * wall_dist + Vector3.UP * (wall_height * 0.5 - 1.0)
 	var bs = Basis.looking_at(d, Vector3.UP)
-	Fx.box_structure(p.structures_root, Transform3D(bs, center),
-		Vector3(wall_width, wall_height, 0.8), "ice", 1.0, wall_life, "wall")
+	_walls.append(Fx.box_structure(p.structures_root, Transform3D(bs, center),
+		Vector3(wall_width, wall_height, 0.8), "ice", wall_hp, wall_life, "wall"))
 	since_cast = 0.0
 	vis_target = center
 	IceFx.get_inst().cast_wall(p, center, bs, wall_width, wall_height)
@@ -197,7 +210,7 @@ func _sheet() -> void:
 		res = p.ray(p.global_position, p.global_position + Vector3.DOWN * 6.0)
 		if res.is_empty():
 			return
-	if not p.spend(35.0):
+	if not p.spend(sheet_cost):
 		return
 	var old = _rink_at(res.position)
 	if old != null:

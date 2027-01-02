@@ -124,11 +124,32 @@ const SOUNDS := {
 	"ult_fire_dive": {f = "ult_fire_dive.wav", vol = -4.0, pitch = 0.0, prio = 2, reach = 24.0, far = 220.0},
 	"ult_impact": {f = "ult_impact.wav", vol = 0.0, pitch = 0.0, prio = 2, duck = 1.0, reach = 40.0, far = 400.0},
 
-	# ---- pickups
-	"pickup_energy": {f = "pickup_energy.wav", vol = -8.0, pitch = 0.0, reach = 16.0},
-	"pickup_surge": {f = "pickup_surge.wav", vol = -7.0, pitch = 0.0, reach = 16.0},
-	"pickup_overcharge": {f = "pickup_overcharge.wav", vol = -7.0, pitch = 0.0, reach = 16.0},
-	"pickup_ult": {f = "pickup_ult.wav", vol = -6.0, pitch = 0.0, reach = 16.0},
+	# ---- weapons and chests (tools/weapon_audio.py). "_far": the same gun from across the map.
+	# A shot has little `pitch`: its takes are different recordings already.
+	"wpn_sidearm_fire": {f = "weapons/wpn_sidearm_fire_%d.wav", n = 5, vol = -4.0, pitch = 0.02, vary = 0.6, gap = 0.02, prio = 2, reach = 22.0, far = 200.0},
+	"wpn_sidearm_fire_far": {f = "weapons/wpn_sidearm_fire_far_%d.wav", n = 4, vol = -5.0, pitch = 0.03, gap = 0.03, prio = 1, reach = 44.0, far = 400.0},
+	"wpn_sidearm_reload": {f = "weapons/wpn_sidearm_reload.wav", vol = -10.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_sidearm_equip": {f = "weapons/wpn_sidearm_equip.wav", vol = -10.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_repeater_fire": {f = "weapons/wpn_repeater_fire_%d.wav", n = 6, vol = -6.5, pitch = 0.025, vary = 0.6, gap = 0.02, prio = 2, reach = 20.0, far = 200.0},
+	"wpn_repeater_fire_far": {f = "weapons/wpn_repeater_fire_far_%d.wav", n = 4, vol = -7.5, pitch = 0.03, gap = 0.03, prio = 1, reach = 40.0, far = 400.0},
+	"wpn_repeater_reload": {f = "weapons/wpn_repeater_reload.wav", vol = -9.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_repeater_equip": {f = "weapons/wpn_repeater_equip.wav", vol = -7.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_scatter_fire": {f = "weapons/wpn_scatter_fire_%d.wav", n = 5, vol = -3.5, pitch = 0.02, vary = 0.6, gap = 0.02, prio = 2, reach = 26.0, far = 200.0, duck = 0.25},
+	"wpn_scatter_fire_far": {f = "weapons/wpn_scatter_fire_far_%d.wav", n = 4, vol = -4.5, pitch = 0.03, gap = 0.03, prio = 1, reach = 52.0, far = 400.0},
+	"wpn_scatter_reload": {f = "weapons/wpn_scatter_reload.wav", vol = -9.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_scatter_equip": {f = "weapons/wpn_scatter_equip.wav", vol = -9.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_longshot_fire": {f = "weapons/wpn_longshot_fire_%d.wav", n = 5, vol = -2.5, pitch = 0.015, vary = 0.6, gap = 0.02, prio = 2, reach = 32.0, far = 200.0, duck = 0.35},
+	"wpn_longshot_fire_far": {f = "weapons/wpn_longshot_fire_far_%d.wav", n = 4, vol = -3.5, pitch = 0.03, gap = 0.03, prio = 1, reach = 64.0, far = 400.0},
+	"wpn_longshot_reload": {f = "weapons/wpn_longshot_reload.wav", vol = -7.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_longshot_equip": {f = "weapons/wpn_longshot_equip.wav", vol = -7.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_dry": {f = "weapons/wpn_dry_%d.wav", n = 2, vol = -5.0, reach = 8.0, far = 40.0},
+	"wpn_hit": {f = "weapons/wpn_hit_%d.wav", n = 3, vol = -6.0, pitch = 0.02, vary = 0.4, gap = 0.03, prio = 2},
+	"wpn_hit_heavy": {f = "weapons/wpn_hit_heavy_%d.wav", n = 2, vol = -9.0, pitch = 0.02, vary = 0.4, prio = 2},
+	"wpn_elim": {f = "weapons/wpn_elim.wav", vol = -6.0, pitch = 0.0, vary = 0.0, prio = 3, duck = 0.6},
+	"wpn_hurt": {f = "weapons/wpn_hurt_%d.wav", n = 2, vol = -7.0, prio = 3, duck = 0.3},
+	"wpn_whiz": {f = "weapons/wpn_whiz_%d.wav", n = 4, vol = -9.0, pitch = 0.08, gap = 0.06, reach = 6.0, far = 30.0},
+	"chest_open": {f = "weapons/chest_open.wav", vol = -6.0, pitch = 0.03, prio = 2, reach = 16.0, far = 120.0},
+	"chest_hum": {f = "weapons/chest_hum.wav", vol = -15.0, loop = true, rise = 0.5, out = 0.6, reach = 4.0, far = 26.0},
 
 	# ---- time trial
 	"tt_start": {f = "tt_start.wav", vol = -6.0, pitch = 0.0, bus = "UI", prio = 2},
@@ -207,7 +228,7 @@ const FX := {
 ## A piece was built, as "<element>:<kind>" -> sound at the piece. (Ice path pieces are left
 ## out on purpose: there are several a second and the trail loop already covers them.)
 const BUILT := {
-	"earth:pillar": "earth_build", "earth:ramp": "earth_build",
+	"earth:pillar": "earth_build", "earth:ramp": "earth_build", "earth:step": "earth_chip",
 	"ice:wall": "ice_wall", "ice:sheet": "ice_sheet",
 	"water:puddle": "water_puddle",
 	"air:updraft": "air_updraft_cast",

@@ -269,6 +269,11 @@ func _points() -> Array:
 	return [hands[0], hands[1], feet[0], feet[1]]
 
 
+func _gun_hand() -> bool:
+	var ch = p.character
+	return ch != null and is_instance_valid(ch) and ch.get("gun") != null and ch.gun.holding()
+
+
 ## Flame directions for [left hand, right hand, left foot, right foot] while thrusting along `axis`.
 ## The flames do not point straight back: the chase camera sits exactly behind the thrust, and a flame
 ## seen end-on is a ringed disc. Hands fan out sideways and feet out and down, so from behind they
@@ -330,7 +335,7 @@ func update(delta: float) -> void:
 
 	if jet_on and not _was_jet:
 		_kick = 1.0
-		_ignite((pts[0] + pts[1]) * 0.5, kit.jet_dir)
+		_ignite(pts[0] if _gun_hand() else (pts[0] + pts[1]) * 0.5, kit.jet_dir)
 	if burn_on and not _was_burn:
 		_burn_start(centre, kit.burn_dir)
 		_hoop_t = 0.05
@@ -380,6 +385,8 @@ func update(delta: float) -> void:
 	for i in 4:
 		var e: Dictionary = _em[i]
 		var target := (hp if i < 2 else fp) * starve
+		if i == 1 and _gun_hand():
+			target = 0.0             # the right hand holds a gun: the left one and the feet push
 		var dir: Vector3 = dirs[i]
 		var esize: float = e.size * (foot_size if i >= 2 else 1.0) * (1.0 + 0.12 * fan)
 		if first:

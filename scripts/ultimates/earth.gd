@@ -28,14 +28,14 @@ const MIRROR_REACH := 5.3         # m below the feet a copy looks for ground (ri
 var ult_duration := 6.0           # s
 
 # ---- the surf ----
-var surf_speed := 32.0            # m/s the wave carries him at (earth runs ~10.5, slam dash is 27)
+var surf_speed := 34.0            # m/s the wave carries him at (earth runs ~10.5, slam dash is 27)
 var start_speed := 14.0           # m/s he has at once when the wave comes up (if he was slower)
 var surf_accel := 36.0            # m/s^2 up to surf speed
 var brake_speed := 13.0           # m/s while S is held
 var brake_accel := 34.0           # m/s^2 slowing down (S, or after being faster than the wave)
 var max_speed := 40.0             # m/s: total speed, climbing included, never exceeds this
-var steer_rate := 1.7             # rad/s: how fast the wave turns toward where you look (heavy)
-var strafe_angle := 32.0          # deg: A / D point the wave this far off the look direction
+var steer_rate := 2.4             # rad/s: how fast the wave turns toward where you look (heavy)
+var strafe_angle := 45.0          # deg: A / D point the wave this far off the look direction
 var ride_height := 2.1            # m: his feet ride this far above the ground, on the crest
 var height_gain := 7.0            # 1/s: how hard the height is corrected (vertical speed per metre of error)
 var climb_max := 20.0             # m/s: fastest the wave lifts him (steep slopes, ledges)
@@ -65,14 +65,14 @@ var ridge_gap := 9.5              # m: a piece only rises once he is this far fr
 var ridge_life := 12.0            # s before a piece crumbles
 var ridge_hp := 150.0             # same as a pillar
 var ridge_rise := 0.25            # s a piece takes to rise
-var ridge_max := 50               # most pieces one ult may raise (6 s at 32 m/s is 48)
+var ridge_max := 54               # most pieces one ult may raise (6 s at 32 m/s is 48)
 var ridge_sink_max := 2.5         # m: on a slope a piece is sunk up to this much so its low side still stands in the ground
 var ridge_linger := 1.6           # s after the end during which the last pieces may still rise
 
 # ---- the end ----
 var end_slick := 0.7              # s of low ground friction afterwards (momentum carries)
 var launch_window := 1.0          # s: Space pressed this late in the ult also launches
-var launch_up := 19.0             # m/s upward off the crest
+var launch_up := 22.0             # m/s upward off the crest
 var launch_forward := 6.0         # m/s added along the travel
 var launch_speed_cap := 38.0      # m/s: horizontal speed after the launch never exceeds this
 

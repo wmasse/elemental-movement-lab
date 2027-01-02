@@ -17,7 +17,7 @@ extends Node
 
 const Figure = preload("res://scripts/characters/figure.gd")
 const DIRS := ["res://scripts/characters", "res://scripts/elements", "res://scripts/looks",
-	"res://scripts/ultimates", "res://scripts/pickups", "res://scripts/skins"]
+	"res://scripts/ultimates", "res://scripts/weapons", "res://scripts/skins"]
 const SHADERS_PER_FRAME := 4
 static var _keep := {}      # path -> Script or Shader
 static var _done := false

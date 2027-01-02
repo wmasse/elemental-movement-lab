@@ -16,6 +16,7 @@ var main                      # scripts/main.gd
 var follow_settings := false  # the local player wears what the home screen saved
 var _forced := -1             # `-- --skin=N`: fixed index for the local player (tests)
 var _way := -1                # `-- --skinway=N`: packed mythic choice for the local player (tests)
+var _charge := -1.0           # `-- --charge=0.66`: a mythic's charge held there (pictures, tests)
 var _t := 0.0
 var _el := ""
 
@@ -26,6 +27,8 @@ func _ready() -> void:
 			_forced = maxi(0, int(a.substr(7)))
 		elif a.begins_with("--skinway="):
 			_way = maxi(0, int(a.substr(10)))
+		elif a.begins_with("--charge="):
+			_charge = clampf(float(a.substr(9)), 0.0, 1.0)
 
 
 func _process(delta: float) -> void:
@@ -47,7 +50,7 @@ func _process(delta: float) -> void:
 		_keep(me, rescan)
 		var skin = Worn.skin_of(me)
 		if skin != null and not skin.slots.is_empty():      # a mythic: play fills its charge
-			me.set_meta("skin_charge", clampf(skin.charge(me, float(me.get_meta("skin_charge", 0.0)), delta), 0.0, 1.0))
+			me.set_meta("skin_charge", clampf(skin.charge(me, float(me.get_meta("skin_charge", 0.0)), delta), 0.0, 1.0) if _charge < 0.0 else _charge)
 	var net = main.net
 	if net != null and net.online:
 		for id in net.peers:

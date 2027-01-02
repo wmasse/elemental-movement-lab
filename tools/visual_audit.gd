@@ -7,7 +7,7 @@ extends "res://scripts/dev/capture.gd"
 ## Tutorial prompt and finish card:
 ##   godot --path . -- --tutorial=earth --run=res://tools/visual_audit.gd --va=tutorial --va-out=<folder>
 ## Options after "--":
-##   --va=<groups>        map heroes builds pickups trial hud skins tutorial spot   (comma separated)
+##   --va=<groups>        map heroes builds trial hud skins tutorial spot   (comma separated)
 ##   --va-spot=x,y,z,yaw_deg,pitch_deg[,hero][;...]   the views of the "spot" group
 ##   --va-out=<folder>    where the PNGs go (default user://visual_audit)
 ##   --va-size=1600x900   window size; "full" = fullscreen at the display's size
@@ -159,8 +159,6 @@ func run() -> void:
 		await g_heroes()
 	if "builds" in groups:
 		await g_builds()
-	if "pickups" in groups:
-		await g_pickups()
 	if "skins" in groups:
 		await g_skins()
 	release_all()
@@ -538,54 +536,6 @@ func g_builds() -> void:
 			await snap("build_%s_break1" % kind)
 	hang(false)
 	clear_builds()
-
-
-# ---------------------------------------------------------------- pickups
-
-func g_pickups() -> void:
-	var p = player()
-	var pk = p.ult.pickups
-	if pk == null or pk.items.is_empty():
-		print("VA no pickups")
-		return
-	var seen := {}
-	for it in pk.items:
-		if seen.has(it.kind):
-			continue
-		seen[it.kind] = true
-		var c: Vector3 = it.pos
-		hang(true)
-		for d in [7.0, 60.0]:
-			var at := _far_spot(c - Vector3.UP * 3.0, d, 3.5 if d < 10.0 else 8.0)
-			await place(at, 0.0, 0.0, 0.1)
-			aim(at, c)
-			await wait(0.4)
-			await snap("pickup_%s_%dm" % [it.kind, int(d)])
-		# taken: the ghost that regrows
-		var at2 := _far_spot(c - Vector3.UP * 3.0, 7.0, 3.5)
-		it.left = pk.respawn[it.kind] * 0.5
-		await place(at2, 0.0, 0.0, 0.1)
-		aim(at2, c)
-		await wait(0.4)
-		await snap("pickup_%s_ghost" % it.kind)
-		it.left = 0.0
-		# flying through it
-		hang(false)
-		teleport(c + Vector3(0, 0.5, 12))
-		look(0.0, 0.0)
-		await get_tree().physics_frame
-		for k in 50:
-			p.velocity = Vector3(0, 0, -28)
-			await get_tree().physics_frame
-			if it.left > 0.0:
-				break
-		await snap("pickup_%s_collect0" % it.kind)
-		await wait(0.12)
-		await snap("pickup_%s_collect1" % it.kind)
-		await wait(0.6)
-		await snap("pickup_%s_collect2" % it.kind)
-	hang(false)
-	pk.reset_all()
 
 
 # ---------------------------------------------------------------- time trial

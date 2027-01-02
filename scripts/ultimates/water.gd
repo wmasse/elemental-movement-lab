@@ -117,7 +117,19 @@ var brace_below := 24.0           # m/s: above this the idle arms trail instead
 var brace_gap := 0.09             # s between one idle arm planting and the next
 
 # ---- her normal kit while the arms are out ----
-var kit_off := {"tendril_range": 0.0, "geyser_cost": 0.0}     # the tendril is put away, the geyser is free
+var kit_off := {"tendril_range": 0.0, "geyser_cost": 0.0, "geyser_speed": 19.0}     # the tendril is put away, the geyser is free
+# The body she had when this ult was tuned. player.gd has been retuned for Inkshot since; these
+# hold for as long as the ult runs, so it moves exactly as it always did.
+var body_was := {
+	"run_speed": 9.0, "jump_speed": 9.5, "ground_accel": 14.0, "air_accel": 2.0, "slide_friction": 0.25,
+	"slide_boost": 4.0, "slide_wait": 1.0, "slide_boost_below": 16.0, "ice_speed": 20.0, "ice_accel": 1.0,
+	"ice_carve": 5.0, "mud_slow": 0.72, "mud_drag": 11.0, "mud_grip": 2.5, "mud_accel": 4.5, "earth_speed": 15.0,
+	"carry_friction": 2.2, "carry_full_dot": 0.5, "carry_min_dot": -0.2, "land_grace": 0.1, "air_steer": 60.0,
+	"slide_steer": 40.0, "ground_steer": 90.0, "steer_max_rate": 5.0, "release_friction": 10.0, "release_wet": 4.0,
+	"burst_slick": 0.2, "air_release": 10.0, "air_release_rate": 0.5, "air_brake": 30.0, "slide_brake": 40.0,
+	"coyote_time": 0.12, "jump_early": 0.12, "wet_speed": 12.0, "wet_accel": 5.0, "wet_friction": 2.0,
+	"cam_fov_speed": 22.0, "cam_arm_speed": 1.7,
+}
 
 # ---- guard ----
 var shield_dist := 2.1            # m in front of her
@@ -213,6 +225,7 @@ func start() -> void:
 	if kit.get("mode") != null and kit.mode != 0 and kit.has_method("_release"):
 		kit._release()                     # mid-swing: the tendril lets go, her momentum stays
 	override_kit(kit_off)
+	override_player(body_was)
 
 	shield = Area3D.new()
 	shield.name = "UltShield"

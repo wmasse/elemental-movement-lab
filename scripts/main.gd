@@ -7,7 +7,7 @@ const HudScript = preload("res://scripts/hud.gd")
 var player
 var grid_tex: ImageTexture
 var world   # the map's script instance (see scripts/world/maps.gd); null with --greybox
-var mode    # res://scripts/modes/time_trial.gd instance; null with --nomode and in the tutorial
+var mode    # the game mode's node (scripts/modes/modes.gd); null with --nomode and in the tutorial
 var dev := false
 var net     # res://scripts/net/net.gd: multiplayer (hosting, joining, remote players, shared builds)
 
@@ -78,7 +78,7 @@ func _ready() -> void:
 
 	# Game mode. A Node script with `player` and `world` properties.
 	if teach == "" and not "--nomode" in OS.get_cmdline_user_args():
-		# (which one: scripts/modes/modes.gd, the home screen or `-- --mode=<id>`; the time trial by default)
+		# (which one: scripts/modes/modes.gd, the home screen or `-- --mode=<id>`; 1v1 by default)
 		mode = load("res://scripts/modes/modes.gd").make()
 		mode.player = player
 		mode.world = world
@@ -151,7 +151,8 @@ func _setup_input() -> void:
 				_key("el_%d" % (i + 1), (KEY_1 + i) as Key)
 			break
 	_key("toggle_energy", KEY_F)
-	_key("respawn", KEY_R)
+	if not InputMap.has_action("respawn"):
+		InputMap.add_action("respawn")      # no key: it is in the pause menu (and may be bound)
 	_key("clear_builds", KEY_T)
 
 

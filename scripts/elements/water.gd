@@ -24,13 +24,13 @@ var side_pull := 0.15            # 0 = rope never pulls you sideways, 1 = true p
 var swing_gravity := 1.0         # gravity multiplier while swinging
 
 # ---- swing: steering and speed ----
-var steer_rate := 3.5            # how fast your heading turns toward where you look (1/s)
-var swing_accel := 11.0          # forward push along the look direction (m/s^2)
-var swing_max_speed := 30.0      # push stops adding speed here (m/s)
+var steer_rate := 4.5            # how fast your heading turns toward where you look (1/s)
+var swing_accel := 16.0          # forward push along the look direction (m/s^2)
+var swing_max_speed := 34.0      # push stops adding speed here (m/s)
 var overspeed_drag := 10.0       # how fast speed above the cap bleeds off while swinging (m/s^2)
-var swing_pump := 6.0            # extra push from WASD while swinging (m/s^2)
+var swing_pump := 9.0            # extra push from WASD while swinging (m/s^2)
 var swing_lean := 0.5            # A / D bend the heading this much toward that side (0.5 = 27 degrees)
-var swing_brake := 20.0          # pressing back while swinging slows you by this (m/s^2) instead of pushing on
+var swing_brake := 30.0          # pressing back while swinging slows you by this (m/s^2) instead of pushing on
 var attach_hop := 5.0            # upward pop when you attach while standing on the ground (m/s)
 
 # ---- swing: staying off the ground ----
@@ -39,9 +39,9 @@ var ground_lift := 90.0          # how hard the rope hauls you up when too low (
 var ground_lift_speed := 5.0     # upward speed asked for per metre below the clearance (1/s)
 
 # ---- swing: release ----
-var release_fwd := 2.5           # forward speed added on release (m/s)
-var release_up := 4.0            # upward speed added on release, scaled by how much you are rising (m/s)
-var release_fwd_cap := 34.0      # forward boost never pushes you past this (m/s)
+var release_fwd := 4.0           # forward speed added on release (m/s)
+var release_up := 5.0            # upward speed added on release, scaled by how much you are rising (m/s)
+var release_fwd_cap := 39.0      # forward boost never pushes you past this (m/s)
 var release_slick := 1.0         # seconds of low ground friction after a fling lands
 var fling_window := 4.0          # a landing within this long after release counts as a fling landing (s)
 var auto_release_behind := 0.6   # auto-release when the anchor is this far behind (0 = overhead, 1 = straight behind)
@@ -49,24 +49,31 @@ var auto_release_close := 2.5    # auto-release when this close to the anchor (m
 var min_swing_time := 0.25       # no auto-release during the first moments of a swing (s)
 
 # ---- zip ----
-var zip_speed := 34.0            # top speed while reeling in (m/s)
-var zip_blend := 4.5             # how fast velocity blends toward the anchor (1/s): ~0.2 s to 63%, ~0.7 s to 95%
+var zip_speed := 40.0            # top speed while reeling in (m/s)
+var zip_blend := 6.0             # how fast velocity blends toward the anchor (1/s): ~0.2 s to 63%, ~0.7 s to 95%
 var zip_stop_dist := 3.5         # let go this close to the anchor (m)
 var zip_hop := 5.0               # upward pop when the zip ends (m/s)
-var zip_exit_keep := 0.5         # fraction of zip speed kept when you arrive
+var zip_exit_keep := 0.65         # fraction of zip speed kept when you arrive
 var zip_ledge_reach := 3.0       # zip aimed at a wall this close under its top edge goes for the edge instead (m); 0 = off
 var zip_ledge_clear := 1.0       # the arrival pop carries your feet this far above that edge (m)
 var zip_ledge_push := 5.0        # speed onto the top once your feet are above the edge (m/s)
 
 # ---- geyser ----
-var geyser_speed := 19.0         # upward launch speed (m/s)
+var geyser_speed := 21.0         # upward launch speed (m/s)
 
 # ---- energy ----
-var attach_cost := 10.0
+var attach_cost := 8.0
 var swing_drain := 5.0           # per second
-var zip_drain := 12.0            # per second
-var geyser_cost := 35.0
+var zip_drain := 10.0            # per second
+var geyser_cost := 32.0
 
+var geyser_wait := 1.5           # s between two geysers (not during the ultimate): enough to hang, not to climb for ever
+var surge_speed := 30.0          # the sidestep: m/s along the keys, at once ...
+var surge_hop := 7.0             # ... m/s up: a metre off the ground
+var surge_wait := 1.0
+var surge_cost := 20.0
+
+var geyser_cd := 0.0
 var mode := 0  # 0 none, 1 swing, 2 zip
 var anchor := Vector3.ZERO
 var rope_len := 0.0
@@ -87,7 +94,7 @@ func help() -> Array:
 	return [
 		"LMB (hold) Tendril swing: auto-latches up ahead. Look where you want to go. Let go on the way up to fling",
 		"RMB (hold) Tendril zip: reel yourself to what you aim at, pop off with your speed",
-		"Q / Shift  Geyser: a water spout throws you upward and leaves a slick puddle",
+		"Q / Shift  Geyser: a water spout throws you upward. With A, D or S held it throws you that way, low and fast",
 	]
 
 
@@ -241,6 +248,7 @@ func _release() -> void:
 
 func physics(delta: float) -> void:
 	since_fling += delta
+	geyser_cd -= delta
 	if mantle_left > 0.0:
 		mantle_left -= delta
 		if p.is_on_floor() or mode != 0 or is_nan(ledge_y):
@@ -269,8 +277,17 @@ func physics(delta: float) -> void:
 		else:
 			_zip(delta)
 
-	if Input.is_action_just_pressed("ability_3") and p.spend(geyser_cost):
-		p.velocity.y = maxf(p.velocity.y, geyser_speed)
+	var in_ult: bool = p.ult != null and p.ult.is_active()      # (there the geyser is what it always was)
+	var side: bool = sidestep() and not in_ult
+	if Input.is_action_just_pressed("ability_3") and (geyser_cd <= 0.0 or in_ult) \
+			and p.spend(surge_cost if side else geyser_cost):
+		geyser_cd = surge_wait if side else geyser_wait
+		if side:
+			p.set_hv(p.wish_dir * maxf(p.hv().length(), surge_speed))
+			p.velocity.y = maxf(p.velocity.y, surge_hop)
+			p.boost(0.7)
+		else:
+			p.velocity.y = maxf(p.velocity.y, geyser_speed)
 		var g = p.ray(p.global_position, p.global_position + Vector3.DOWN * 6.0)
 		if not g.is_empty() and g.normal.y > 0.7 and not g.collider.is_in_group("water"):
 			Fx.puddle(p.structures_root, g.position)

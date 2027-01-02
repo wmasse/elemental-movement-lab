@@ -22,6 +22,7 @@ const FIGURE := {"shade": 1.35, "sat": 1.15}
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
 const Act = preload("res://scripts/characters/act.gd")
+const Aim = preload("res://scripts/characters/aim.gd")
 # The bird mask acts (scripts/characters/face.gd): the goggle lenses close like shutters, the
 # feather brows lift, the beak opens. Bright and quick: he enjoys all of it.
 # Each dark lens sits in front of a pale shutter inside its brass rim: closing the lens to a slit
@@ -389,6 +390,7 @@ var s_stretch := Spring.new(4.0, 0.45)
 var last_xf := Transform3D.IDENTITY
 var face: Face
 var floor_gap := 0.0
+var gun := Aim.new()          # the pistol mode's aiming pose (scripts/characters/aim.gd)
 var act := Act.new()          # wind-up / strike / follow-through beats and the idle weight shift
 var sim_pos := Vector3.ZERO   # a remote copy's path as the cloth sees it (see animate)
 var sim_ok := false
@@ -584,9 +586,16 @@ func _no_interp(n: Node) -> void:
 
 
 func hand_position() -> Vector3:
+	if gun.holding() and ready_ok:
+		return gun.palm(1)
 	if ready_ok:
 		return get_global_transform_interpolated() * grip_local
 	return global_position + Vector3.UP * 0.4
+
+
+## The pistol mode: a shot of this player went to `point`; hold the aiming pose for `seconds`.
+func aim_at(point: Vector3, seconds := 0.7) -> void:
+	gun.at(point, seconds)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -871,6 +880,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		return
 	var dt := clampf(delta, 0.0005, 0.05)
 	t += dt
+	gun.step(dt, self, state.get("aim", -global_basis.z))
 	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var on_floor: bool = state.get("on_floor", true)
 	var mode: String = state.get("mode", "")
@@ -1087,6 +1097,17 @@ func animate(delta: float, state: Dictionary) -> void:
 		pose.elbow[i] = maxf(pose.elbow[i] - lk * 1.6, 0.0)
 		pose.arm[i] = pose.arm[i] * qz((-1.0 if i == 0 else 1.0) * lk * -40.0)
 
+	# ---- pistol mode: the right wing-arm, the chest and the eyes onto the line of fire, over all of it
+	var gw: float = gun.k * (1.0 - 0.7 * flip_w) * (1.0 - 0.6 * w_storm)
+	if gw > 0.002:
+		var gd: Vector3 = (rig.global_basis.orthonormalized() * body.basis).inverse() * gun.dir
+		pose.torso = (pose.torso * Quaternion(Vector3.UP, gun.twist(Basis(pose.pelvis).inverse() * gd) * gw)).normalized()
+		var td: Vector3 = Basis((pose.pelvis * pose.torso).normalized()).inverse() * gd
+		pose.arm[1] = (pose.arm[1] as Quaternion).normalized().slerp(Aim.arm(td, 0.1), gw)
+		pose.elbow[1] = lerpf(pose.elbow[1], 0.18 + 0.25 * gun.kick, gw)
+		pose.hand[1] = (pose.hand[1] as Quaternion).normalized().slerp(Quaternion.IDENTITY, gw)
+		pose.head = pose.head.normalized().slerp(Aim.gaze(td), gw * 0.85)
+
 	_apply(pose)
 	_flap(dt, lv)
 	# Simulate in world space against the smoothly interpolated body.
@@ -1134,13 +1155,14 @@ func animate(delta: float, state: Dictionary) -> void:
 	_cloth(dt, vel, on_floor, to_world)
 	_write_bones()
 	_floor_guard(on_floor)
+	gun.hold(dt, self, skel, state)
 	if face != null:
 		# hands: loose on the ground, spread flat to the wind on the wing, thrown open to cast
 		var fly: float = clampf(w_glide + w_soar + w_storm, 0.0, 1.0)
 		var thrown: float = clampf(1.0 - cast_t / 0.35, 0.0, 1.0)
 		var run: float = w_run * (1.0 - fly)
 		var hp := {"splay": fly + thrown * 2.0, "fist": run * 0.55, "relax": maxf(0.0, 1.0 - fly - run * 0.55) + 0.001}
-		face.hands(hp, hp)
+		face.hands([34.0, 82.0, 40.0] if gun.k > 0.4 else hp, gun.left_grip if gun.hands[0] > 0.5 else hp)
 		face.update(dt, state, {"joy": clampf(w_soar * 0.8 + fly * 0.35 + (1.0 - clampf(flip_t / 0.5, 0.0, 1.0)), 0.0, 1.0),
 				"ult": w_storm})
 		_beak()

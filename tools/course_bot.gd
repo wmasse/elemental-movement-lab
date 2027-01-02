@@ -133,8 +133,7 @@ func run() -> void:
 		# standing under the ring counts when the ring is low enough; otherwise it is a gate in the air
 		pass_y.append(maxf(floor_y[-1] + 0.9, g.y - 3.0))
 	var map_id: String = load("res://scripts/world/maps.gd").current_id()
-	var pick := "off" if "--nopickups" in OS.get_cmdline_user_args() else "on"
-	print("BOT begin map=%s el=%s pickups=%s gates=%d length=%.0f medals=%s" % [map_id, element(), pick,
+	print("BOT begin map=%s el=%s gates=%d length=%.0f medals=%s" % [map_id, element(),
 		gates.size(), mode.course_length, str(mode.medal_times)])
 	_check_start()
 	if only_legs.is_empty():
@@ -146,8 +145,8 @@ func run() -> void:
 	for l in legs:
 		if not l.reached:
 			failed += 1
-	print("BOT RESULT map=%s el=%s pickups=%s finished=%s time=%.2f clean=%s failed_legs=%d deaths=%d stuck=%d rescues=%d" % [
-		map_id, element(), pick, mode.state == 2, mode.time, clean, failed, deaths, _sum("stuck"), _sum("rescues")])
+	print("BOT RESULT map=%s el=%s finished=%s time=%.2f clean=%s failed_legs=%d deaths=%d stuck=%d rescues=%d" % [
+		map_id, element(), mode.state == 2, mode.time, clean, failed, deaths, _sum("stuck"), _sum("rescues")])
 	release_all()
 	await tick(2)
 	finish()

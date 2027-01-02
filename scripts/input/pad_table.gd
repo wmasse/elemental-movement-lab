@@ -12,7 +12,7 @@ extends RefCounted
 ## habit). The two main abilities are on the triggers (mouse buttons), the third on RB, the
 ## ultimate on Y. The rarer things sit out of the way. Developer switches (infinite energy,
 ## respawn) have no button: they are in the pause menu. Two actions can share a button only if
-## they can never both apply (see SHARED).
+## they never get in each other's way (see SHARED).
 
 const START := JOY_BUTTON_START
 
@@ -23,19 +23,25 @@ const ACTIONS := [
 	["ability_1", "Ability 1", ["t:5"]],             # RT (held: jet, ice path, swing)
 	["ability_2", "Ability 2", ["t:4"]],             # LT (held: glide, zip; Water's ultimate: guard)
 	["ability_3", "Ability 3", ["j:10"]],            # RB
-	["ability_4", "Ability 4", ["j:2"]],             # X (Ice only)
+	["ability_4", "Ability 4", ["j:2"]],             # X (Ice and Earth)
 	["ultimate", "Ultimate", ["j:3"]],               # Y
 	["ult_guard", "Ultimate: guard", ["j:8"]],       # R3 (Water's ultimate only)
-	["shoot", "Fire pistol", ["j:8", "j:13"]],       # R3, D-pad left (only the Inkshot mode has a pistol)
+	["shoot", "Fire", ["j:8"]],                      # R3 (the guns are only in 1v1 and 2v2)
+	["reload", "Reload", ["j:2"]],                   # X
+	["zoom", "Zoom", ["j:13"]],                      # D-pad left: a tap in, a tap out (the longshot)
+	["scoreboard", "Scoreboard (hold)", ["j:11"]],   # D-pad up, in 1v1 and 2v2
 	["restart_run", "Restart run", ["j:4"]],         # View
 	["clear_builds", "Clear builds", ["j:12"]],      # D-pad down
 	["toggle_help", "Show controls", ["j:11"]],      # D-pad up
 	["toggle_view", "Switch view", ["j:14"]],        # D-pad right: third / first person
 	["respawn", "Respawn", []],                      # pause menu (may be bound here)
 ]
-## Pairs that may sit on one button: Ability 4 exists only in the Ice kit, the guard only in
-## Water's ultimate. The pistol does not fire while that guard is up (scripts/modes/inkshot.gd).
-const SHARED := [["ability_4", "ult_guard"], ["shoot", "ult_guard"]]
+## Pairs that may sit on one button: Ability 4 exists only in the Ice and Earth kits, the guard only in
+## Water's ultimate. The guns do not fire while that guard is up (scripts/modes/inkshot.gd).
+## The exception is X: for Ice and Earth it raises the cover AND reloads behind it. Nothing is lost by
+## that, because the next pull of the trigger breaks off a reload of a gun that still has shots.
+const SHARED := [["ability_4", "ult_guard"], ["shoot", "ult_guard"], ["ability_4", "reload"], ["reload", "ult_guard"],
+	["scoreboard", "toggle_help"]]      # (the match display keeps the list of controls shut while they share one)
 
 ## Actions that exist only for the controller (made by settings.gd, polled by player.gd).
 const OWN_ACTIONS := ["look_left", "look_right", "look_up", "look_down"]

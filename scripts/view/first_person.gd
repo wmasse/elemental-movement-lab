@@ -224,9 +224,9 @@ static func hide_from_me(root) -> void:
 		hide_from_me(c)
 
 
-## Where abilities visibly come from: the hands in view (right, the casting one; then both).
+## Where abilities visibly come from: the hands in view (right, the casting one, or left when the right has a gun; then both).
 func hand_position() -> Vector3:
-	return arms.hand(1)
+	return arms.hand(0 if arms.armed() else 1)
 
 
 func hand_positions() -> Array:

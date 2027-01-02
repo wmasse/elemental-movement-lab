@@ -11,6 +11,7 @@ import os, sys
 from math import sin, cos, pi, radians, sqrt, exp, atan2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import skin_lib as S
+import hero_sides
 import hero_lib as H
 from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, sheet, tube, gem, stud, plate
 
@@ -339,7 +340,12 @@ def build():
             front = 0.5 + 0.5 * sin(a)
             h = 0.085 + 0.060 * pk + 0.070 * front ** 2
             r = 0.076 + 0.058 * v ** 1.5
-            return V(X + r * cos(a), -0.006 + r * 1.06 * sin(a), 0.378 + h * v)
+            x = r * cos(a)
+            d = -x if X > 0 else x                          # toward the other leg: eased off before the cuffs meet
+            room = abs(X) - 0.018
+            if d > room:
+                x *= (room + 0.006 * (1.0 - exp(-(d - room) / 0.006))) / d
+            return V(X + x, -0.006 + r * 1.06 * sin(a), 0.378 + h * v)
         sheet(cuf, boot, 30, 4, "gold", "crimson", "corona_hot", 0.013, V(X, 0, 0.47), closed_u=True,
               mat_fn=lambda u, v: "gold_dk" if v < 0.26 else None)
         # the boot: gold sole line, and the toe curling up into a gold crescent
@@ -440,6 +446,7 @@ def build():
             [0.76, 0.60, 0.58, 0.78], lambda a, v: (V(0, 0, 0), 0.160, 0.124),
             ("night", "dusk", "gold", "gold", "night"), th=0.014, notch=0.66, flare=0.35, back_shift=0.02, bands=(0.70, 0.80), per=8, nv=8)
 
+    hero_sides.keep_apart()
     return S.finish("totality")
 
 

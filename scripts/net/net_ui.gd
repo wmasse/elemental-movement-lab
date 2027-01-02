@@ -11,6 +11,8 @@ extends CanvasLayer
 const Kit = preload("res://scripts/ui/home/kit.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
+const Boot = preload("res://scripts/ui/home/boot.gd")
+const Updater = preload("res://scripts/update/updater.gd")
 const INK: Color = Hud.INK
 const PAPER: Color = Hud.PAPER
 const PAPER_DIM: Color = Hud.PAPER_DIM
@@ -34,9 +36,14 @@ var addr_edit: LineEdit
 var found_box: Control
 var found_label: Label
 var status: Label
+var update_btn: Button       # beside the status, after a join failed over the version
+var _offer_update := false
 var online_title: Label
 var online_lines: Label
+var teams_box: Control
+var _teams_key := ""
 var leave_btn: Button
+var hide_roster := false      # a match shows the players itself (scripts/ui/match/match_hud.gd)
 var toast := ""
 var toast_until := 0.0
 var toast_t := 0.0
@@ -69,6 +76,7 @@ func _ready() -> void:
 
 	net.changed.connect(_refresh)
 	net.notice.connect(_on_notice)
+	net.wrong_version.connect(_on_wrong_version)
 
 
 # ---------------------------------------------------------------- menu construction
@@ -180,6 +188,8 @@ func _build_menu() -> void:
 	offline_box.add_child(found_box)
 
 	status = _label(offline_box, "", 14, Vector2(36, 428), BAD.darkened(0.2), 490.0)
+	update_btn = _button(offline_box, "UPDATE", Vector2(366, 424), Vector2(144, 36), _on_update, 18)
+	update_btn.visible = false
 
 	online_box = Control.new()
 	online_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -187,6 +197,10 @@ func _build_menu() -> void:
 	online_title = _label(online_box, "HOSTING", 34, Vector2(34, 18))
 	online_lines = _label(online_box, "", 15, Vector2(36, 70), INK, 490.0)
 	_button(online_box, "BACK TO THE GAME", Vector2(36, 430), Vector2(230, 40), close_menu)
+	teams_box = Control.new()
+	teams_box.position = Vector2(36, 300)
+	teams_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	online_box.add_child(teams_box)
 	leave_btn = _button(online_box, "LEAVE", Vector2(290, 430), Vector2(200, 40), _on_leave)
 
 
@@ -312,6 +326,7 @@ func _on_join() -> void:
 	_take_name()
 	net.save_name()
 	_error = ""
+	_offer_update = false
 	net.join(addr_edit.text)
 	_refresh()
 
@@ -334,6 +349,26 @@ func _on_notice(text: String) -> void:
 	_refresh()
 
 
+## The host has another version of the game. Say it in the menu, where it stays, with the update one press away.
+func _on_wrong_version(update_helps: bool) -> void:
+	var paused = net.main.get_node_or_null("GameMenu")
+	if net.main.dev or (paused != null and paused.open):
+		return
+	_offer_update = update_helps and Updater.of(get_tree()).enabled()
+	open_menu()
+	_error = toast
+	_refresh()
+	if _offer_update:
+		update_btn.grab_focus()
+
+
+## The home screen's update page looks for the new version by itself. (Nobody is connected at this point.)
+func _on_update() -> void:
+	Updater.of(get_tree()).forget()
+	update_btn.disabled = true
+	Boot.go_home(get_tree(), "update")
+
+
 # ---------------------------------------------------------------- contents
 
 func _refresh() -> void:
@@ -354,6 +389,8 @@ func _refresh() -> void:
 	else:
 		status.text = _error
 		status.add_theme_color_override("font_color", BAD.darkened(0.2))
+	update_btn.visible = _offer_update and not net.connecting
+	status.size.x = 320.0 if update_btn.visible else 490.0
 
 	var at := get_viewport().gui_get_focus_owner()
 	var at_key := String(at.get_meta("found", "")) if at != null else ""      # keep the highlighted game
@@ -373,6 +410,38 @@ func _refresh() -> void:
 			fb.grab_focus()
 		y += 32.0
 	found_label.text = "GAMES ON YOUR NETWORK" if not keys.is_empty() else "GAMES ON YOUR NETWORK   (none found yet)"
+
+
+## The host's buttons under the player list: in 2v2 they move a player to the other team while the match
+## waits (scripts/modes/inkshot.gd).
+func _team_buttons() -> void:
+	var mode = net.main.get("mode")
+	var key := ""
+	var ids: Array = []
+	if net.hosting and mode != null and mode.get("team_size") == 2 and mode.phase == "wait":
+		ids = mode.ids.filter(func(id): return mode.sides.has(id))
+		for id in ids:
+			key += "%s %d %s," % [mode.name_of(id), mode.sides[id], mode.side_name(mode.sides[id])]
+	if key == _teams_key:
+		return
+	_teams_key = key
+	var at := get_viewport().gui_get_focus_owner()
+	var held: int = at.get_meta("mover", 0) if at != null else 0
+	for c in teams_box.get_children():
+		teams_box.remove_child(c)
+		c.queue_free()
+	if ids.size() < 2:
+		_refresh_online()
+		return
+	_label(teams_box, "TEAMS   (press a name to move that player)", 13, Vector2.ZERO)
+	for i in ids.size():
+		var side: int = mode.sides[ids[i]]
+		var b := _button(teams_box, "%s:  %s" % [mode.name_of(ids[i]), "watching" if side < 0 else mode.side_name(side)],
+			Vector2((i % 3) * 164.0, 20.0 + int(i / 3.0) * 32.0), Vector2(156, 28), mode.move_player.bind(ids[i]), 13)
+		b.set_meta("mover", ids[i])
+		if held == ids[i]:
+			b.grab_focus()
+	_refresh_online()
 
 
 func _refresh_online() -> void:
@@ -402,8 +471,9 @@ func _refresh_online() -> void:
 	lines.append("")
 	var names: Array = net.player_names()
 	lines.append("PLAYERS  %d of %d" % [names.size(), net.MAX_PLAYERS])
-	for i in names.size():
-		lines.append("    %s%s" % [names[i], "   (you)" if i == 0 else ""])
+	if teams_box.get_child_count() == 0:          # (else the team buttons show the names)
+		for i in names.size():
+			lines.append("    %s%s" % [names[i], "   (you)" if i == 0 else ""])
 	online_lines.text = "\n".join(lines)
 
 
@@ -414,6 +484,8 @@ func _port_suffix() -> String:
 # ---------------------------------------------------------------- drawing
 
 func _process(delta: float) -> void:
+	if open and net.online:
+		_team_buttons()
 	var vs := canvas.size
 	var ns := clampf(vs.y / 720.0, 0.6, 3.0)
 	if ns != s or W != vs.x / ns:
@@ -490,7 +562,7 @@ func _draw() -> void:
 		_poly(Kit.para(x, o.y, pw, PANEL_H), PAPER, 3.0)
 		_text(Vector2(o.x + PANEL_W - 60.0, o.y + PANEL_H - 14.0), "B closes this" if Settings.pad_mode else "F1 opens and closes this", 12,
 			Color(INK.r, INK.g, INK.b, 0.55), 2)
-	elif net.online or net.connecting:
+	elif (net.online and not hide_roster) or net.connecting:
 		_draw_roster(wash)
 	if toast_t > 0.01 and toast != "":
 		var tw := _tw(toast, 17)

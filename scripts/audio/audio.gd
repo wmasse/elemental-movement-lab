@@ -65,6 +65,7 @@ class Loop:
 	var rise := 0.15
 	var out := 0.25
 	var bed := false
+	var grid := false              # starts on a beat shared by all such loops (a skin's layers), not anywhere
 	var world := true              # part of the game world: fades out while the game is paused
 
 
@@ -278,6 +279,7 @@ func loop(name: String, parent: Node3D = null, offset := Vector3.ZERO) -> Loop:
 	l.rise = d.get("rise", 0.15)
 	l.out = d.get("out", 0.25)
 	l.bed = d.get("bed", false)
+	l.grid = d.get("grid", false)
 	l.world = not d.get("bus", "SFX") in ["Ambience", "Music"]
 	if parent != null:
 		var p3 := AudioStreamPlayer3D.new()
@@ -375,7 +377,8 @@ func _process(delta: float) -> void:
 			if not l.node.is_inside_tree():
 				continue
 			# Start somewhere random in the loop so it never opens on the same moment twice.
-			l.node.play(randf() * l.node.stream.get_length())
+			var long: float = l.node.stream.get_length()
+			l.node.play(fposmod(_clock, maxf(long, 0.01)) if l.grid else randf() * long)
 			if tracing:
 				note("%s  loop on" % l.name)
 		sounding += 1

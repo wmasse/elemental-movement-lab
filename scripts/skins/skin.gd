@@ -71,6 +71,14 @@ func charge(_p, now: float, _delta: float) -> float:
 	return now
 
 
+## More loops under this skin's movement, mixed every tick: {sound name: [level 0..1, pitch], ...}. Always return
+## all of them, silent ones with level 0. The names are your own entries in `sounds` with "loop": true (everything they
+## need written out); with "grid": true they all start on one shared beat, so layers of one rhythm stay together
+## (same length, pitch 1). `speed` m/s, `now` the wearer's charge. Called for every wearer, on every machine.
+func voices(_p, _on_ice: bool, _speed: float, _now: float, _in_ult: bool) -> Dictionary:
+	return {}
+
+
 ## Instead of the normal mesh of an effect ("ice_wall", "earth_pillar", ...), or null for the normal one.
 func mesh(_what: String, _size: Vector3, _variant: int) -> Mesh:
 	return null

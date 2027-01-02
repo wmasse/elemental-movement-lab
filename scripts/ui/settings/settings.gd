@@ -20,19 +20,26 @@ extends RefCounted
 ## (after `--`) turns loading and saving back on for a dev run, on that file.
 
 const Pad = preload("res://scripts/input/pad_table.gd")
+const Schemes = preload("res://scripts/ui/match/schemes.gd")
 const PATH := "user://settings.cfg"
 const BASE_SENS := 0.0025          # player.gd's mouse_sens at 1.0x
 
 const DEFAULTS := {
-	"sens": 1.0, "invert_y": false, "fov": 78.0, "cam_dist": 3.8, "show_fps": false,
+	"sens": 1.0, "zoom_sens": 1.0, "pad_zoom_sens": 1.0,      # the last two: times the normal speed while zoomed in
+	"invert_y": false, "fov": 78.0, "cam_dist": 3.8, "show_fps": false,
 	"vol_master": 1.0, "vol_sfx": 1.0, "vol_music": 1.0,
 	"window": "windowed", "res_scale": 1.0, "vsync": true, "fps_cap": 0, "quality": "medium",
 	"home_theme": "b", "home_theme_chosen": false, "element": "earth", "map": "sunwash", "skins": {},
 	"skin_choices": {}, "skin_fx": "full",      # mythic parts per skin; other players' skin effects: full / simple
 	"pad_sens": 1.0, "pad_sens_y": 1.0, "pad_deadzone": 0.15, "pad_vibration": true,
 	"pad_rumble": 1.0, "pad_assist": "light",
+	"match_scheme": "highlighter", "match_own": true, "match_mine": "lime", "match_theirs": "pink",      # scripts/ui/match/schemes.gd
+	"ui_scale": 1.0,      # the size of the match display
+	"update_check": true,      # look for a new version when the home screen opens (scripts/update/updater.gd)
 	"view": "third", "view_motion": "light",      # scripts/view/first_person.gd: third / first; off / light / full
 }
+const SENS_LO := 0.05
+const SENS_HI := 5.0
 const WINDOW_MODES := ["windowed", "borderless", "fullscreen"]
 const QUALITIES := ["low", "medium", "high"]
 const ASSISTS := ["off", "light", "strong"]
@@ -49,7 +56,7 @@ const ACTIONS := [
 	["ability_1", "Ability 1"], ["ability_2", "Ability 2"],
 	["ability_3", "Ability 3"], ["ability_4", "Ability 4"],
 	["ultimate", "Ultimate"], ["ult_guard", "Ultimate: guard"],
-	["shoot", "Fire pistol"],
+	["shoot", "Fire"], ["reload", "Reload"], ["zoom", "Zoom"], ["scoreboard", "Scoreboard (hold)"],
 	["respawn", "Respawn"], ["restart_run", "Restart run"],
 	["clear_builds", "Clear builds"], ["toggle_energy", "Infinite energy"],
 	["toggle_help", "Show controls"], ["toggle_view", "Switch view"],
@@ -60,7 +67,9 @@ const LATE_DEFAULTS := {
 	"ultimate": ["k:%d" % KEY_X], "ult_guard": ["k:%d" % KEY_V],
 	"restart_run": ["k:%d" % KEY_BACKSPACE, "k:%d" % KEY_DELETE], "toggle_help": ["k:%d" % KEY_H],
 	"toggle_view": ["k:%d" % KEY_F5],
-	"shoot": ["m:%d" % MOUSE_BUTTON_XBUTTON1, "k:%d" % KEY_G],      # scripts/modes/inkshot.gd
+	# scripts/modes/inkshot.gd
+	"shoot": ["m:%d" % MOUSE_BUTTON_XBUTTON1, "k:%d" % KEY_G], "reload": ["k:%d" % KEY_R],
+	"zoom": ["m:%d" % MOUSE_BUTTON_XBUTTON2, "k:%d" % KEY_Z], "scoreboard": ["k:%d" % KEY_TAB],
 }
 
 static var values := {}
@@ -99,13 +108,15 @@ static func boot(dev: bool) -> void:
 	if not values["home_theme_chosen"]:
 		# the saved file writes every value, so an old file holds the old default look
 		values["home_theme"] = DEFAULTS["home_theme"]
-	values["sens"] = clampf(values["sens"], 0.2, 3.0)
+	for k in ["sens", "zoom_sens", "pad_sens", "pad_sens_y", "pad_zoom_sens"]:
+		values[k] = clampf(values[k], SENS_LO, SENS_HI)
 	values["fov"] = clampf(values["fov"], 60.0, 110.0)
 	values["cam_dist"] = clampf(values["cam_dist"], 3.0, 6.5)
 	values["res_scale"] = clampf(values["res_scale"], 0.5, 1.0)
-	values["pad_sens"] = clampf(values["pad_sens"], 0.2, 3.0)
-	values["pad_sens_y"] = clampf(values["pad_sens_y"], 0.2, 3.0)
 	values["pad_deadzone"] = clampf(values["pad_deadzone"], 0.05, 0.4)
+	values["ui_scale"] = clampf(values["ui_scale"], 0.8, 1.25)
+	if not values["match_scheme"] in Schemes.ORDER:
+		values["match_scheme"] = DEFAULTS["match_scheme"]
 	values["pad_rumble"] = clampf(values["pad_rumble"], 0.2, 1.5)
 	if not values["pad_assist"] in ASSISTS:
 		values["pad_assist"] = DEFAULTS["pad_assist"]
@@ -135,6 +146,24 @@ static func boot(dev: bool) -> void:
 			var list = cfg.get_value("pad", act)
 			if list is Array:
 				pad_binds[act] = list.filter(Pad.valid)
+	_settle_old_binds()
+
+
+## Saved bindings from before the guns had a reload and a zoom. R was the respawn key then: it is the
+## reload now, and respawn is in the pause menu. (Once the player has touched either of them, "reload"
+## is saved as well, and what they chose stands.) On a controller, a button they use for something
+## else is not taken from it.
+static func _settle_old_binds() -> void:
+	var r := "k:%d" % KEY_R
+	if not binds.has("reload") and r in binds.get("respawn", []):
+		binds["respawn"] = binds["respawn"].filter(func(t): return t != r)
+	for act in ["reload", "zoom"]:
+		if pad_binds.has(act):
+			continue
+		for other in pad_binds:
+			if not Pad.shares(act, other) and pad_binds[other].any(func(t): return t in Pad.defaults(act)):
+				pad_binds[act] = ["", ""]
+				break
 
 
 static func save() -> void:
@@ -190,7 +219,7 @@ static func _tree() -> SceneTree:
 ## Everything that is not tied to a player. Safe to call again (after a scene reload).
 static func apply_startup() -> void:
 	_ensure_buses()
-	for k in ["vol_master", "vol_sfx", "vol_music", "vsync", "fps_cap", "res_scale", "quality"]:
+	for k in ["vol_master", "vol_sfx", "vol_music", "vsync", "fps_cap", "res_scale", "quality", "match_scheme"]:
 		apply(k)
 	if values["window"] != DEFAULTS["window"]:
 		apply("window")
@@ -225,6 +254,8 @@ static func apply(key: String) -> void:
 					DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 		"quality":
 			_apply_quality(tree)
+		"match_scheme", "match_own", "match_mine", "match_theirs":
+			Schemes.use(values["match_scheme"], values["match_own"], values["match_mine"], values["match_theirs"])
 		"pad_deadzone":
 			_apply_deadzone()
 			_to_player(tree)
@@ -338,8 +369,8 @@ static func token_text(t: String) -> String:
 const HUD_KEYS := {
 	"LMB": "ability_1", "RMB": "ability_2", "Q / Shift": "ability_3", "Q": "ability_3", "E": "ability_4",
 	"Space": "jump", "Ctrl / C": "slide", "Ctrl": "slide", "X": "ultimate", "V": "ult_guard",
-	"Backspace": "restart_run", "R": "respawn", "T": "clear_builds", "F": "toggle_energy", "H": "toggle_help",
-	"F5": "toggle_view",
+	"Backspace": "restart_run", "T": "clear_builds", "F": "toggle_energy", "H": "toggle_help",
+	"F5": "toggle_view", "Mouse 4 / G": "shoot", "R": "reload", "Mouse 5 / Z": "zoom", "Tab": "scoreboard",
 }
 const HUD_GROUPS := {
 	"WASD": ["move_forward", "move_left", "move_back", "move_right"],
@@ -395,7 +426,7 @@ static func _pad_label(text: String) -> String:
 			return "Start"
 		"F1":
 			return "In menu"
-	if HUD_KEYS.get(base, "") in ["respawn", "toggle_energy"] and pad_text(HUD_KEYS[base]) == "unbound":
+	if base == "F" and pad_text("toggle_energy") == "unbound":
 		return "Pause menu"
 	return pad_text(HUD_KEYS[base]) + tail if HUD_KEYS.has(base) else text
 

@@ -21,6 +21,7 @@ from math import sin, cos, pi, radians, sqrt, exp, atan2
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hero_lib as H
+import hero_sides
 from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, Rig, sheet, tube, gem, stud, plate
 
 OUT = os.path.join(HERE, "..", "assets", "characters", "earth", "earth.glb")
@@ -526,6 +527,7 @@ def build():
 if __name__ == "__main__":
     build()
     out = None if NOEXPORT else (OUT_OVERRIDE or OUT)
+    hero_sides.keep_apart()
     H.finish("Earth", out)
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)

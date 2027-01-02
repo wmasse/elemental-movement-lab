@@ -19,7 +19,6 @@ extends Node
 
 enum { IDLE, RUNNING, FINISHED }
 
-signal restarted            # the run was restarted (pickups.gd: the host's puts them back)
 const RING_RADIUS := 3.25      # drawn ring, centre of the tube (6.5 m across)
 const TRIGGER_RADIUS := 4.7    # generous: clipping the ring still counts
 const NEAR_RADIUS := 2.6       # being this close to the centre counts even without crossing
@@ -393,7 +392,6 @@ func restart(why := "") -> void:
 	split_stamp = -100000
 	notice = why
 	notice_stamp = Time.get_ticks_msec() if why != "" else -100000
-	restarted.emit()
 	if player != null:
 		if player.structures_root:
 			load("res://scripts/fx.gd").clear_builds(player.structures_root)

@@ -33,7 +33,7 @@ func _init(theme: Dictionary) -> void:
 	font = sf
 	var fv := FontVariation.new()
 	fv.base_font = sf
-	fv.variation_transform = Transform2D(Vector2(1, 0), Vector2(SKEW, 1), Vector2.ZERO)
+	fv.variation_transform = Transform2D(Vector2(1, SKEW), Vector2(0, 1), Vector2.ZERO)      # (the other way round the letters climb)
 	slant = fv
 	var hf := SystemFont.new()
 	hf.font_names = PackedStringArray(["Ink Free", "Segoe Print", "Comic Sans MS", "Bahnschrift", "Arial"])

@@ -139,7 +139,7 @@ def modal(freqs, t60s, amps, d):
 
 
 def note(freq, d, bright=1.0):
-    """The melodic voice used by every chime in the game (UI, pickups, time trial): a soft glass
+    """The melodic voice used by every chime in the game (UI, time trial): a soft glass
     kalimba: sine fundamental, two quieter harmonics that die faster, a tiny struck click."""
     t = tt(d)
     out = np.sin(2 * np.pi * freq * t) * 10 ** (-3.0 * t / (d * 1.1))
@@ -926,7 +926,7 @@ def water_puddle():
     return finish_shot(b, d, -18)
 
 
-# ---------------------------------------------------------------- chimes: UI, pickups, time trial
+# ---------------------------------------------------------------- chimes: UI, time trial
 # All in D major pentatonic, all played on note(), so the game's "interface voice" is one instrument.
 
 D4, E4, FS4, A4, B4 = 293.66, 329.63, 369.99, 440.0, 493.88
@@ -958,37 +958,6 @@ def ui_select():
 @sound("ui_back.wav")
 def ui_back():
     return finish_shot(melody(0.2, [(0.0, A5, 0.1, 0.9), (0.055, E5, 0.16, 0.9)], 0.2, 0.1), 0.24, -19)
-
-
-@sound("pickup_energy.wav")
-def pickup_energy():
-    return finish_shot(melody(0.35, [(0.0, E6, 0.12, 0.8), (0.06, A6, 0.28, 1.0)], 0.3, 0.15), 0.45, -16)
-
-
-@sound("pickup_surge.wav")
-def pickup_surge():
-    x = melody(0.55, [(0.0, D5, 0.12, 0.7), (0.05, A5, 0.12, 0.8), (0.1, D6, 0.14, 0.9), (0.15, FS6, 0.38, 1.0)], 0.3, 0.15)
-    put(x, sweep(white(0.35), ramp(0.35, 500, 5000, 0.6), "bp", 0.9) * bell_env(0.35, 0.7, 1.4), 0.0, 0.6)
-    return finish_shot(x, 0.65, -15)
-
-
-@sound("pickup_overcharge.wav")
-def pickup_overcharge():
-    d = 0.85
-    x = melody(d, [(0.0, D5, 0.6, 0.7), (0.0, A5, 0.6, 0.6), (0.18, FS5, 0.5, 0.7), (0.32, D6, 0.5, 0.9), (0.32, A6, 0.5, 0.5)], 0.4, 0.2)
-    ph = 2 * np.pi * np.cumsum(ramp(0.5, 73.4, 146.8)) / SR
-    buzz = filt(sum(np.sin(ph * k) / k for k in range(1, 12)), "lp", 1800, 2) * bell_env(0.5, 0.75, 1.3)
-    put(x, buzz, 0.0, 0.35)
-    return finish_shot(x, 0.95, -15)
-
-
-@sound("pickup_ult.wav")
-def pickup_ult():
-    d = 0.95
-    seq = [(0.0, A5, 0.5, 0.8), (0.07, D6, 0.5, 0.9), (0.14, FS6, 0.5, 0.9), (0.21, A6, 0.7, 1.0), (0.21, D5, 0.7, 0.5)]
-    x = melody(d, seq, 0.6, 0.25)
-    put(x, crackle(0.6, 50, 5000, 11000, 0.05, density=bell_env(0.6, 0.3, 1.0)), 0.15, 0.12)
-    return finish_shot(x, 1.1, -15)
 
 
 @sound("tt_start.wav")

@@ -26,6 +26,7 @@ extends Node
 
 signal changed            # status, player list or addresses changed (the menu redraws)
 signal notice(text)       # a short message for the player ("Ana joined")
+signal wrong_version(update_helps)      # could not join: false = the host has the older game, so an update does not help
 
 const Hook = preload("res://scripts/net/hook.gd")
 const Fx = preload("res://scripts/fx.gd")
@@ -33,7 +34,7 @@ const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 const Worn = preload("res://scripts/skins/worn.gd")
 
-const PROTOCOL := 7               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 9               # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
@@ -567,7 +568,8 @@ func _r_hello(their_protocol: int, shown_name: String, their_map: String) -> voi
 			_version_leave.call_deferred(their_protocol)
 		elif hosting and first:
 			e["kick_at"] = Time.get_ticks_msec() / 1000.0 + 1.5   # give their game time to say why
-			notice.emit("%s could not join: they have a different version of the game." % e["name"])
+			notice.emit("%s could not join: they have a different version of the game." % e["name"] if their_protocol < protocol else
+				"%s could not join: they have a newer version. Update yours on the home screen." % e["name"])
 		changed.emit()
 		return
 	print("NET peer joined ", id, " ", e["name"])
@@ -621,6 +623,7 @@ func _version_leave(theirs: int) -> void:
 	_go_offline()
 	var which := "a newer" if theirs > protocol else "an older"
 	notice.emit("Could not join: the host has %s version of the game. Everyone needs the same version." % which)
+	wrong_version.emit(theirs > protocol)
 	changed.emit()
 
 
@@ -636,6 +639,7 @@ func _check_peers() -> void:
 				_close_peer()
 				_go_offline()
 				notice.emit("Could not join: that game is a different version. Everyone needs the same version.")
+				wrong_version.emit(true)
 				changed.emit()
 				return
 			elif hosting:

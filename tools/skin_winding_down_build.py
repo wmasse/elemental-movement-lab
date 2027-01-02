@@ -11,6 +11,7 @@ import os, sys
 from math import sin, cos, pi, radians, sqrt, exp, atan2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import skin_lib as S
+import hero_sides
 import hero_lib as H
 from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, Rig, sheet, tube, gem, stud, plate
 
@@ -28,7 +29,7 @@ PAL = {
     "paint": "#2a2230",         # painted lines and cracks
     "hollow": "#0b0911",        # what is behind the porcelain
 }
-HEAD_SCALE, HAND_SCALE = 1.16, 1.32      # as on the hero: the hands must sit where the effects start
+HEAD_SCALE, HAND_SCALE = 1.24, 1.32      # as on the hero: the eyes and the hands must sit where hers do
 
 
 def w_torso():
@@ -446,4 +447,5 @@ def shard(part, base, tip, r, mat, n=4, waist=0.35):
 
 if __name__ == "__main__":
     build()
+    hero_sides.keep_apart()
     S.finish("winding_down")

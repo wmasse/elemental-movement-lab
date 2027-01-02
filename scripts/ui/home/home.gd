@@ -29,6 +29,8 @@ const Modes = preload("res://scripts/modes/modes.gd")      # game modes: PLAY as
 const Style = preload("res://scripts/style/style.gd")
 const Hud = preload("res://scripts/hud.gd")
 const Tutorial = preload("res://scripts/tutorial/launch.gd")
+const Updater = preload("res://scripts/update/updater.gd")      # in-game updates
+const UpdatePage = preload("res://scripts/update/update_page.gd")
 
 const WORKING_TITLE := ["ELEMENTAL", "MOVEMENT LAB"]
 const FRAME := 1500.0
@@ -44,7 +46,7 @@ const MENU := [
 ##   3  one banner across the screen, PLAY standing taller in its middle
 const MENU_ROW := 1
 const TITLES := {"together": "PLAY TOGETHER", "hero": "HERO", "map": "MAP", "skins": "SKINS", "mode": "GAME MODE",
-	"settings": "SETTINGS", "controls": "CONTROLS"}
+	"settings": "SETTINGS", "controls": "CONTROLS", "update": "UPDATE"}
 ## Theme A: where the plinth floats over each map and which way the camera looks (degrees).
 const VIEWS := {
 	"sunwash": {"pos": Vector3(0, 34, 0), "yaw": 238.0},     # dune, spires and the oasis
@@ -90,6 +92,8 @@ var _drag := false
 var _settings_at := [0, -1]   # settings page: tab and row to come back to after a window change
 var _t := 0.0
 var _pad_shown := false       # the device the hints and key caps were drawn for
+var _play: Button             # the main page's first button, and the update badge above it
+var _badge: Button
 
 
 func _ready() -> void:
@@ -110,6 +114,13 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var first := Boot.reopen if TITLES.has(Boot.reopen) else "main"
 	Boot.reopen = ""
+	# Updates: look quietly (at most every 30 minutes, never in a game); just updated = say how it went.
+	var up = Updater.of(get_tree())
+	up.changed.connect(_show_badge)
+	if not up.result.is_empty():
+		first = "update"
+	elif first != "update":
+		up.check()
 	_open(first)
 	_cur = _shot
 	_add_sound()
@@ -297,6 +308,7 @@ func _open(which: String, focus_back := false) -> void:
 		"settings": first = _page_settings()
 		"controls": first = _page_controls()
 		"offer": first = _page_offer()
+		"update": first = _page_update()
 		_: first = _page_main(focus_back)
 	_aim_shot()
 	if first != null:
@@ -322,7 +334,46 @@ func _page_main(focus_back: bool) -> Control:
 			buttons.append(kit.button(holder, MENU[i][0], Vector2(fx + MARGIN + 8.0, 236.0 + i * 48.0),
 				Vector2(300, 40), _menu.bind(i), 21, "", _wash()))
 		kit.chain(buttons)
+	_play = buttons[0]
+	_badge = null
+	_show_badge()
 	return buttons[_menu_focus if focus_back else 0]
+
+
+## "Update available", a small plate under the mode and map in the top right corner; up from PLAY reaches it.
+func _show_badge() -> void:
+	var up = Updater.of(get_tree())
+	if page != "main" or is_instance_valid(_badge) or up.found.is_empty() or not is_instance_valid(_play):
+		return
+	var text := "UPDATE AVAILABLE   %s" % up.found["version"]
+	var w: float = kit.tw(text, 14) + 44.0
+	_badge = kit.button(holder, text, Vector2(fx + fw - MARGIN - w, 86.0), Vector2(w, 30), _open.bind("update"), 14, "card", _wash())
+	var above: Control = _play.get_node(_play.focus_neighbor_top)
+	_badge.focus_neighbor_top = _badge.get_path_to(above)
+	_badge.focus_neighbor_bottom = _badge.get_path_to(_play)
+	_badge.focus_neighbor_left = NodePath(".")
+	_badge.focus_neighbor_right = NodePath(".")
+	_badge.focus_next = _badge.get_path_to(_play)
+	_badge.focus_previous = _badge.get_path_to(above)
+	_play.focus_neighbor_top = _play.get_path_to(_badge)
+
+
+func _page_update() -> Control:
+	_panel = Rect2(fx + MARGIN, 128.0, 580.0, UpdatePage.H + 44.0)
+	var up = Updater.of(get_tree())
+	if up.state == "idle" and up.result.is_empty():
+		up.check(true)
+	_content = UpdatePage.new()
+	_content.position = Vector2(kit.px(_panel.position.x + 24.0), kit.px(_panel.position.y + 22.0))
+	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_content)
+	return _content.setup(self)
+
+
+## The row in the settings: look now, and show what came of it.
+func _on_look_for_updates() -> void:
+	Updater.of(get_tree()).forget()
+	_open("update")
 
 
 # ---------------------------------------------------------------- the title card's button row
@@ -513,6 +564,8 @@ func _menu(i: int) -> void:
 
 
 func _back() -> void:
+	if page == "update" and _content != null and not _content.may_leave():
+		return      # the press stopped the download, or the update is being put in place
 	if page != "main":
 		_open("main", true)
 
@@ -536,17 +589,29 @@ func _page_mode() -> Control:
 	var buttons: Array = []
 	var first: Control
 	for id in Modes.ids():
-		var b: Button = kit.button(holder, "", _at(20, 18 + buttons.size() * 70.0), Vector2(510, 62), _pick_mode.bind(id), 19, "card")
-		var shift: float = kit.SKEW * 31.0
-		kit.label(b, Modes.display_name(id).to_upper(), 19, Vector2(22.0 + shift, 6.0))
-		kit.label(b, Modes.line(id), 12, Vector2(22.0 + shift, 34.0), kit.ink(0.68), 470.0)
+		var b: Button = kit.button(holder, "", _at(20, 16 + buttons.size() * 61.0), Vector2(510, 54), _pick_mode.bind(id), 19, "card")
+		var shift: float = kit.SKEW * 27.0
+		kit.label(b, _mode_name(id), 19, Vector2(22.0 + shift, 6.0))
+		kit.label(b, Modes.line(id), 12, Vector2(22.0 + shift, 30.0), kit.ink(0.68), 470.0)
 		if id == Modes.current_id():
-			kit.label(b, "CHOSEN", 12, Vector2(420.0 + shift, 10.0), Hud.GOOD.darkened(0.25))
+			kit.label(b, "CHOSEN", 12, Vector2(420.0 + shift, 7.0), Hud.GOOD.darkened(0.25))
 			first = b
 		buttons.append(b)
 	buttons.append(kit.button(holder, "BACK", _at(20, 392), Vector2(180, 40), _mode_back, 19, "card"))
 	kit.chain(buttons)
 	return first
+
+
+## 1v1 and 2v2 stay as they are written; the other names are in capitals like the rest of the menus.
+func _mode_name(id: String) -> String:
+	var n := Modes.display_name(id)
+	return n if n in Modes.ALSO else n.to_upper()
+
+
+## Play together: 1v1 or 2v2 at one press.
+func _pick_size(id: String) -> void:
+	Modes.select(id)
+	_open("together")
 
 
 func _pick_mode(id: String) -> void:
@@ -593,13 +658,26 @@ func _page_together() -> Control:
 	_again = kit.label(holder, "", 12, _at(22, 278), kit.ink(0.6), 430.0)
 	_again_text()
 	# The host's mode is everybody's (guests are switched to it, like the map).
-	var mode_b: Button = kit.button(holder, "MODE:  " + Modes.display_name(Modes.current_id()).to_upper(), _at(22, 362), Vector2(340, 42), _on_mode_button, 18, "card")
+	kit.label(holder, "MODE", 13, _at(22, 334))
+	var sizes: Array = []
+	for id in ["inkshot", "inkshot2"]:
+		sizes.append(kit.button(holder, _mode_name(id), _at(22 + sizes.size() * 108.0, 358), Vector2(98, 42), _pick_size.bind(id), 19, "card",
+			_wash() if id == Modes.current_id() else Color(0, 0, 0, 0)))
+	var other: bool = not Modes.current_id() in ["inkshot", "inkshot2"]
+	var mode_b: Button = kit.button(holder, _mode_name(Modes.current_id()) if other else "OTHER MODES", _at(238, 358), Vector2(204, 42), _on_mode_button,
+		16, "card", _wash() if other else Color(0, 0, 0, 0))
 	var back: Button = kit.button(holder, "BACK", _at(22, 420), Vector2(180, 40), _back, 19, "card")
-	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, mode_b, back])
+	kit.chain([_name_edit, host, _port_edit, join, _addr_edit, find, sizes[0], back])
 	# Side by side pairs: left / right move between the button and its field.
 	for pair in [[host, _port_edit], [join, _addr_edit]]:
 		pair[0].focus_neighbor_right = pair[0].get_path_to(pair[1])
 		pair[1].focus_neighbor_left = pair[1].get_path_to(pair[0])
+	var line := sizes + [mode_b]
+	for i in 3:
+		line[i].focus_neighbor_left = line[i].get_path_to(line[(i + 2) % 3])
+		line[i].focus_neighbor_right = line[i].get_path_to(line[(i + 1) % 3])
+		line[i].focus_neighbor_top = line[i].get_path_to(find)
+		line[i].focus_neighbor_bottom = line[i].get_path_to(back)
 	_status = ""
 	return host
 
@@ -806,7 +884,7 @@ func _page_settings() -> Control:
 	_content.position = Vector2(kit.px(_panel.position.x + 24.0), kit.px(_panel.position.y + 22.0))
 	_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(_content)
-	_content.setup(kit, 532.0, {"back": _back, "theme": _on_theme, "at": _settings_at})
+	_content.setup(kit, 532.0, {"back": _back, "theme": _on_theme, "update": _on_look_for_updates, "at": _settings_at})
 	return _content.first_focus()
 
 
@@ -964,7 +1042,7 @@ func _draw_main() -> void:
 	else:
 		_draw_nameplate(_shot.x, 664.0, String(h["name"]).to_upper(), h["title"])
 	# Which map Play starts on.
-	var label := Modes.display_name(Modes.current_id()).to_upper() + "   ·   MAP   " + Maps.display_name(map_id).to_upper()
+	var label := _mode_name(Modes.current_id()) + "   ·   MAP   " + Maps.display_name(map_id).to_upper()
 	var lw: float = kit.tw(label, 14)
 	if theme_id == "c":
 		kit.text(canvas, Vector2(fx + fw - MARGIN, 64.0), label, 14, kit.ink(0.75), 2)

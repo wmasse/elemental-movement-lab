@@ -46,6 +46,17 @@ func can_regen() -> bool:
 	return true
 
 
+## A dodge key goes where you look, or, with A, D or S held, along those keys: then you slip sideways
+## and keep your aim. True in the second case. (Ice's dash always follows the keys.)
+func sidestep() -> bool:
+	return p.wish_dir != Vector3.ZERO and p.wish_dir.dot(p.flat_forward()) < 0.5
+
+
+## Share of the energy refill the kit lets through right now (0 .. 1).
+func regen_share() -> float:
+	return 1.0 if can_regen() else 0.0
+
+
 ## The kit is carrying the player over ice right now, so ice should not slow them down.
 func skating() -> bool:
 	return false

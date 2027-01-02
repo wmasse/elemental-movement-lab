@@ -188,9 +188,9 @@ func _show(which: String, focus_on := "") -> void:
 			if main.net != null and main.net.ui != null and main.get_node_or_null("Tutorial") == null:
 				items.insert(3, ["PLAY TOGETHER", _to_net])      # F1's menu: a controller has no F1
 			items.insert(items.size() - 2, ["CHANGE MAP", _show.bind("change map")])      # the M key: same
-			# With a controller, RESPAWN and infinite energy live here, side by side under RESUME
-			# (they have no button of their own; on a keyboard they are R and F).
-			var extra := 1 if Settings.pad_mode else 0
+			# RESPAWN has no key or button of its own: it is here, under RESUME. With a controller the
+			# infinite energy is beside it (on a keyboard that is F).
+			var extra := 1
 			_panel = Rect2((w - 400.0) * 0.5, 120.0, 400.0, 104.0 + (items.size() + extra) * 54.0)
 			var buttons: Array = []
 			for i in items.size():
@@ -205,11 +205,11 @@ func _show(which: String, focus_on := "") -> void:
 				if focus_on != "" and String(items[i][0]).to_lower() == focus_on:
 					first = b
 			var energy: Button = null
-			if extra == 1:
-				var at := _panel.position + Vector2(44.0, 140.0)
-				var back_up: Button = kit.button(holder, "RESPAWN", at, Vector2(96, 44), _tap.bind("respawn"), 14, "card")
+			var at := _panel.position + Vector2(44.0, 140.0)
+			var wide: bool = not Settings.pad_mode
+			buttons.insert(1, kit.button(holder, "RESPAWN", at, Vector2(300 if wide else 96, 44), _respawn, 21 if wide else 14, "card"))
+			if not wide:
 				energy = kit.button(holder, _energy_text(), at + Vector2(102.0, 0), Vector2(198, 44), _toggle_energy, 13, "card")
-				buttons.insert(1, back_up)
 			kit.chain(buttons)
 			if energy != null:
 				var left: Button = buttons[1]
@@ -240,6 +240,16 @@ func _energy_text() -> String:
 func _toggle_energy() -> void:
 	if is_instance_valid(main.player):
 		main.player.infinite_energy = not main.player.infinite_energy
+
+
+## Asked here as well as in player.gd: a respawn the mode refuses must not press the key either, or the
+## ultimate would end over it.
+func _respawn() -> void:
+	var p = main.player
+	if is_instance_valid(p) and p.may_respawn.is_valid() and not p.may_respawn.call():
+		close_menu()
+	else:
+		_tap("respawn")
 
 
 ## Close the menu, then press a game action for one tick, as its key would: everything that

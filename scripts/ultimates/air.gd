@@ -21,7 +21,7 @@ extends "res://scripts/ultimates/base.gd"
 const Cyclone = preload("res://scripts/looks/ult_air/cyclone.gd")
 
 # ---- how long ----
-var ult_duration := 8.0           # s
+var ult_duration := 9.0           # s
 
 # ---- unlimited jumps and dashes ----
 var dash_cooldown := 0.16         # s between gust dashes during the ult (the kit's own is 0.35)
@@ -36,15 +36,15 @@ var hover_height := 3.5           # m above the ground the eye holds her feet at
 var hover_gain := 2.5             # upward speed asked for per metre below that height (1/s)
 var hover_lift := 6.0             # m/s: the hover never lifts faster than this
 var hover_accel := 40.0           # m/s^2
-var rise_speed := 9.0             # m/s while Space is held
+var rise_speed := 12.0             # m/s while Space is held
 var rise_accel := 40.0            # m/s^2
-var sink_speed := 12.0            # m/s while Ctrl / C is held
+var sink_speed := 16.0            # m/s while Ctrl / C is held
 var sink_accel := 50.0            # m/s^2
 var takeoff_hop := 9.0            # m/s upward when the ult starts on the ground
 
 # ---- flying (air control inside the storm) ----
-var fly_speed := 15.0             # m/s: WASD pulls her up to this in the air (never slows a faster dash)
-var fly_accel := 30.0             # m/s^2
+var fly_speed := 20.0             # m/s: WASD pulls her up to this in the air (never slows a faster dash)
+var fly_accel := 45.0             # m/s^2
 
 # ---- hard limits ----
 var max_height := 20.0            # m: feet never climb further than this above the ground under her

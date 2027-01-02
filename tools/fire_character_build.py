@@ -12,6 +12,14 @@
 # triangles everywhere; value plan: dark legs and undersuit (rest), hot ember coat (middle),
 # the brightest yellow kept for edges, eyes, palms and the tips of every tongue.
 #
+# Pass 3 (seen from behind at game distance, where the player sees her): the mane used to hang
+# down over head, collar and coat in the coat's own orange, one blob. Now it fans UP
+# and out from the skull like a crown of fire, lighter than anything under it, so the shoulder line, the collar
+# and the red cape are free; the coat, the cape and the tails are three values instead of one;
+# the right shoulder is the big spiked one; a brass oil flask with a lit window rides the small of
+# her back. Cloth, leather, lacquer, horn and flame are materials of their own (names that contain
+# the old ones, so a recolour skin that lists "ember" dyes "ember_cloth" too). No joint has moved.
+#
 # Bone names and the bind pose (arms hanging, bones straight up) are what
 # scripts/characters/fire_character.gd expects; new bones (thumbs) are optional there.
 import bpy, bmesh, os, sys
@@ -20,6 +28,7 @@ from math import sin, cos, pi, radians, sqrt, exp
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hero_lib as H
+import hero_sides
 from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, Rig, sheet, tube, gem, stud, plate
 
 OUT = os.path.join(HERE, "..", "assets", "characters", "fire", "fire.glb")
@@ -42,6 +51,12 @@ PAL = {
     "soot": "#3a2624",
     "ivory": "#f1e3c6",
     "yellow_hot": "#ffdf6a",      # eyes and palm nozzles: the same gold, lit from inside
+    "ember_cloth": "#dd571c",     # the coat and its tails (plain "ember" = lacquered plates)
+    "ember_flame": "#ff9a33",     # the mane: the lightest big shape, at the very top
+    "red_cloth": "#8c1822",       # the cape, the coat's back panel, the hem band
+    "red_horn": "#b01c22",
+    "soot_leather": "#4a322c",    # boots, gauntlets, straps
+    "charcoal_cloth": "#2f2934",  # trousers and undersleeves: dark, but not a hole in the picture
 }
 
 # joints (bind pose)
@@ -85,7 +100,7 @@ def build():
         # bare neck and the deep V of the chest; everything else is the undersuit
         if c.z > 1.515:
             return "skin"
-        return "charcoal"
+        return "charcoal_cloth"
 
     body.into(torso_p, body_mat)
     TS = Surf(body)
@@ -103,11 +118,15 @@ def build():
         z += -0.035 * (1 - v) * (exp(-((u - 0.0) / 0.1) ** 2) + exp(-((u - 1.0) / 0.1) ** 2))
         g = gap(z)
         a = pi / 2 + g + (2 * pi - 2 * g) * u
-        return TS.hit(a, z, 0.017 + 0.006 * sin(pi * v))
+        # padded out over the ribs and the shoulder blades: a wide back over a nipped waist
+        pad = 0.018 * smooth(1.18, 1.36, z) * smooth(0.55, -0.1, sin(a)) * (0.5 + 0.5 * abs(cos(a)))
+        return TS.hit(a, z, 0.017 + 0.006 * sin(pi * v) + pad)
 
     coat = Part("coat", w_torso(), line=0.6, paint=H.paint_add(
         H.paint_folds(7, 0.26, ztop=1.42, zbot=1.06, phase=0.6), lambda co: 0.22 * smooth(1.16, 1.07, co.z)))
-    sheet(coat, jacket_fn, 36, 14, "ember", "red", "yellow", 0.016, V(0, 0, 1.3), relax=1)
+    # the back panel is its own, darker cloth between two gold seams
+    sheet(coat, jacket_fn, 36, 14, "ember_cloth", "red_cloth", "yellow", 0.016, V(0, 0, 1.3), relax=1,
+          mat_fn=lambda u, v: "red_cloth" if 13.0 / 36 < u < 23.0 / 36 else None)
     # lapels turned back: a long red blade each side, widest at the collarbone
     for sd in (1, -1):
         def lapel_fn(u, v, sd=sd):
@@ -124,6 +143,9 @@ def build():
         tube(trim, pts, [0.0105] * 11, "yellow", sides=6, steps=2)
     pts = [jacket_fn(u / 36.0, 0.0) for u in range(37)]
     tube(trim, pts, [0.009] * 37, "yellow", sides=6, steps=1)
+    for side in (13.0 / 36, 23.0 / 36):      # the two seams down the back
+        pts = [jacket_fn(side, v / 8.0) for v in range(9)]
+        tube(trim, pts, [0.007] * 9, "yellow", sides=5, steps=1)
     # frogging: three gold bars each side of the opening, each ending in a stud
     studs = Part("coat_studs", w_torso(), line=0.0, ao=0.2)      # (the pauldron's stud lands here too)
     for k, z in enumerate((1.125, 1.18, 1.235)):
@@ -136,14 +158,14 @@ def build():
             stud(studs, TS.hit(a1, z + 0.012, 0.04), 0.015, "yellow", fwd=V(cos(a1), sin(a1), 0))
     gem(trim, TS.hit(pi / 2, 1.165, 0.016), 0.03, 0.02, 0.046, "magenta")
     # ---- flared high collar with three flame points, standing behind the head
-    chest_hard = Part("collar", "torso", line=0.6)
+    chest_hard = Part("collar", "torso", line=0.65)
 
     def collar_fn(u, v):
         a = radians(90 + 62) + radians(360 - 124) * u
         back = 0.5 - 0.5 * cos(2 * pi * u)           # 0 at the front ends, 1 at the back
         peaks = (0.5 + 0.5 * cos(2 * pi * u * 3)) ** 1.6      # three points: ends and centre back
         h = 0.085 + 0.12 * back + 0.10 * peaks * (0.35 + 0.65 * back)
-        r = 1.0 + (0.5 + 0.42 * back) * v ** 1.4
+        r = 1.0 + (0.5 + 0.62 * back) * v ** 1.4
         x = 0.128 * r * cos(a)
         y = -0.014 + 0.104 * r * sin(a) - 0.06 * v * back
         return V(x, y, 1.482 + h * v)
@@ -161,12 +183,22 @@ def build():
         th = radians(-128 + 256 * u)
         spikes = (0.5 + 0.5 * cos(2 * pi * (u - 0.5) * 3)) ** 1.5
         ph = radians(6) + (radians(66) + radians(30) * spikes) * v
-        r = 0.098 + 0.13 * v ** 2 * (0.25 + 0.75 * spikes)
+        r = 0.108 + 0.168 * v ** 2 * (0.25 + 0.75 * spikes)
         return S + (A * cos(ph) + (Bv * cos(th) + Cv * sin(th)) * sin(ph)) * r
 
-    sheet(pauld, pauldron_fn, 18, 5, "ember", "red", "yellow", 0.014, S)
-    stud(studs, S + A * 0.104, 0.024, "yellow", fwd=A)
-    clasp = Part("clasp", "torso", line=0.35)
+    sheet(pauld, pauldron_fn, 24, 6, "ember", "red", "yellow", 0.016, S)
+    stud(studs, S + A * 0.115, 0.03, "yellow", fwd=A)
+    # a second, smaller plate under it: three steps of size from the neck to the sleeve
+
+    def lame_fn(u, v):
+        th = radians(-104 + 208 * u)
+        spikes = (0.5 + 0.5 * cos(2 * pi * (u - 0.5) * 2)) ** 1.5
+        ph = radians(58) + (radians(30) + radians(16) * spikes) * v
+        r = 0.112 + 0.05 * v ** 2
+        return S + V(0.012, 0, -0.03) + (A * cos(ph) + (Bv * cos(th) + Cv * sin(th)) * sin(ph)) * r
+
+    sheet(pauld, lame_fn, 14, 3, "red", "red", "yellow", 0.012, S)
+    clasp = Part("clasp", "torso", line=0.0, ao=0.3)
     Cl = V(-0.165, 0.118, 1.452)
     stud(clasp, Cl, 0.04, "yellow", fwd=V(-0.3, 1, 0.2), h=0.02)
     gem(clasp, Cl + V(-0.008, 0.022, 0.004), 0.02, 0.014, 0.02, "magenta", fwd=V(-0.3, 1, 0.2))
@@ -179,6 +211,26 @@ def build():
     KN = V(0.158, 0.04, 1.06)
     hips_p.merge(H.ball_bm(KN, 0.05, "yellow", squash=(0.75, 1.0, 1.0)))
     hips_p.merge(H.ball_bm(KN + V(0.014, 0.01, 0.0), 0.03, "magenta", squash=(0.8, 1.0, 1.2)))
+
+    # ---- the focal prop on her back: the fire-eater's oil flask, a brass drum slung aslant on the
+    # small of the back in two straps, clear of the cape's edge (296 degrees) and of the right arm,
+    # with a lit window toward the camera
+    FA = radians(322)
+    FC = TS.hit(FA, 1.150, 0.058)
+    fo = V(cos(FA), sin(FA), 0)                                   # outward
+    fx = V(-sin(FA) * 0.6, cos(FA) * 0.6, 0.8).normalized()       # along the drum, the stopper end up
+    fl = Part("flask", w_torso(), line=0.55, hard=0.003, edge=0.9)
+    Loft([(FC - fx * 0.092, 0.02, 0.02), (FC - fx * 0.088, 0.042, 0.042), (FC - fx * 0.074, 0.05, 0.05),
+          (FC + fx * 0.074, 0.05, 0.05), (FC + fx * 0.088, 0.042, 0.042), (FC + fx * 0.092, 0.02, 0.02)],
+         ref=fo).build(fl, "yellow", sides=14, steps=1)
+    Loft([(FC + fx * 0.09, 0.019, 0.019), (FC + fx * 0.108, 0.017, 0.017), (FC + fx * 0.11, 0.026, 0.026),
+          (FC + fx * 0.128, 0.022, 0.022)], ref=fo).build(fl, "red", sides=10, steps=1)      # the stopper
+    fstr = Part("flask_straps", w_torso(), line=0.35)
+    for s_ in (-0.056, 0.056):
+        rim = [FC + fx * s_ + (fo * cos(i * 2 * pi / 12) + fx.cross(fo) * sin(i * 2 * pi / 12)) * 0.052 for i in range(13)]
+        tube(fstr, rim, [0.0115] * 13, "soot_leather", sides=6, steps=1)
+    fwin = Part("flask_window", w_torso(), line=0.0, ao=0.0, edge=0.0)
+    fwin.merge(H.ball_bm(FC + fo * 0.030, 0.032, "yellow_hot", sides=10))
 
     H.group("head")
     # ======================================================== HEAD
@@ -369,9 +421,9 @@ def build():
             pts = [V(sx * 0.066, 0.055, 1.742), V(sx * 0.122, 0.064, 1.785), V(sx * 0.168, 0.05, 1.845),
                    V(sx * 0.188, 0.012, 1.915), V(sx * 0.18, -0.03, 1.975), V(sx * 0.16, -0.06, 2.02)]
             pts = [pts[0] + (q - pts[0]) * hk for q in pts]
-            rad = [0.042, 0.04, 0.033, 0.024, 0.013, 0.003]
+            rad = [0.049, 0.048, 0.041, 0.030, 0.016, 0.003]
             hl = Loft([(p, r, r) for p, r in zip(pts, rad)])
-            hl.build(horn, "red", sides=9, steps=4, t1=2.7)
+            hl.build(horn, "red_horn", sides=9, steps=4, t1=2.7)
             hl.build(horn, "yellow", sides=9, steps=4, t0=2.62, off=0.0012)
             tube(horn, [hl.point(0.45, a, 0.004) for a in [i * 2 * pi / 10 for i in range(11)]],
                  [0.008] * 11, "yellow", sides=5, steps=1)
@@ -381,24 +433,32 @@ def build():
     PJ = [V(0, -0.05, 1.775), V(0, -0.23, 1.85), V(0, -0.41, 1.75)]
     names = ["plume_a", "plume_b", "plume_c"]
     Rig.chain(names, [hs(p) for p in PJ], "head")
-    plume_w = H.w_chain(names, [0.36, 0.7], lambda co: H.clamp01((-0.02 - co.y) / 0.56), soft=0.12)
-    plume_p = Part("plume", plume_w, line=0.6, ao=0.5, scale=(J_HEAD, HEAD_SCALE))
-    mane = Clay(voxel=0.008, smooth_iters=3, tris=3000)
+    # (how far a point is from the crown, not how far back: the tongues stand up as much as they stream)
+    plume_w = H.w_chain(names, [0.36, 0.7], lambda co: H.clamp01(((co - hs(V(0, -0.02, 1.70))).length - 0.17) / 0.46), soft=0.14)
+    plume_p = Part("plume", plume_w, line=0.55, ao=0.5, scale=(J_HEAD, HEAD_SCALE))
     mk = 1.0 if VARIANT != "c" else 1.3
-    mane.loft([(V(0, 0.0, 1.765), 0.03, 0.03), (V(0, -0.08, 1.85), 0.058 * mk, 0.072), (V(0, -0.20, 1.872), 0.07 * mk, 0.095),
-               (V(0, -0.33, 1.815), 0.06 * mk, 0.088), (V(0, -0.46, 1.70), 0.042 * mk, 0.06), (V(0, -0.57, 1.58), 0.02, 0.03),
-               (V(0, -0.63, 1.47), 0.003, 0.004)], "ember", sides=12, steps=4, ref=V(1, 0, 0))
-    mane.loft([(V(0, -0.04, 1.82), 0.024, 0.025), (V(0, -0.13, 1.93), 0.05, 0.05), (V(0, -0.25, 1.975), 0.05, 0.05),
-               (V(0, -0.37, 1.96), 0.03, 0.03), (V(0, -0.47, 1.99), 0.003, 0.004)], "yellow", sides=10, steps=3, ref=V(1, 0, 0))
-    mane.loft([(V(0, -0.30, 1.86), 0.03, 0.02), (V(0, -0.42, 1.78), 0.034, 0.024), (V(0, -0.53, 1.66), 0.02, 0.016),
-               (V(0, -0.60, 1.55), 0.003, 0.003)], "yellow", sides=10, steps=3, ref=V(1, 0, 0))
-    mane.loft([(V(0, -0.30, 1.79), 0.024, 0.026), (V(0, -0.37, 1.70), 0.036, 0.046), (V(0, -0.42, 1.585), 0.024, 0.034),
-               (V(0, -0.42, 1.46), 0.003, 0.004)], "magenta", sides=10, steps=3, ref=V(1, 0, 0))
-    for sx in (1, -1):      # side licks, so the mane is wide from behind
-        mane.loft([(V(sx * 0.04, -0.06, 1.80), 0.02, 0.03), (V(sx * 0.082, -0.16, 1.80), 0.03, 0.05),
-                   (V(sx * 0.10, -0.29, 1.74), 0.024, 0.042), (V(sx * 0.105, -0.40, 1.64), 0.004, 0.006)],
-                  "ember", sides=10, steps=3, ref=V(1, 0, 0))
-    mane.into(plume_p)
+    # Each tongue is its own leaf of flame, rooted IN the skull, its tip turned to gold at a clean ring.
+    # The first version was one fused lump that lay level behind the head: from the player's camera it
+    # came straight at the lens and read as an orange beak with a yellow eye. So nothing points at the
+    # camera now: the tongues fan out like a crown, tall in the middle, and the low ones cover the nape.
+    def tongue(pts, w, th, tip=0.56):
+        """pts: root, belly, neck, tip. w = half width across the fan, th = half thickness."""
+        a, b, c, d = pts
+        lf = Loft([(a, w * 0.55, th * 0.8), (b, w, th), (c, w * 0.5, th * 0.6), (d, 0.002, 0.002)], ref=V(0, 1, 0.5))
+        q0, s_, f_ = lf.frame(3.0 * tip)
+        ax = f_.cross(s_)
+        ax = ax if ax.dot(d - q0) > 0 else -ax
+        lf.build(plume_p, lambda co: "yellow" if (co - q0).dot(ax) > 0 else "ember_flame", sides=10, steps=6)
+    plume_p.merge(H.ball_bm(V(0, -0.040, 1.690), 1.0, "ember_flame", squash=(0.108, 0.104, 0.126), sides=18))
+    T = lambda *p: [V(*q) for q in p]
+    tongue(T((0.0, -0.05, 1.775), (-0.012, -0.125, 1.90), (0.012, -0.185, 2.02), (0.034, -0.215, 2.145)), 0.058 * mk, 0.032)          # the tall one
+    tongue(T((0.045, -0.06, 1.765), (0.088, -0.145, 1.865), (0.100, -0.205, 1.955), (0.148, -0.245, 2.045)), 0.050 * mk, 0.030)
+    tongue(T((-0.045, -0.06, 1.765), (-0.094, -0.140, 1.855), (-0.118, -0.195, 1.930), (-0.110, -0.235, 2.025)), 0.048 * mk, 0.030)
+    tongue(T((0.066, -0.065, 1.72), (0.140, -0.155, 1.775), (0.178, -0.215, 1.825), (0.238, -0.245, 1.905)), 0.044 * mk, 0.028)
+    tongue(T((-0.066, -0.065, 1.72), (-0.135, -0.150, 1.765), (-0.180, -0.205, 1.800), (-0.222, -0.240, 1.875)), 0.042 * mk, 0.028)
+    # two small ones in front of the fan, off centre, so it has a front and a back layer
+    tongue(T((0.020, -0.090, 1.72), (0.040, -0.165, 1.785), (0.036, -0.205, 1.855), (0.064, -0.222, 1.930)), 0.042 * mk, 0.026, 0.62)
+    tongue(T((-0.030, -0.095, 1.69), (-0.050, -0.165, 1.735), (-0.066, -0.200, 1.790), (-0.056, -0.218, 1.855)), 0.038 * mk, 0.024, 0.62)
 
     H.group("arms")
     # ======================================================== ARMS
@@ -414,12 +474,13 @@ def build():
         w_arm = H.w_z([("forearm_" + tag, 0), ("upper_arm_" + tag, 1.20)], soft=0.05)
         arm = Clay(voxel=0.009, smooth_iters=5, tris=1600)
         # coat sleeve: full at the shoulder, caught in above the elbow; tight undersleeve below
-        arm.loft([vk(1.525, 0.02, 0.02, x=X), vk(1.50, 0.064, 0.066, x=X), vk(1.45, 0.082, 0.086, x=X + sx * 0.004),
-                  vk(1.37, 0.078, 0.082, x=X + sx * 0.006), vk(1.30, 0.064, 0.068, x=X + sx * 0.004),
-                  vk(1.275, 0.05, 0.052, x=X)], "ember", sides=14, steps=3)
+        sk = 1.0 if sx > 0 else 0.80      # (the left one lives under the cape: a full puff came through it)
+        arm.loft([vk(1.525 if sx > 0 else 1.505, 0.02, 0.02, x=X), vk(1.50 if sx > 0 else 1.482, 0.068 * sk, 0.07 * sk, x=X), vk(1.45, 0.091 * sk, 0.094 * sk, x=X + sx * 0.008 * sk),
+                  vk(1.37, 0.088 * sk, 0.092 * sk, x=X + sx * 0.01 * sk), vk(1.30, 0.068, 0.072, x=X + sx * 0.005),
+                  vk(1.275, 0.05, 0.052, x=X)], "ember_cloth", sides=14, steps=3)
         arm.loft([vk(1.31, 0.03, 0.03, x=X), vk(1.27, 0.05, 0.053, x=X), vk(1.20, 0.047, 0.05, x=X),
                   vk(1.13, 0.052, 0.055, x=X), vk(1.03, 0.042, 0.043, x=X), vk(0.955, 0.034, 0.036, x=X),
-                  vk(0.93, 0.02, 0.02, x=X)], "charcoal", sides=14, steps=3)
+                  vk(0.93, 0.02, 0.02, x=X)], "charcoal_cloth", sides=14, steps=3)
         # sleeve: a soft fold above the elbow band and in the crook of the elbow
         arm_p = Part("arm_" + tag, w_arm, line=0.55, paint=lambda co: 0.3 * exp(-((co.z - 1.325) / 0.022) ** 2)
                      + 0.26 * exp(-((co.z - 1.20) / 0.03) ** 2) * smooth(-0.02, 0.03, co.y) + 0.16 * smooth(1.05, 0.96, co.z))
@@ -436,9 +497,9 @@ def build():
 
         # bracer: heavy flared cuff, cracked through with ember light
         fa = Part("bracer_" + tag, "forearm_" + tag, line=0.55, hard=0.003)
-        BR = Loft([vk(1.125, 0.03, 0.03, x=X), vk(1.12, 0.078, 0.082, x=X), vk(1.075, 0.066, 0.07, x=X),
-                   vk(1.00, 0.054, 0.056, x=X), vk(0.965, 0.052, 0.054, x=X), vk(0.96, 0.03, 0.03, x=X)])
-        BR.build(fa, "soot", sides=12, steps=2)
+        BR = Loft([vk(1.125, 0.03, 0.03, x=X), vk(1.12, 0.090, 0.094, x=X), vk(1.075, 0.074, 0.078, x=X),
+                   vk(1.00, 0.058, 0.060, x=X), vk(0.965, 0.055, 0.057, x=X), vk(0.96, 0.03, 0.03, x=X)])
+        BR.build(fa, "soot_leather", sides=12, steps=2)
         H.loft_band(fa, BR, 1.098, 1.128, "yellow", th=0.008, sides=12, off=0.002)
         H.loft_band(fa, BR, 0.962, 0.982, "yellow", th=0.007, sides=12, off=0.002)
         crack = Part("cracks_" + tag, "forearm_" + tag, line=0.0, ao=0.0)
@@ -452,7 +513,7 @@ def build():
             Loft(keys).build(crack, m, sides=4, steps=1)
 
         # gauntlet hand: soot leather, ember knuckle guard, the nozzle glowing in the palm
-        hj, hand_p = H.hand2(tag, WR, sx, "soot", "soot", scale=HAND_SCALE, curl=0.12, thick=1.04, line=0.4)
+        hj, hand_p = H.hand2(tag, WR, sx, "soot_leather", "soot_leather", scale=HAND_SCALE, curl=0.12, thick=1.04, line=0.4)
         hard = Part("handguard_" + tag, "hand_" + tag, line=0.35, hard=0.002)
         kg = hj["knuckle"] + V(sx * 0.02 * HAND_SCALE, 0, 0.04 * HAND_SCALE)
         hard.merge(H.ball_bm(kg, 0.044 * HAND_SCALE, "ember", squash=(0.28, 1.12, 0.9), sides=8))
@@ -470,20 +531,21 @@ def build():
         Rig.bone("foot_" + tag, V(X, 0, 0.09), "shin_" + tag)
         w_leg = H.w_z([("shin_" + tag, 0), ("thigh_" + tag, 0.52)], soft=0.06)
         leg = Clay(voxel=0.01, smooth_iters=5, tris=2400)
-        leg.loft([vk(1.03, 0.03, 0.03, x=X), vk(0.995, 0.082, 0.09, x=X), vk(0.92, 0.106, 0.112, 0.116, x=X + sx * 0.006),
-                  vk(0.78, 0.096, 0.104, 0.1, x=X + sx * 0.004), vk(0.62, 0.072, 0.078, x=X), vk(0.52, 0.058, 0.066, 0.06, x=X),
-                  vk(0.46, 0.056, 0.058, 0.066, x=X), vk(0.40, 0.03, 0.03, x=X)], "charcoal", sides=16, steps=4)
+        leg.loft([vk(1.03, 0.03, 0.03, x=X), vk(0.995, 0.084, 0.09, x=X), vk(0.92, 0.114, 0.116, 0.122, x=X + sx * 0.012),
+                  vk(0.78, 0.106, 0.11, 0.108, x=X + sx * 0.01), vk(0.62, 0.079, 0.084, 0.082, x=X + sx * 0.003),
+                  vk(0.52, 0.062, 0.068, 0.064, x=X),
+                  vk(0.46, 0.058, 0.06, 0.068, x=X), vk(0.40, 0.03, 0.03, x=X)], "charcoal_cloth", sides=16, steps=4)
         # cavalier boot shaft: wide at the top, a strong calf, narrow ankle
-        leg.loft([vk(0.475, 0.04, 0.04, x=X), vk(0.45, 0.08, 0.08, 0.086, x=X), vk(0.36, 0.078, 0.072, 0.098, x=X),
-                  vk(0.24, 0.064, 0.062, 0.074, x=X), vk(0.13, 0.054, 0.058, 0.058, x=X), vk(0.07, 0.05, 0.05, x=X)],
-                 "soot", sides=16, steps=4)
+        leg.loft([vk(0.475, 0.04, 0.04, x=X), vk(0.45, 0.070, 0.078, 0.086, x=X + sx * 0.006), vk(0.36, 0.080, 0.076, 0.108, x=X + sx * 0.002),
+                  vk(0.24, 0.070, 0.066, 0.08, x=X), vk(0.13, 0.055, 0.058, 0.059, x=X), vk(0.07, 0.05, 0.05, x=X)],
+                 "soot_leather", sides=16, steps=4)
         leg_p = Part("leg_" + tag, w_leg, line=0.6, paint=lambda co, X=X, sx=sx: 0.24 * exp(-((co.z - 0.52) / 0.035) ** 2)
                      * smooth(0.02, -0.03, co.y) + 0.2 * smooth(0.02, -0.05, (co.x - X) * sx) * smooth(0.5, 0.9, co.z)
                      + 0.2 * exp(-((co.z - 0.30) / 0.03) ** 2) * smooth(-0.02, 0.03, co.y))
         leg.into(leg_p)
         if sx < 0:      # one garter of magenta on the left thigh, for asymmetry
-            GL = Loft([vk(0.80, 0.09, 0.1, 0.096, x=X + sx * 0.002), vk(0.72, 0.08, 0.088, 0.086, x=X)])
-            H.loft_band(leg_p, GL, 0.742, 0.782, "magenta", th=0.009, sides=18, off=0.001)
+            GL = Loft([vk(0.80, 0.111, 0.114, 0.113, x=X + sx * 0.011), vk(0.72, 0.100, 0.104, 0.102, x=X + sx * 0.008)])
+            H.loft_band(leg_p, GL, 0.742, 0.782, "magenta", th=0.012, sides=18, off=0.002)
             stud(leg_p, GL.point(0.5, pi / 2 + 0.5, 0.012), 0.016, "yellow", fwd=V(-0.45, 0.9, 0))
 
         # boot cuff: flares hard, cut into flame points, rises to guard the knee
@@ -494,11 +556,16 @@ def build():
             pk = (0.5 + 0.5 * cos(a * 4 - pi)) ** 1.4      # four flame points
             front = 0.5 + 0.5 * sin(a)                      # tallest at the front
             h = 0.105 + 0.045 * pk + 0.085 * front ** 2
-            r = 0.074 + 0.068 * v ** 1.5
-            return V(X + r * cos(a), -0.006 + r * 1.06 * sin(a), 0.375 + h * v)
+            r = 0.082 + 0.074 * v ** 1.5 * (0.5 + 0.5 * smooth(0.25, 0.6, front))      # (flat at the back, under the tails)
+            x = r * cos(a)
+            d = -x if X > 0 else x                          # toward the other leg: eased off before the cuffs meet
+            room = abs(X) - 0.018
+            if d > room:
+                x *= (room + 0.006 * (1.0 - exp(-(d - room) / 0.006))) / d
+            return V(X + x, -0.006 + r * 1.06 * sin(a), 0.375 + h * v)
 
         sheet(cuff, cuff_fn, 20, 4, "ember", "red", "yellow", 0.014, V(X, 0, 0.47), closed_u=True)
-        CL = Loft([vk(0.40, 0.078, 0.078, 0.084, x=X, y=-0.006), vk(0.36, 0.072, 0.068, 0.088, x=X)])
+        CL = Loft([vk(0.40, 0.087, 0.082, 0.094, x=X, y=-0.006), vk(0.36, 0.088, 0.076, 0.1, x=X)])
         H.loft_band(cuff, CL, 0.362, 0.392, "yellow", th=0.01, sides=18, off=0.002)
 
         # the boot: heeled, long in the toe, the point curling up like a flame
@@ -507,11 +574,11 @@ def build():
                  (V(X, -0.012, 0.07), 0.058, 0.08, 0.07), (V(X, 0.075, 0.052), 0.066, 0.054, 0.052),
                  (V(X, 0.165, 0.04), 0.058, 0.04, 0.04), (V(X, 0.235, 0.044), 0.036, 0.03, 0.03),
                  (V(X, 0.285, 0.078), 0.016, 0.016), (V(X, 0.296, 0.118), 0.003, 0.003)],
-                "soot", sides=14, steps=3, ref=V(0, 0, 1))
+                "soot_leather", sides=14, steps=3, ref=V(0, 0, 1))
         ft.loft([(V(X, 0.20, 0.04), 0.02, 0.02), (V(X, 0.222, 0.044), 0.046, 0.036), (V(X, 0.25, 0.052), 0.034, 0.03),
                  (V(X, 0.288, 0.08), 0.019, 0.019), (V(X, 0.30, 0.122), 0.004, 0.004)],
                 "ember", sides=12, steps=3, ref=V(0, 0, 1))
-        ft.ball(V(X, -0.07, 0.03), 0.042, "soot", squash=(1.0, 1.0, 0.8))      # heel block
+        ft.ball(V(X, -0.07, 0.03), 0.042, "soot_leather", squash=(1.0, 1.0, 0.8))      # heel block
         ft_p = Part("foot_" + tag, "foot_" + tag, line=0.6)
         ft.into(ft_p)
 
@@ -520,16 +587,34 @@ def build():
     # the half-cape: from the clasp on the left collarbone, over the left shoulder and down the
     # back on a slant, so the coat's back and its sigil stay in view on the right. One cloth,
     # four flame points, each on its own chain.
-    H.drape("cape", ["cape_1", "cape_2", "cape_3", "cape_4"], "torso", radians(138), radians(296), 1.54,
-            [1.10, 0.72, 0.58, 1.0], lambda a, v: (V(0, 0, 0), 0.325, 0.185),
-            ("red", "magenta", "yellow", "yellow", "ember"), th=0.016, notch=0.5, flare=0.2, top_in=0.42,
-            back_shift=0.03, bands=(0.72, 0.89))
+    def cloth(*a, **k):
+        """H.drape with more room over the body, without moving a bone: the chains are laid out on the
+        old ellipse (skins are built on them), then the cloth itself is hung on a wider one."""
+        room = k.pop("room")
+        a = list(a)
+        H.drape(*a, **k)
+        del Part.all[-1]
+        rad = a[7]
+
+        def wide(a_, v):
+            c, rx, ry = rad(a_, v)
+            e = smooth(0.0, 0.16, v)
+            return c, rx + room[0] * e, ry + room[1] * e
+        a[7] = wide
+        k["top_in"] = k.get("top_in", 0.0) * 0.72
+        return H.drape(*a, make_bones=False, **k)
+
+    cloth("cape", ["cape_1", "cape_2", "cape_3", "cape_4"], "torso", radians(138), radians(296), 1.54,
+          [1.10, 0.72, 0.58, 1.0], lambda a, v: (V(0, 0, 0), 0.325, 0.185),
+          ("red_cloth", "magenta", "yellow", "yellow", "ember_cloth"), th=0.018, notch=0.42, point=1.9, flare=0.2, top_in=0.42,
+          back_shift=0.03, bands=(0.82, 0.93), room=(0.03, 0.02))      # (a big plain field of red; the border is narrow)
     H.group("cloth")
     # the coat's tails: one skirt from hip to hip round the back, cut into four long tongues
-    H.drape("tails", ["tail_1", "tail_2", "tail_3", "tail_4"], "pelvis", radians(146), radians(394), 1.06,
-            [0.60, 0.33, 0.27, 0.66], lambda a, v: (V(0, 0, 0), 0.165, 0.128),
-            ("ember", "red", "yellow", "yellow", "yellow"), th=0.016, notch=0.62, flare=0.55,
-            back_shift=0.04, bands=(0.74, 0.9))
+    cloth("tails", ["tail_1", "tail_2", "tail_3", "tail_4"], "pelvis", radians(146), radians(394), 1.06,
+          [0.60, 0.33, 0.27, 0.66], lambda a, v: (V(0, 0, 0), 0.165, 0.128),
+          # no gold rim here: the brightest lines belong to the top half of her
+          ("ember_cloth", "red_cloth", "red_cloth", "yellow", "red_cloth"), th=0.018, notch=0.55, point=1.9, flare=0.55,
+          back_shift=0.04, bands=(0.78, 0.94), room=(0.030, 0.042))
 
     # sash ends hanging from the knot, with tassels
     for k, (ln, wd, m, yoff) in enumerate(((0.50, 0.085, "yellow", 0.055), (0.38, 0.072, "magenta", 0.0))):
@@ -544,8 +629,9 @@ def build():
         Rig.bone(names[1], sfn(0.5, 0.5), names[0])
         sp = Part("sash_%d" % (k + 1), H.w_chain(names, [0.5], lambda co, K=K, ln=ln: H.clamp01((K.z - co.z) / ln), soft=0.2),
                   line=0.45, ao=0.5)
-        sheet(sp, sfn, 3, 10, m, m, m, 0.012, V(0, 0, 0.8))
-        e = sfn(0.5, 1.0)
+        clear = lambda u, v, sfn=sfn: sfn(u, v) + V(0.062 * smooth(0.0, 0.25, v), 0.0, 0.0)      # outside the tails, not through them
+        sheet(sp, clear, 3, 10, m, m, m, 0.012, V(0, 0, 0.8))
+        e = clear(0.5, 1.0)
         tube(sp, [e + V(0, 0, 0.02), e, e + V(0, 0, -0.03), e + V(0, 0, -0.10), e + V(0, 0, -0.135)],
              [0.012, 0.032, 0.037, 0.022, 0.003], "ember" if m == "yellow" else "yellow", sides=8, steps=2)
 
@@ -553,6 +639,7 @@ def build():
 if __name__ == "__main__":
     build()
     out = None if NOEXPORT else (OUT_OVERRIDE or OUT)
+    hero_sides.keep_apart()
     arm_obj, mesh_obj, hull_obj = H.finish("Fire", out)
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)

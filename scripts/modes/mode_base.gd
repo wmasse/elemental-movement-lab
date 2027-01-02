@@ -4,9 +4,8 @@ extends Node
 ##
 ## main.gd sets `player` and `world` before adding this node, as for the time trial. The rest of
 ## the game only knows the time trial, so this keeps the few things it reads: `state` (IDLE /
-## RUNNING / FINISHED), an empty `points` (no gates: hud.gd then draws no clock and the pickups
-## place themselves from the map) and the `restarted` signal (the host's round start puts the
-## pickups back for everyone). The ultimate empties when a round starts, as it does for a run.
+## RUNNING / FINISHED), an empty `points` (no gates: hud.gd then draws no clock). The ultimate
+## empties when a round starts, as it does for a run.
 ##
 ## THE ROUND (the host decides, everyone is told five times a second):
 ##   "wait"   free roam; starts by itself after `lobby` seconds (Backspace on the host: now)
@@ -28,8 +27,6 @@ extends Node
 ## Flags: --roundtime=S  --lobby=S  (tests use short rounds).
 
 enum { IDLE, RUNNING, FINISHED }
-
-signal restarted
 
 const Fx = preload("res://scripts/fx.gd")
 const PAPER := Color(1.0, 0.97, 0.88)
@@ -69,6 +66,7 @@ var _role := ""                    # "host" (also alone) or "guest": a change st
 var _frames := 0
 var _bcast_t := 0.0
 var _last_n := 0
+var _again_at := -100000           # host: when the restart key was pressed for the first time
 var _log_t := 0.0
 var _canvas: Control
 var _flash := ""
@@ -230,6 +228,7 @@ func _host_flow(delta: float) -> void:
 	for id in ids:
 		if not scores.has(id):
 			scores[id] = 0.0
+	seat()
 	time_left -= delta
 	var again := Input.is_action_just_pressed("restart_run")
 	match phase:
@@ -247,7 +246,10 @@ func _host_flow(delta: float) -> void:
 				_set_phase("play", round_time)
 		"play":
 			host_tick(delta)
-			if again:
+			if again and ids.size() > 1 and Time.get_ticks_msec() - _again_at > 2500:
+				_again_at = Time.get_ticks_msec()      # one stray press must not end everybody's round
+				flash("AGAIN TO RESTART THE ROUND FOR EVERYBODY", PAPER)
+			elif again:
 				_set_phase("count", countdown)
 			elif time_left <= 0.0 or limit_reached():
 				_set_phase("over", over_time)
@@ -283,8 +285,6 @@ func _phase_changed(old: String) -> void:
 	if phase == "count":
 		if player.structures_root:
 			Fx.clear_builds(player.structures_root)
-		if is_host():
-			restarted.emit()
 	on_phase(phase, old)
 	print("GM ", mode_id, " id=", my_id(), " phase=", phase, " round=", round_no, " scores=", _score_log())
 	if phase == "over":
@@ -400,6 +400,7 @@ func setup() -> void: pass
 func respawn_spot() -> Dictionary: return {}   # {"position", "yaw"}; {} = the map's spawn point (player.gd respawn())
 func on_phase(_now: String, _old: String) -> void: pass
 func host_tick(_delta: float) -> void: pass
+func seat() -> void: pass                      # host, every tick, right after `ids`: who is on which team
 func local_tick(_delta: float) -> void: pass
 func on_claim(_from: int, _what: String, _a: Array) -> void: pass
 func on_event(_what: String, _a: Array) -> void: pass

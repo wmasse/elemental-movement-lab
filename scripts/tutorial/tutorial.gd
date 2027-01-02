@@ -238,7 +238,6 @@ func _physics_process(delta: float) -> void:
 	checks.tick(delta)
 	if line != null and cheer <= 0.0 and line.tick(p.global_position) and line.next() != null:
 		_sound("tt_gate")
-	_no_pickups()
 	if _need_release:
 		_need_release = Input.is_action_pressed("tut_skip")
 	_card_age = _card_age + delta if card_open() else 0.0
@@ -325,13 +324,6 @@ func next_element() -> String:
 
 
 # ---------------------------------------------------------------- the world
-
-## Pickups are for the time trial: they would hand out energy and charge in the middle of a step.
-func _no_pickups() -> void:
-	if p.ult != null and is_instance_valid(p.ult.pickups):
-		p.ult.pickups.queue_free()
-		p.ult.pickups = null
-
 
 ## Keep the step's prop standing while the step is on (ice melts away, puddles dry up). On the
 ## training map it has its own spot; elsewhere it goes on the ground ahead.

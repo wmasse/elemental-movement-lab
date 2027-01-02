@@ -16,10 +16,10 @@ const MAX_LIFE := 14.0            # s: hard limit on how long one of these may e
 const MAX_FLIGHT := 6.5           # s: the flight part is over by then even with no end event
 const JUMP := 12.0               # m: moving further than this in one frame (beyond what the ult can fly) is a teleport
 const MAX_SPEED := 70.0          # m/s: a little over the fastest the ult moves
-const RISE_TIME := 1.1            # s the climb takes (only used to time the wings unfurling)
-const HANG_TIME := 0.4
-const DIVE_FROM := 30.0           # m/s: dive speed range, for how swept the wings are
-const DIVE_TO := 60.0
+const RISE_TIME := 0.45            # s the climb takes (only used to time the wings unfurling)
+const HANG_TIME := 0.1
+const DIVE_FROM := 45.0           # m/s: dive speed range, for how swept the wings are
+const DIVE_TO := 65.0
 
 var p
 var look

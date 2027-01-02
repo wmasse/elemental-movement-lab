@@ -22,10 +22,11 @@ const Style = preload("res://scripts/style/style.gd")
 # Rendering pass options, see scripts/characters/figure.gd.
 # (pass 3: the suit colours themselves are mid values now, so "lift" only has to keep the leather
 # from going black)
-const FIGURE := {"shade": 1.2, "lift": 0.17, "rim": 0.5, "rim_color": Color(0.5, 0.86, 1.0)}
+const FIGURE := {"shade": 1.05, "lift": 0.24, "rim": 0.55, "rim_color": Color(0.5, 0.86, 1.0)}
 const Figure = preload("res://scripts/characters/figure.gd")
 const Face = preload("res://scripts/characters/face.gd")
 const Act = preload("res://scripts/characters/act.gd")
+const Aim = preload("res://scripts/characters/aim.gd")
 # Her face is a visor: the two lit slits are the eyes (scripts/characters/face.gd). Cool and
 # exact: they narrow to lines at speed and flare in the Whiteout.
 const FACE := {"eye_tilt": 5.0, "eye_look": Vector2(0.007, 0.002), "eye_wide": 0.45, "eye_min": 0.14,
@@ -50,6 +51,7 @@ const SHADE := {
 	"violet": {"soft": 0.08},
 	"snow": {"bands": 2, "soft": 0.1, "glow": 0.1},
 	"navy": {"soft": 0.085, "paint_depth": 1.0},
+	"navy_coat": {"soft": 0.085, "paint_depth": 0.85, "glow": 0.03},
 	"navy_deep": {"soft": 0.05, "sheen": 0.1},
 	"navy_deep_leather": {"sheen": 0.18, "gloss": 0.15, "gloss_size": 0.2, "variation": 0.9},
 	"navy_lite": {"bands": 2, "soft": 0.012, "metal": 0.9, "gloss": 0.6, "gloss_size": 0.08, "edge_light": 0.5,
@@ -136,6 +138,7 @@ var face: Face
 # Acting beats (scripts/characters/act.gd). `act` carries the three one-shots (wall, dash, sheet),
 # `act2` the two held actions (laying the path, the Whiteout). Both are driven from the anim
 # state only, so a remote copy acts the same.
+var gun := Aim.new()     # the pistol mode's aiming pose (scripts/characters/aim.gd)
 var act := Act.new()
 var act2 := Act.new()
 var sel_wall := 0.0      # which one-shot pose the beat belongs to (smoothed selectors)
@@ -264,8 +267,15 @@ func _read_skeleton() -> bool:
 func hand_position() -> Vector3:
 	if not ok:
 		return global_position + Vector3.UP * 0.4
+	if gun.holding():
+		return gun.palm(1)
 	var h: Transform3D = N[bi["hand_R"]]
 	return rig.global_transform * (h * Vector3(0, -0.07, 0))
+
+
+## The pistol mode: a shot of this player went to `point`; hold the aiming pose for `seconds`.
+func aim_at(point: Vector3, seconds := 0.7) -> void:
+	gun.at(point, seconds)
 
 
 # ------------------------------------------------------------------ poses
@@ -280,7 +290,7 @@ func _base() -> Dictionary:
 		"pp": Vector3(0, -0.02, 0), "pr": Vector3.ZERO, "cr": Vector3.ZERO, "hr": Vector3.ZERO, "rg": Vector3.ZERO,
 		"fr": Vector3(0.09, ANKLE, 0), "fl": Vector3(-0.09, ANKLE, 0), "frr": Vector3.ZERO, "flr": Vector3.ZERO,
 		"kr": Vector3(0.12, 0, -1), "kl": Vector3(-0.12, 0, -1),
-		"ar": Vector3(0.24, -0.13, -0.03), "al": Vector3(-0.03, 0.05, 0.125),
+		"ar": Vector3(0.24, -0.13, -0.03), "al": Vector3(-0.03, 0.04, 0.160),
 		"er": Vector3(0.5, -0.1, 1), "el": Vector3(-1, -0.5, 0.5),
 		"arr": Vector3.ZERO, "alr": Vector3(0.3, 0, 0),
 	}
@@ -434,7 +444,7 @@ func _pose_skate(speed: float, aim: Vector3) -> Dictionary:
 	p["kr"] = Vector3(0.04, 0, -1)
 	p["kl"] = Vector3(-0.04, 0, -1)
 	# both hands folded on the back when cruising (long-track style)
-	p["al"] = Vector3(-0.035, 0.07, 0.125)
+	p["al"] = Vector3(-0.035, 0.06, 0.160)
 	p["el"] = Vector3(-1, -0.3, 0.6)
 	var back_r := Vector3(0.045, 0.045, 0.13)
 	# laying the path: the frosted hand reaches out ahead and low, following the aim
@@ -596,6 +606,7 @@ func animate(delta: float, state: Dictionary) -> void:
 		return
 	var dt := clampf(delta, 0.0005, 0.05)
 	t += dt
+	gun.step(dt, self, state.get("aim", -global_basis.z))
 	var vel: Vector3 = state.get("velocity", Vector3.ZERO)
 	var hv := Vector3(vel.x, 0, vel.z)
 	var speed := hv.length()
@@ -760,6 +771,16 @@ func animate(delta: float, state: Dictionary) -> void:
 	rig.basis = rig_rot * Basis.from_scale(Vector3(wide, stv, wide))
 	tail_kick = 0.5 * clampf(act.strike, 0.0, 1.25) * float(act.key != "") + 0.4 * clampf(act2.strike - 0.4, 0.0, 0.8) * act2.follow
 
+	# ---- pistol mode: the chest and the right arm onto the line of fire (the head further down)
+	var gw: float = gun.k
+	var gun_d := Vector3.FORWARD
+	if gw > 0.002:
+		gun_d = (gb * rig_rot).inverse() * gun.dir
+		p["cr"] += Vector3(0, gun.twist(gun_d) * gw, 0)
+		p["ar"] = (p["ar"] as Vector3).lerp(_reach(p, 1.0, gun_d * (0.49 - 0.07 * gun.kick)), gw)
+		p["er"] = (p["er"] as Vector3).lerp(Vector3(0.5, -1, 0.3), gw)
+		p["arr"] = (p["arr"] as Vector3).lerp(Vector3.ZERO, gw)
+
 	# ---- skeleton
 	var pb := Basis.from_euler(p["pr"])
 	var ppos: Vector3 = PELVIS + p["pp"] + Vector3(0, squash, 0)
@@ -778,6 +799,9 @@ func animate(delta: float, state: Dictionary) -> void:
 	L[bi["head"]] = Basis.from_euler(hrv + Vector3(0, head_yaw, 0))
 
 	var gt := pb * cb
+	if gw > 0.002:
+		var look_q := Basis.from_euler(hrv + Vector3(0, head_yaw, 0)).get_rotation_quaternion()
+		L[bi["head"]] = Basis(look_q.slerp(Aim.gaze(gt.inverse() * gun_d), gw * 0.85))
 	var sb := pb * half
 	var sp_o: Vector3 = ppos + pb * boff[i_spine]
 	var ch_o: Vector3 = sp_o + sb * boff[i_chest]
@@ -819,8 +843,9 @@ func animate(delta: float, state: Dictionary) -> void:
 		var run: float = w["run"] * (1.0 - sk)
 		var rest: float = maxf(0.0, 1.0 - sk - run)
 		var dz: float = maxf(dash, 0.0)
-		face.hands({"splay": thrown * 2.0 + act.antic + act2.antic, "blade": sk * (1.0 - thrown), "fist": (run * 0.8 + dz) * (1.0 - thrown), "relax": rest + 0.001},
-				{"blade": sk + maxf(guard, 0.0), "fist": run * 0.8 + dz, "relax": rest + 0.001})
+		var cast_hand := {"splay": thrown * 2.0 + act.antic + act2.antic, "blade": sk * (1.0 - thrown), "fist": (run * 0.8 + dz) * (1.0 - thrown), "relax": rest + 0.001}
+		face.hands([34.0, 82.0, 40.0] if gw > 0.4 else cast_hand,
+				{"blade": sk + maxf(guard, 0.0), "fist": run * 0.8 + dz, "relax": rest + 0.001} if gun.hands[0] < 0.5 else gun.left_grip)
 		face.update(dt, state, {"effort": clampf(cast + guard + dash, 0.0, 1.0), "ult": clampf(tuck * 1.6, 0.0, 1.0)})
 	# floor guard: no blade tip, heel or hand below the ground while she stands on it (the rig
 	# leans and banks round the capsule's foot, which can push the low side under)
@@ -834,6 +859,7 @@ func animate(delta: float, state: Dictionary) -> void:
 			low = minf(low, (rig_rot * (N[ix[side]["hand"]] * Vector3(0, -0.2, 0))).y - 0.04)
 		lift = -low
 	rig.position.y = -0.9 + lift
+	gun.hold(dt, self, skel, state)
 
 
 ## Past-the-mark weight for a pose blend: eased in below 1, and whatever the beat overshoots on top.

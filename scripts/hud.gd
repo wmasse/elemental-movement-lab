@@ -40,12 +40,14 @@ const KEY_WORDS := ["LMB", "RMB", "Q", "E", "/", "Shift", "Space", "Ctrl", "C", 
 const GENERAL := [
 	["WASD", "Move"], ["Space", "Jump"], ["Ctrl / C", "Slide"],
 	["Backspace", "Restart run"],
-	["R", "Respawn"], ["T", "Clear builds"], ["F", "Infinite energy"],
+	["T", "Clear builds"], ["F", "Infinite energy"],
 	["Esc", "Menu"], ["H", "Hide this list"],   # Esc: the pause menu (scripts/ui/home/pause.gd)
 	["F1", "Play together"], ["F5", "First / third person"],
 ]
 
-var general: Array = GENERAL   # the tutorial takes out what it does not have
+const GUNS := [["Mouse 4 / G", "Fire"], ["R", "Reload"], ["Mouse 5 / Z", "Zoom (longshot)"]]
+
+var general: Array = GENERAL   # the tutorial takes out what it does not have; 1v1 and 2v2 add the guns
 var player
 var mode
 var canvas: Control
@@ -69,7 +71,9 @@ var el_pop := 0.0
 var clock := 0.0
 var finish_t := 0.0
 var _h_was_down := false
-var _ext                # scripts/ultimates/hud_ext.gd: ult meter + pickup buffs (null if absent)
+var match_mode := false       # 1v1 / 2v2: scripts/ui/match/ draws everything; here only the controls list, when asked for
+var help_locked := false      # ...and with a controller not even that: its button holds the scoreboard open
+var _ext                # scripts/ultimates/hud_ext.gd: ult meter (made at the first draw)
 
 
 func _ready() -> void:
@@ -103,6 +107,8 @@ func _process(delta: float) -> void:
 		return
 	if mode == null and get_parent() != null:
 		mode = get_parent().get("mode")
+		if mode != null and mode.get("mode_id") == "inkshot":
+			general = GUNS + GENERAL
 	clock += delta
 
 	if shown_element != player.el_name:
@@ -116,7 +122,10 @@ func _process(delta: float) -> void:
 	var h_down := Input.is_action_pressed("toggle_help")
 	var h_hit := h_down and not _h_was_down
 	_h_was_down = h_down
-	if h_hit:
+	if match_mode:
+		help_until = 0.0
+		help_open = help_open and not help_locked
+	if h_hit and not help_locked:
 		if help_open or clock < help_until:
 			help_open = false
 			help_until = 0.0
@@ -268,10 +277,13 @@ func _draw_hud() -> void:
 	var main_c := _el_main(player.el_name)
 	var acc_c := _el_accent(player.el_name)
 
+	if match_mode:
+		_match_help(main_c)
+		return
 	_draw_marker()
 	_draw_crosshair()
 	_draw_badge(main_c, acc_c)
-	# Ult meter + pickup buff chips, under the energy cells.
+	# Ult meter, under the energy cells.
 	if _ext == null:
 		_ext = load("res://scripts/ultimates/hud_ext.gd").new()
 	_ext.draw(self, main_c, acc_c)
@@ -280,6 +292,16 @@ func _draw_hud() -> void:
 		_draw_clock(main_c)
 		_draw_flash()
 		_draw_finish()
+	_draw_help(main_c)
+	_a = 1.0
+
+
+func _match_help(main_c: Color) -> void:
+	if help_t < 0.02:
+		return
+	if _ext == null:
+		_ext = load("res://scripts/ultimates/hud_ext.gd").new()
+	_ext._help(self, player.ult, player)
 	_draw_help(main_c)
 	_a = 1.0
 

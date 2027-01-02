@@ -9,7 +9,7 @@ extends Node
 ##    so run it WITHOUT --greybox as well: that is where slopes, overhangs and rock walls are)
 ##   --pt-speed=N     simulate N x faster than real time (default 8, delta stays 1/60)
 ##   --map=sunwash|duskwater|cloudrest   which map (a game option; builds works on all three)
-##   --nopickups      (a game option) no map pickups: a Surge pickup on the lane spoils speed numbers
+##   --nopickups      still accepted, does nothing: there are no pickups any more
 ##   --builds-parts=drops,respawn,foreign,discs,kits,fuzz   parts of the builds group (default all):
 ##        drops    a grid over the whole map: drop onto it, bury the body under it, throw it at it
 ##        respawn  respawn in the middle of each kit's ability: nothing may stay active

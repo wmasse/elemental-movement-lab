@@ -178,7 +178,6 @@ func run() -> void:
 	words()
 	check(main.mode == null, "no time trial in the way")
 	await wait(1.5)
-	check(main.get_node_or_null("Pickups") == null, "no pickups in the way")
 	var first := true
 	for el in t.Launch.ORDER:
 		if not only.is_empty() and not el in only:

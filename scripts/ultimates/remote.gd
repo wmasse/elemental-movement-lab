@@ -1,20 +1,18 @@
 extends Node
-## ULTIMATES AND PICKUPS AS OTHER PLAYERS SEE THEM (multiplayer).
+## ULTIMATES AS OTHER PLAYERS SEE THEM (multiplayer).
 ##
 ## Everything travels on the existing one-shot effect channel (player.fx_event ->
 ## scripts/net/net.gd -> scripts/net/puppet.gd fx()), with names that start with "ult_":
 ##
 ##   sent by ult_system.gd for every element
 ##     "ult_on"    [seconds]              an ult started           "ult_off" [clean]   it ended
-##     "ult_pick"  [index, position, s]   a pickup was collected and is gone for s seconds
-##     "ult_picks" [i, s, i, s, ...]      every pickup that is gone right now (for someone who joined)
 ##   sent by an ult itself
 ##     water: "ult_guard" [on]
 ##     any other "ult_..." name goes to that element's script: static remote_fx(body, what, args)
 ##
 ## The receiving side is fx() below, called with the remote body (a scripts/player.gd whose
 ## `remote` is true). An ult script that can draw on such a body says so by having a `mirror`
-## variable (water, ice): it then gets a Host node on that body, which runs a second copy of the
+## variable (water, ice; fire only to stop shots): it then gets a Host node on that body, which runs a second copy of the
 ## ult object in drawing-only mode: start(), physics(), frame(), end(). Earth needs no events:
 ## its static mirror(body, delta) is called every frame for every remote earth body (tick()).
 ##
@@ -54,19 +52,6 @@ static func fx(body, el_name: String, what: String, a: Array) -> bool:
 	if body == null or not is_instance_valid(body) or not what.begins_with("ult_"):
 		return false
 	match what:
-		"ult_pick":
-			if a.size() == 3 and typeof(a[0]) == TYPE_INT and typeof(a[1]) == TYPE_VECTOR3 and typeof(a[2]) == TYPE_FLOAT:
-				var pk = _pickups(body)
-				if pk != null:
-					pk.taken_by_other(pk.index_at(a[1], a[0]), clampf(a[2], 0.1, 600.0))
-			return true
-		"ult_picks":
-			var pk2 = _pickups(body)
-			if pk2 != null and a.size() % 2 == 0 and a.size() <= 2000:
-				for i in range(0, a.size(), 2):
-					if typeof(a[i]) == TYPE_INT and typeof(a[i + 1]) == TYPE_FLOAT:
-						pk2.set_taken(a[i], clampf(a[i + 1], 0.0, 600.0))
-			return true
 		"ult_on":
 			if a.size() == 1 and typeof(a[0]) == TYPE_FLOAT and is_finite(a[0]):
 				_begin(body, el_name, clampf(a[0], 0.0, MAX_TIME))
@@ -105,11 +90,6 @@ static func tick(delta: float) -> void:
 static func showing(body) -> bool:
 	var h = body.get_node_or_null(HOST_NAME) if body != null and is_instance_valid(body) else null
 	return h != null and h.ult != null and not h.ending
-
-
-static func _pickups(body):
-	var root = body.get_parent()
-	return root.get_node_or_null("Pickups") if root != null else null
 
 
 static func _begin(body, el_name: String, seconds: float) -> void:

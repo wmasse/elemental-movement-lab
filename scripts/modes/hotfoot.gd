@@ -9,7 +9,6 @@ extends "res://scripts/modes/mode_base.gd"
 ##     somebody is to take their footing away: melt it, shatter it, soak it, dry it.
 ##   - The field itself grows a neutral perch every few seconds (rock, ice floe, puddle), so two
 ##     heroes who build nothing (fire against air) still have something to fight over.
-##   - Energy pickups are the only free fuel in the air.
 ##
 ## Each machine watches its own player (touching ground, inside the field) and tells the host;
 ## the host keeps the scores.

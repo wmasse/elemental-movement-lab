@@ -20,6 +20,7 @@ var _chains := []              # [[left bones], [right bones], parent]
 
 
 func start() -> void:
+	character.set("plume_rest", Vector3(0, -0.2, 1))      # the queue streams back; the hero's crown stands up
 	for k in pieces:
 		var mesh: Node = (pieces[k] as Node).get_node_or_null("Mesh")
 		if mesh != null:
@@ -156,6 +157,8 @@ func _rods() -> void:
 
 
 func _exit_tree() -> void:
+	if is_instance_valid(character):
+		character.set("plume_rest", Vector3(0, 0.8, 0.6))
 	super()
 	if skel != null and is_instance_valid(skel):
 		for c in _chains:

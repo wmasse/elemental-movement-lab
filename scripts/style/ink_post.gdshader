@@ -129,7 +129,45 @@ void fragment() {
 	}
 
 	float edge = max(e_depth, e_norm);
-	float ink_flag = smoothstep(0.08, 0.4, nn4.a);
+	// A surface that asks for no line (roughness 0: guns, outline hulls) must not get one at its rim. There
+	// its flag is mixed with the one behind it (by the filter, and by the anti-aliasing before that), which
+	// left loose dots round every outline. So one clean texel of such a surface beside the lookup, no farther
+	// off than what owns the line, is enough to say no.
+	float flag = nn4.a;
+	if (edge > 0.01) {
+		ivec2 nr_size = textureSize(depth_tex, 0);
+		ivec2 corner = ivec2(floor(uv_n * vec2(nr_size) - 0.5));
+		ivec2 mid = corner;                       // the nearest of the four texels the lookup is made of
+		float top = -1.0;
+		for (int i = 0; i < 4; i++) {
+			ivec2 q = clamp(corner + ivec2(i % 2, i / 2), ivec2(0), nr_size - 1);
+			float z = texelFetch(depth_tex, q, 0).r;
+			if (z > top) {
+				top = z;
+				mid = q;
+			}
+		}
+		for (int i = 0; i < 9; i++) {
+			ivec2 q = clamp(mid + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), nr_size - 1);
+			if (texelFetch(nr_tex, q, 0).a < 0.03 && texelFetch(depth_tex, q, 0).r > rn * 0.9) {
+				flag = 0.0;
+			}
+		}
+		// A hero's own outline is only 1 to 2 pixels wide and the lookups above go farther than that (3 pixels
+		// at 900 lines, 5 at 1440), so they can step right over it. Walk the same four ways texel by texel.
+		ivec2 here = ivec2(floor(uv * vec2(nr_size)));
+		int far = clamp(int(ceil(w)) + 1, 2, 8);
+		for (int i = 1; i <= far && flag > 0.0; i++) {
+			for (int k = 0; k < 4; k++) {
+				ivec2 q = here + (k < 2 ? ivec2(k * 2 - 1, 0) : ivec2(0, k * 2 - 5)) * i;
+				q = clamp(q, ivec2(0), nr_size - 1);
+				if (texelFetch(nr_tex, q, 0).a < 0.03 && texelFetch(depth_tex, q, 0).r > rn * 0.9) {
+					flag = 0.0;
+				}
+			}
+		}
+	}
+	float ink_flag = smoothstep(0.08, 0.4, flag);
 
 	// Figures (characters): a line whose weight is fixed on screen is a hair close up but
 	// a wide, half-see-through smear over a hero who is only ~130 px tall in the gameplay

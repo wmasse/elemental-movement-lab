@@ -24,6 +24,7 @@ from math import sin, cos, pi, radians, sqrt, exp, atan2
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hero_lib as H
+import hero_sides
 from hero_lib import V, vk, smooth, lerp, Loft, Clay, Surf, Part, Rig, sheet, tube, gem, stud, plate
 
 OUT = os.path.join(HERE, "..", "assets", "characters", "ice", "ice.glb")
@@ -34,7 +35,7 @@ VARIANT = next((a.split("=")[1] for a in argv if a.startswith("--variant=")), "a
 OUT_OVERRIDE = next((a.split("=", 1)[1] for a in argv if a.startswith("--out=")), "")
 
 PAL = {
-    "navy": "#5085c4",           # coat cloth: mid glacier blue
+    "navy": "#5e96d6",           # sleeves, collar: mid glacier blue
     "navy_deep": "#2b3276",      # race suit (legs, forearms, neck): dark steel blue
     "navy_lite": "#a4bfe6",      # polished plate: pale steel
     "cyan": "#56ccf2",
@@ -50,6 +51,8 @@ PAL = {
     "navy_deep_leather": "#151c40",      # boots, the plain glove, the belt: the darkest value
     "cyan_ice": "#8fdcf7",               # cut ice (crest root, shoulder spires, arm blade)
     "ice_mask": "#e6f1fb",               # the pale face plate
+    # small and dark from behind: the coat's back and tails are now clearly lighter than sleeves and legs
+    "navy_coat": "#9cc6ee",
 }
 
 J_PELVIS = V(0, 0, 1.00)
@@ -58,7 +61,7 @@ J_CHEST = V(0, 0, 1.30)
 J_HEAD = V(0, 0, 1.545)
 SHX, SH_Z, EL_Z, WR_Z = 0.200, 1.455, 1.185, 0.935
 HIPX, HIP_Z, KNEE_Z, ANK_Z, BLADE_Z = 0.086, 0.975, 0.545, 0.135, 0.058
-HEAD_SCALE = 1.16
+HEAD_SCALE = 1.24          # (was 1.16: small at game distance; only the eye bones move with it)
 HAND_SCALE = 1.32
 TAIL_Z = {"F": (1.095, 0.93, 0.79, 0.665), "B": (1.095, 0.88, 0.68, 0.50)}
 
@@ -158,12 +161,12 @@ def build():
 
     coat = Part("coat", w_torso(), line=0.6, paint=H.paint_add(
         H.paint_folds(5, 0.2, ztop=1.44, zbot=1.08, phase=1.1), lambda co: 0.2 * smooth(1.2, 1.10, co.z)))
-    sheet(coat, jacket_fn, 40, 14, "navy", "violet", "cyan", 0.014, V(0, 0, 1.3), relax=1)
+    sheet(coat, jacket_fn, 40, 14, "navy_coat", "violet", "cyan", 0.014, V(0, 0, 1.3), relax=1)
     trim = Part("coat_trim", w_torso(), line=0.3)
     pts = [jacket_fn(1.0, v / 12.0) for v in range(13)]
     tube(trim, pts, [0.009] * 13, "cyan", sides=6, steps=2)
-    # three diamond clasps down the edge
-    for v in (0.3, 0.52, 0.74):
+    # two diamond clasps down the edge
+    for v in (0.3, 0.52):      # (a third would sit under the pelt and poke through it)
         c = jacket_fn(0.985, v)
         a = atan2(c.y, c.x)
         gem(trim, c + V(cos(a), sin(a), 0) * 0.012, 0.02, 0.012, 0.03, "violet_lt", fwd=V(cos(a), sin(a), 0))
@@ -180,15 +183,20 @@ def build():
     yoke = Part("yoke", w_torso(), line=0.5, hard=0.003)
 
     def yoke_fn(u, v):
-        half = radians(64) * (1 - v) ** 0.85 + radians(2.5)
+        half = radians(84) * (1 - v) ** 0.8 + radians(3.5)
         a = radians(270) + half * (2 * u - 1)
-        z = lerp(1.43, 1.2, v) + 0.035 * abs(2 * u - 1) * (1 - v)
-        return TS.hit(a, z, 0.036)
-    sheet(yoke, yoke_fn, 10, 5, "navy_lite", "navy_lite", "cyan", 0.01, V(0, 0, 1.3))
+        z = lerp(1.435, 1.13, v) + 0.03 * abs(2 * u - 1) * (1 - v)
+        return TS.hit(a, z, 0.038 + 0.012 * (1 - v))
+    sheet(yoke, yoke_fn, 16, 8, "ice_mask", "navy_lite", "violet", 0.012, V(0, 0, 1.3))
     for u in (0.16, 0.84):
         c = yoke_fn(u, 0.14)
         d = V(c.x, c.y, 0).normalized()
         stud(yoke, c + d * 0.008, 0.012, "violet", fwd=d, h=0.008)
+    # down the middle of it, three cuts of ice growing out of the spine: the back's own detail
+    spine = Part("spine_ice", w_torso(), line=0.45, ao=0.4, sharp=30.0, edge=1.0)
+    for v, r, ln, mat in ((0.30, 0.034, 0.085, "cyan_ice"), (0.56, 0.027, 0.066, "cyan_ice"), (0.78, 0.019, 0.048, "violet_lt")):
+        c = yoke_fn(0.5, v)
+        gem(spine, c + V(0, -0.004, 0), r, 0.022, ln * 0.62, mat, fwd=V(0, -1, 0))
     # belt (leather) with a cut-ice buckle
     belt = Part("belt", w_torso(), line=0.5)
     H.surf_band(belt, TS, 1.082, 0.06, "navy_deep_leather", th=0.02, off=0.01, sides=28, bevel=0.3)
@@ -216,8 +224,8 @@ def build():
     for i in range(15):
         a = radians(118 + 250 * i / 14.0)      # from the front-left, round the back, to the right side
         k = i / 14.0
-        big = 0.07 - 0.034 * k                 # thick on the left, thin where it ends on the right
-        ring.append((V(0.165 * cos(a), -0.012 + 0.135 * sin(a), 1.478 + 0.025 * sin(a) - 0.03 * k), big))
+        big = 0.088 - 0.042 * k                # thick on the left, thin where it ends on the right
+        ring.append((V(0.192 * cos(a), -0.014 + 0.145 * sin(a), 1.478 + 0.025 * sin(a) - 0.03 * k), big))
     for (p0, r0), (p1, r1) in zip(ring, ring[1:]):
         fur.capsule(p0, p1, r0, r1, "snow")
     for (p, r) in ring[:11]:
@@ -229,7 +237,7 @@ def build():
               (ring[0][0] + V(0.014, 0.03, -0.2), 0.006, 0.006)], "snow", sides=10, steps=3, ref=V(0, 1, 0))
     fur_p = Part("fur", "chest", line=0.6, ao=0.6)
     fur.into(fur_p)
-    gem(fur_p, ring[0][0] + V(0.0, 0.062, -0.03), 0.026, 0.014, 0.036, "violet", fwd=V(-0.3, 1, 0))
+    gem(fur_p, ring[0][0] + V(0.0, 0.098, -0.03), 0.030, 0.018, 0.042, "violet", fwd=V(-0.3, 1, 0))
 
     # ======================================================== HEAD: the racing helm
     H.group("head")
@@ -246,7 +254,10 @@ def build():
         s = sqrt(max(1 - (dz / hc) ** 2, 0.0004))
         keys.append(vk(HC.z + dz, ha * s, hb * s, hb * s * 1.12, y=HC.y))
     helm.loft(keys, "navy", sides=16, steps=3)
-    helm.into(head_p, lambda c: "navy_deep" if c.z < HC.z - 0.03 else None)
+    helm.into(head_p, lambda c: "navy_deep" if c.z < HC.z - 0.05 else "navy_lite")      # a pale steel dome
+    HS = Surf(helm, centre=V(0, HC.y, 0))
+    rim = [HS.hit(radians(150) + radians(240) * (i / 24.0), HC.z - 0.05, 0.004) for i in range(25)]
+    tube(head_p, rim, [0.009] * 25, "violet", sides=6, steps=1)      # the seam of the dome, piped
 
     def face_y(x, z, off):
         arg = 1 - (x / (ha + off)) ** 2 - (z / (hc + off)) ** 2
@@ -293,11 +304,11 @@ def build():
     # that stands much taller at the back, plus two shorter fins swept back and out from the
     # temples: from the player camera the head ends in three blades.
     crest = Part("crest", "head", line=0.6, hard=0.0, scale=(J_HEAD, HEAD_SCALE), sharp=30.0, edge=1.0)
-    ck = 1.0 if VARIANT != "b" else 0.55
+    ck = 1.14 if VARIANT != "b" else 0.55
     # (root y, root z, edge y, edge z) from the brow over the crown to the nape, relative to HC:
     # the edge climbs in one line to a single apex behind the head, then cuts back in (a shark fin)
-    prof = [(0.105, 0.066, 0.107, 0.07), (0.07, 0.12, 0.066, 0.136), (0.0, 0.136, -0.006, 0.165), (-0.05, 0.126, -0.08, 0.198),
-            (-0.09, 0.103, -0.17, 0.236), (-0.11, 0.073, -0.285, 0.27), (-0.118, 0.04, -0.17, 0.115), (-0.12, 0.0, -0.13, 0.02)]
+    prof = [(0.105, 0.050, 0.107, 0.07), (0.07, 0.084, 0.066, 0.136), (0.0, 0.106, -0.006, 0.165), (-0.05, 0.098, -0.08, 0.198),
+            (-0.09, 0.074, -0.17, 0.236), (-0.11, 0.046, -0.285, 0.27), (-0.118, 0.030, -0.18, 0.125), (-0.112, -0.046, -0.128, -0.030)]
 
     def crest_prof(u):
         t = u * (len(prof) - 1)
@@ -306,10 +317,10 @@ def build():
         y0, z0, y1, z1 = [lerp(prof[i][k], prof[i + 1][k], f) for k in range(4)]
         root = V(0, HC.y + y0, HC.z + z0)
         return root, root + (V(0, HC.y + y1, HC.z + z1) - root) * ck
-    fin(crest, crest_prof, lambda u: 0.004 + 0.017 * sin(pi * u) ** 0.7, "cyan_ice", "ice", n=14, split=0.4)
+    fin(crest, crest_prof, lambda u: 0.005 + 0.027 * sin(pi * u) ** 0.7, "cyan_ice", "ice", n=14, split=0.4)
     if VARIANT != "b":
         for sx in (1, -1):      # temple fins: low, swept hard back
-            shard(crest, HC + V(sx * 0.078, -0.03, 0.035), HC + V(sx * 0.15, -0.215, 0.07), 0.028, "ice", n=4, rot=0.6, waist=0.3)
+            shard(crest, HC + V(sx * 0.078, -0.03, 0.035), HC + V(sx * 0.182, -0.225, 0.095), 0.038, "ice", n=4, rot=0.6, waist=0.3)
     # ear discs where the fin's strap would sit
     for sx in (1, -1):
         stud(head_p, HC + V(sx * 0.096, -0.005, -0.005), 0.034, "navy_lite", fwd=V(sx, 0, 0), h=0.016)      # plate
@@ -324,13 +335,13 @@ def build():
         Rig.bone("hand_" + tag, V(X, 0, WR_Z), "arm_l_" + tag)
         w_arm = H.w_z([("arm_l_" + tag, 0), ("arm_u_" + tag, EL_Z)], soft=0.05)
         arm = Clay(voxel=0.009, smooth_iters=5, tris=1500)
-        arm.loft([vk(1.52, 0.02, 0.02, x=X), vk(1.495, 0.058, 0.06, x=X), vk(1.45, 0.07, 0.074, x=X + sx * 0.004),
-                  vk(1.37, 0.062, 0.066, x=X + sx * 0.004), vk(1.28, 0.052, 0.055, x=X), vk(1.185, 0.046, 0.049, x=X),
+        arm.loft([vk(1.52, 0.02, 0.02, x=X), vk(1.495, 0.064, 0.066, x=X), vk(1.45, 0.083, 0.086, x=X + sx * 0.01),
+                  vk(1.37, 0.075, 0.078, x=X + sx * 0.01), vk(1.28, 0.057, 0.06, x=X + sx * 0.003), vk(1.185, 0.048, 0.051, x=X),
                   vk(1.12, 0.05, 0.053, x=X), vk(1.03, 0.042, 0.043, x=X), vk(0.955, 0.033, 0.035, x=X),
                   vk(0.93, 0.02, 0.02, x=X)], "navy", sides=14, steps=3)
         arm_p = Part("arm_" + tag, w_arm, line=0.55)
-        arm.into(arm_p, (lambda c: "navy_deep" if c.z < 1.16 else None))
-        AL = Loft([vk(1.30, 0.055, 0.058, x=X), vk(1.24, 0.05, 0.053, x=X)])
+        arm.into(arm_p, (lambda c: "navy_deep" if c.z < 1.122 else None))
+        AL = Loft([vk(1.30, 0.061, 0.064, x=X + sx * 0.003), vk(1.24, 0.053, 0.056, x=X)])
         H.loft_band(arm_p, AL, 1.25, 1.278, "violet", th=0.008, sides=14, off=0.001)
 
         fa = Part("bracer_" + tag, "arm_l_" + tag, line=0.55, hard=0.003)
@@ -349,11 +360,11 @@ def build():
             # they do not swing through the head when the arm lifts; the low ones ride the arm.
             S0 = V(X + 0.02, 0, 1.47)
             sp = Part("ice_spire", "chest", line=0.55, ao=0.4, sharp=30.0, edge=1.0)
-            shard(sp, S0 + V(-0.02, -0.02, -0.04), S0 + V(0.1, -0.1, 0.31), 0.074, "cyan_ice", n=5, rot=0.3, waist=0.3)
-            shard(sp, S0 + V(-0.05, -0.06, -0.02), S0 + V(-0.045, -0.2, 0.2), 0.045, "ice", n=4, waist=0.3)
-            shard(sp, S0 + V(0.0, -0.07, -0.03), S0 + V(0.1, -0.29, 0.1), 0.05, "violet_lt", n=4, rot=0.5)
+            shard(sp, S0 + V(-0.02, -0.02, -0.04), S0 + V(0.135, -0.12, 0.37), 0.09, "ice", n=5, rot=0.3, waist=0.3)
+            shard(sp, S0 + V(-0.05, -0.06, -0.02), S0 + V(-0.03, -0.23, 0.22), 0.05, "cyan_ice", n=4, waist=0.3)
+            shard(sp, S0 + V(0.0, -0.07, -0.03), S0 + V(0.13, -0.33, 0.12), 0.06, "violet_lt", n=4, rot=0.5)
             sh = Part("ice_shoulder", "arm_u_" + tag, line=0.5, ao=0.4, sharp=30.0, edge=1.0)
-            shard(sh, S0 + V(0.03, -0.02, -0.03), S0 + V(0.24, -0.12, 0.15), 0.056, "ice", n=4, rot=0.2)
+            shard(sh, S0 + V(0.03, -0.02, -0.03), S0 + V(0.285, -0.13, 0.18), 0.066, "ice", n=4, rot=0.2)
             shard(sh, S0 + V(0.02, 0.04, -0.03), S0 + V(0.16, 0.08, 0.085), 0.044, "cyan_ice", n=4)
             shard(sh, S0 + V(0.04, 0.0, -0.04), S0 + V(0.18, -0.02, -0.085), 0.04, "ice", n=4)
         else:
@@ -371,7 +382,7 @@ def build():
             def cap_fn(u, v, S0=S0, A=A, Bv=Bv):
                 th = radians(-120 + 240 * u)
                 ph = radians(6) + radians(70) * v
-                r = 0.088 + 0.03 * v ** 2 * (0.5 + 0.5 * cos(th))
+                r = 0.104 + 0.05 * v ** 2 * (0.5 + 0.5 * cos(th))
                 return S0 + (A * cos(ph) + (Bv * cos(th) + V(0, 1, 0) * sin(th)) * sin(ph)) * r
             sheet(cap, cap_fn, 10, 4, "navy_lite", "violet", "cyan", 0.012, S0)
 
@@ -453,6 +464,12 @@ def build():
                 a = radians(lerp(2, 66, u)) if key == "F" else radians(lerp(354, 285, u))      # (pass 3: an open back vent, the dark legs show between the tails)
                 return a if sx > 0 else pi - a
 
+            def wide(u, key=key, sx=sx):      # the back tails' cloth: wider than `ang`, same middle (the bones sit there)
+                if key == "F":
+                    return ang(u, key, sx)
+                a = radians(lerp(361, 278, u))
+                return a if sx > 0 else pi - a
+
             def hem(u, key=key):
                 if key == "F":      # short in front: the legs show (value separation), one point each
                     return 0.72 - 0.13 * max(0.0, 1 - abs(2 * u - 1.1)) ** 1.2
@@ -462,9 +479,9 @@ def build():
                     return lerp(0.8, 0.32, (u / 0.75) ** 1.1)
                 return lerp(0.32, 0.6, (u - 0.75) / 0.25)
 
-            def fn(u, v, ang=ang, hem=hem, key=key):
+            def fn(u, v, wide=wide, hem=hem, key=key):
                 z = lerp(1.10, hem(u), v)
-                p = skirt(ang(u), z, 0.012)
+                p = skirt(wide(u), z, 0.012 + (0.045 * v if key == "B" else 0.0))      # a flare toward the hem
                 if key == "B":
                     p.y -= 0.085 * v * v         # the back tails kick out
                 return p
@@ -476,20 +493,21 @@ def build():
             p = Part("tail_" + name, H.w_chain(names, cuts, lambda co, span=span: H.clamp01((1.10 - co.z) / span), soft=0.07),
                      line=0.6, ao=0.45, paint=H.paint_add(
                          H.paint_folds(9, 0.14, ztop=1.06, zbot=0.3, phase=0.4),
-                         lambda co: 0.22 * smooth(0.98, 1.1, co.z) + 0.26 * smooth(0.8, 0.4, co.z)))      # darker toward the hem
+                         lambda co: 0.16 * smooth(0.98, 1.1, co.z) + 0.2 * smooth(0.7, 0.35, co.z)))      # a little darker toward the hem
 
             def mf(u, v, key=key):
                 if v > 0.915:
-                    return "cyan"
+                    return "ice_mask"
                 if key == "B" and 0.8 < v < 0.875:
                     return "violet"
                 return None
-            sheet(p, fn, 8, 14, "navy", "violet", "cyan", 0.016, V(0, 0, 0.8), mat_fn=mf)
+            sheet(p, fn, 8, 14, "navy_coat", "violet", "cyan", 0.018, V(0, 0, 0.8), mat_fn=mf)
 
 
 if __name__ == "__main__":
     build()
     out = None if NOEXPORT else (OUT_OVERRIDE or OUT)
+    hero_sides.keep_apart()
     H.finish("Ice", out)
     if PREVIEW:
         os.makedirs(PREVIEW, exist_ok=True)

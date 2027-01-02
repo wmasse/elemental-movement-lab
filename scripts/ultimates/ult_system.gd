@@ -2,9 +2,7 @@ extends Node
 ## ULTIMATES: the generic part. A child node of the local player (player.ult).
 ##
 ## Owns the ult charge (0..100, separate from the energy bar), the "ultimate" key (X), and
-## the one active ult object (scripts/ultimates/<element>.gd, see base.gd). It also hosts the
-## pickup buffs (scripts/pickups/buffs.gd) and starts the map pickups (scripts/pickups/pickups.gd),
-## so the player body needs only one hook for all of it.
+## the one active ult object (scripts/ultimates/<element>.gd, see base.gd).
 ##
 ## How the charge works (modelled on Overwatch: a slow passive trickle so everyone gets one
 ## eventually, most of it earned by playing well, nothing earned while the ult is running,
@@ -13,7 +11,7 @@ extends Node
 ##   + charge_per_metre for every metre travelled faster than charge_speed_from
 ##   + charge_air every second of real airtime
 ##   + charge_cast for every ability used, more when abilities are chained quickly
-##   + pickups (add_charge)
+##   + whatever the game mode gives for playing well (add_charge)
 ##
 ## Public: charge, is_ready(), is_active(), time_left(), time_frac(), title(), has_ult(),
 ## add_charge(n), start_ult(), end_ult(clean), blocks(from, to), signals ult_started/ult_ended.
@@ -25,20 +23,19 @@ signal ult_ended(element: String)
 const BASE_PATH := "res://scripts/ultimates/%s.gd"
 const NetHook = preload("res://scripts/net/hook.gd")
 const Remote = preload("res://scripts/ultimates/remote.gd")
-const Buffs = preload("res://scripts/pickups/buffs.gd")
-const PICKUPS_PATH := "res://scripts/pickups/pickups.gd"
 
 # ---- charge tuning (percent of a full ult) ----
-var charge_passive := 0.55        # per second, always (alone: a full ult in ~3 minutes)
+var charge_passive := 0.7        # per second, always (alone: a full ult in ~2.5 minutes)
 var charge_speed_from := 10.0     # m/s: moving faster than this earns charge
-var charge_per_metre := 0.04      # per metre travelled above that speed (25 m/s -> 0.6 / s)
+var charge_per_metre := 0.02      # per metre travelled above that speed (25 m/s -> 0.5 / s)
 var charge_speed_cap := 30.0      # speed above this earns no extra
-var charge_air := 0.35            # per second while airborne for longer than charge_air_after
+var charge_air := 0.2            # per second while airborne for longer than charge_air_after
 var charge_air_after := 0.4       # s of airtime before it counts (a hop is not flying)
-var charge_cast := 1.5            # per ability used
+var charge_cast := 0.6            # per ability used
 var charge_chain_window := 3.0    # s: another ability inside this window continues a chain
-var charge_chain_bonus := 0.5     # each link of a chain is worth this much more (x1, x1.5, x2 ...)
-var charge_chain_max := 4         # chain multiplier stops growing after this many links
+var charge_chain_bonus := 0.25     # each link of a chain is worth this much more (x1, x1.25, x1.5)
+var charge_chain_max := 3         # chain multiplier stops growing after this many links
+var charge_cast_gap := 0.5        # s: casts closer together than this count once (spamming builds earns nothing extra)
 var cancel_after := 0.75          # s: pressing the key again after this long ends the ult early (0 = never)
 var run_start_charge := 0.0       # time trial: charge is set to this when the clock starts (fair runs)
 
@@ -48,8 +45,6 @@ var charge := 0.0                  # 0..100
 var always_ready := false          # dev: --ultready
 var ult                            # active ult object, or null
 var _linger: Array = []            # ended ults whose visuals are still finishing
-var buffs                          # scripts/pickups/buffs.gd
-var pickups                        # scripts/pickups/pickups.gd node, or null (--nopickups)
 var _scripts := {}                 # element -> script or null
 var _el_obj
 var _el_name := ""
@@ -101,24 +96,6 @@ func _ready() -> void:
 	pre.process_priority = -100
 	add_child(pre)
 
-	buffs = Buffs.new()
-	buffs.p = p
-	buffs.sys = self
-	if not "--nopickups" in OS.get_cmdline_user_args():
-		_spawn_pickups.call_deferred()
-
-
-func _spawn_pickups() -> void:
-	var root: Node = p.get_parent()
-	if root == null:
-		return
-	pickups = load(PICKUPS_PATH).new()
-	pickups.name = "Pickups"
-	pickups.player = p
-	pickups.world = root.get("world")
-	root.add_child(pickups)
-	pickups.collected.connect(_on_collected)
-
 
 # ---------------------------------------------------------------- multiplayer (see remote.gd)
 
@@ -127,12 +104,7 @@ func _online() -> bool:
 	return net != null and is_instance_valid(net) and net.online
 
 
-func _on_collected(i: int, _kind: String) -> void:
-	if is_instance_valid(pickups) and i < pickups.items.size():
-		p.fx_event("ult_pick", [i, pickups.items[i].pos, float(pickups.items[i].left)])
-
-
-## Someone joined: tell them which pickups are gone right now (everyone does; it is idempotent).
+## Someone joined: tell them about the ult that is running (sent more than once; it is idempotent).
 func _net_tick(delta: float) -> void:
 	Remote.tick(delta)
 	var n: int = NetHook.inst.peers.size() if _online() else 0
@@ -153,20 +125,10 @@ func _net_tick(delta: float) -> void:
 				ult.announce()
 	if _tell_in > 0.0:
 		_tell_in -= delta
-		if _tell_in <= 0.0 and n > 0:
-			if is_instance_valid(pickups):
-				var list := []
-				for i in pickups.items.size():
-					if pickups.items[i].left > 0.0:
-						list.append(i)
-						list.append(float(pickups.items[i].left))
-				if not list.is_empty():
-					p.fx_event("ult_picks", list)
-			# Re-announce a running ult to a late joiner even when pickups are off.
-			if ult != null:
-				p.fx_event("ult_on", [float(ult.time_left)])
-				if ult.get("guarding") == true:
-					p.fx_event("ult_guard", [true])      # water: the newcomer sees the raised shield too
+		if _tell_in <= 0.0 and n > 0 and ult != null:
+			p.fx_event("ult_on", [float(ult.time_left)])
+			if ult.get("guarding") == true:
+				p.fx_event("ult_guard", [true])      # water: the newcomer sees the raised shield too
 
 
 func _exit_tree() -> void:
@@ -174,8 +136,6 @@ func _exit_tree() -> void:
 	for u in _linger:
 		u.end(false)
 	_linger.clear()
-	if is_instance_valid(pickups):
-		pickups.queue_free()
 
 
 # ---------------------------------------------------------------- queries
@@ -311,17 +271,19 @@ func _physics_process(delta: float) -> void:
 	if _have_prev:
 		# A respawn, a run restart or any other teleport: nothing may carry across it.
 		jumped = pos.distance_to(_prev_pos) > maxf(12.0, p.velocity.length() * delta * 4.0)
-	# A respawn or run restart from close by is too short a hop to see: go by the key as well.
-	for act in ["respawn", "restart_run"]:
-		if InputMap.has_action(act) and Input.is_action_just_pressed(act):
-			jumped = true
+	# A respawn or run restart from close by is too short a hop to see: go by the key as well. The restart
+	# key always restarts a time trial; in the other modes it may do nothing (only the host's counts, and
+	# at times not the first press), and a round that does restart ends the ultimate itself (mode_base.gd).
+	if InputMap.has_action("respawn") and Input.is_action_just_pressed("respawn"):
+		jumped = true
+	if InputMap.has_action("restart_run") and Input.is_action_just_pressed("restart_run") and _restart_key_works():
+		jumped = true
 	if ult != null and (p.el != _el_obj or p.el_name != _el_name or jumped):
 		end_ult(false)
 	if jumped:
 		for u in _linger:
 			u.end(false)
 		_linger.clear()
-		buffs.clear()
 	_mode_bridge(jumped)
 
 	if ult == null:
@@ -341,7 +303,6 @@ func _physics_process(delta: float) -> void:
 		ult.physics(delta)
 		if ult != null and ult.time_left <= 0.0:
 			end_ult(true)
-	buffs.physics(delta)
 	if always_ready and ult == null:
 		charge = 100.0
 
@@ -363,7 +324,7 @@ func _earn(delta: float, pos: Vector3) -> void:
 	var cast := since < _prev_since - 0.05 or (mode != "" and mode != _prev_mode)
 	_prev_since = since
 	_prev_mode = mode
-	if cast:
+	if cast and _chain_t >= charge_cast_gap:
 		_chain = mini(_chain + 1, charge_chain_max) if _chain_t < charge_chain_window else 1
 		_chain_t = 0.0
 		gain += charge_cast * (1.0 + charge_chain_bonus * (_chain - 1))
@@ -375,9 +336,9 @@ func _earn(delta: float, pos: Vector3) -> void:
 		ready_stamp = Time.get_ticks_msec()
 
 
-## Time trial: a run starts with an empty ult (so waiting at the start line buys nothing) and a
-## restart puts every pickup back. Works with any mode object that has `state` (0 = idle,
-## 1 = running) and start_position(); does nothing without one.
+## Time trial: a run starts with an empty ult (so waiting at the start line buys nothing), and so
+## does a restart. Works with any mode object that has `state` (0 = idle, 1 = running) and
+## start_position(); does nothing without one.
 func _mode_bridge(jumped: bool) -> void:
 	var root: Node = p.get_parent()
 	var mode = root.get("mode") if root != null else null
@@ -405,14 +366,16 @@ func _mode_bridge(jumped: bool) -> void:
 		mode.set("practice", true)
 
 
+func _restart_key_works() -> bool:
+	var root: Node = p.get_parent()
+	var mode = root.get("mode") if root != null else null
+	return mode != null and mode.has_method("start_position")      # only the time trial has one
+
+
 func _on_restart() -> void:
 	end_ult(false)
 	if not always_ready:
 		charge = 0.0
-	buffs.clear()
-	# online the pickups are shared: one player's restart must not put them back for everyone
-	if is_instance_valid(pickups) and not _online():
-		pickups.reset_all()
 
 
 func _process(delta: float) -> void:
@@ -433,8 +396,6 @@ func _process(delta: float) -> void:
 	var kick := 0.0
 	if ult != null:
 		kick += ult.fov_kick()
-	buffs.frame(delta)
-	kick += buffs.fov_kick()
 	if kick != 0.0 and p.cam != null:
 		p.cam.fov += kick
 		_fov_applied = kick

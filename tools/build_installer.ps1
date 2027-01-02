@@ -5,6 +5,9 @@
   Needs Godot 4.8 (winget install GodotEngine.GodotEngine), the matching export templates,
   and Inno Setup 6 (winget install JRSoftware.InnoSetup).
   The project is copied to a temp folder first; nothing is imported or exported in place.
+  -Version goes into the game (scripts/update/version.gd of the copy). Without it the game says "dev" and never
+  updates itself. A version needs an entry in scripts/update/whatsnew.json; its text for the GitHub release is
+  written beside the setup as release-notes-X.Y.Z.md.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1
   powershell -ExecutionPolicy Bypass -File tools\build_installer.ps1 -Version 0.2.0 -OutputDir C:\out
@@ -57,6 +60,16 @@ try {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     Get-ChildItem "$Src\assets" -Recurse -Filter *.glb | ForEach-Object {
         [IO.File]::WriteAllText($_.FullName + '.import', "[remap]`n`nimporter=`"keep`"`n", $utf8)
+    }
+
+    # The version the running game reads (scripts/update/updater.gd) and what is new in it.
+    if ($PSBoundParameters.ContainsKey('Version')) {
+        $vf = "$Src\scripts\update\version.gd"
+        $before = [IO.File]::ReadAllText($vf)
+        $after = $before.Replace('const VERSION := "dev"', "const VERSION := `"$Version`"")
+        if ($after -eq $before) { throw 'scripts/update/version.gd has no line: const VERSION := "dev"' }
+        [IO.File]::WriteAllText($vf, $after, $utf8)
+        & "$PSScriptRoot\release_notes.ps1" -Version $Version -Out (Join-Path $OutputDir "release-notes-$Version.md")
     }
 
     $preset = "$Src\export_presets.cfg"

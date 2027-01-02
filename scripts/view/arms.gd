@@ -12,6 +12,7 @@ const Dress = preload("res://scripts/skins/dress.gd")
 const SIZE := 0.55
 const UPPER := ["upperarm_", "upper_arm_", "arm_u_"]
 const LOWER := ["forearm_", "arm_l_"]
+const LEFT_CASTS := ["cast", "swing", "zip", "trail"]      # with a gun in the right hand these are the left one's
 const WIDE_SLEEVE := 0.62
 const SHOULDER_DROP := 0.24       # shoulders below the eye (m) ...
 const SHOULDER_BACK := 0.10       # ... and behind it
@@ -46,6 +47,14 @@ var _hands := [Vector3(-0.3, -0.3, -0.4), Vector3(0.3, -0.3, -0.4)] # where the 
 var _t := 0.0
 var _sway := Vector3.ZERO
 var _look := Vector2.ZERO
+var gun                          # the weapon in hand (scripts/looks/weapons/weapon_view.gd sets it every frame), or null
+var _gun_k := [0.0, 0.0]         # how far each hand is on it
+var _thumb := [Vector3(0.7, 0.75, 0.0), Vector3(-0.7, 0.75, 0.0)]
+
+
+## A gun is in the hands (a dropped one is freed, so this can change from one frame to the next).
+func armed() -> bool:
+	return gun != null and is_instance_valid(gun) and gun.is_inside_tree()
 
 
 func hand(i: int) -> Vector3:
@@ -90,7 +99,10 @@ func build() -> void:
 	# the water hero's skeleton faces the other way: character space is what everything below is in
 	skel.basis = (ch.global_transform.affine_inverse() * _from.global_transform).basis.orthonormalized()
 	for m in _from.get_children():
-		if not m is MeshInstance3D or not m.visible or Dress.group_of(String(m.get_meta("part", m.name))) != "arms":
+		if not m is MeshInstance3D or not m.visible:
+			continue
+		var group: String = Dress.group_of(String(m.get_meta("part", m.name)))
+		if group != "arms" and not group.begins_with("hand"):      # (a mythic's choice of hands: "handA" ...)
 			continue
 		var c := MeshInstance3D.new()
 		c.mesh = m.mesh
@@ -183,25 +195,52 @@ func pose(delta: float) -> void:
 	_sway = _sway.lerp(want, 1.0 - exp(-10.0 * delta))
 	var quick := 1.0 - exp(-(22.0 if state in ["cast", "swing", "zip"] else 11.0) * delta)
 	var chest := Vector3(0, -SHOULDER_DROP, SHOULDER_BACK)
+	var left_casts: bool = armed() and state in LEFT_CASTS
 	for i in 2:
 		var sg := -1.0 if i == 0 else 1.0
 		var mir := Vector3(sg, 1, 1)
-		var to: Vector3 = ps[2 if i == 0 else 0] * mir
-		var fd: Vector3 = ps[3 if i == 0 else 1] * mir
+		var casts: bool = i == (0 if left_casts else 1)
+		var as_left: bool = i == 0 and not left_casts
+		var to: Vector3 = ps[2 if as_left else 0] * mir
+		var fd: Vector3 = ps[3 if as_left else 1] * mir
 		if state == "run":
 			var s: float = sin(view._phase * PI) * sg * 0.5 * view._bob
 			to += Vector3(0, 0.05 * absf(s) + 0.03 * s, -0.12 * s) * lerpf(0.4, 1.0, m)
 		elif state == "idle":
 			to.y += sin(_t * 1.7 + i) * 0.005
-		if i == 1 and state in ["swing", "zip"]:
+		if casts and state in ["swing", "zip"]:
 			# the casting arm follows the rope
 			var d: Vector3 = (p.cam.global_transform.basis.inverse() * (p.el.vis().get("target", p.global_position) - p.cam.global_position)).normalized()
 			if d.z < -0.15:
-				to = Vector3(0.20, -0.16, -0.16) + d * 0.40
+				to = Vector3(0.20 * sg, -0.16, -0.16) + d * 0.40
 				fd = d
 		_at[i] = (_at[i] as Vector3).lerp(to, quick)
 		_dir[i] = (_dir[i] as Vector3).lerp(fd.normalized(), quick)
-		_reach(i, sg, chest, _at[i] + _sway, _dir[i])
+		var point: Vector3 = _at[i] + _sway
+		var along: Vector3 = _dir[i]
+		_thumb[i] = Vector3(-sg * 0.7, 0.75, 0.0)       # palms turned in and a little down
+		if armed():
+			# a gun: the right hand on its grip, the left under its fore-end unless the kit needs it
+			var one: bool = gun.id == "sidearm"
+			var on := 1.0 if i == 1 else (0.0 if not state in ["idle", "run", "air", "slide"] else 1.0)
+			_gun_k[i] = lerpf(_gun_k[i], on, 1.0 - exp(-14.0 * delta))
+			var g: Transform3D = gun.eye_place() * gun.handling()
+			var fingers := Vector3(0.0, -0.22, -1.0) if i == 1 else Vector3(0.62, 0.30, -0.72)
+			var spot: Vector3 = Vector3(0.008, -0.012, 0.012) if i == 1 else gun.left_hand() + Vector3(-0.024, -0.030, 0.0)
+			var up: Vector3 = Vector3(0, 1, -0.25) if i == 1 else Vector3(-0.75, 0.3, -0.55)
+			if one and i == 0 and not gun.reloading():
+				# a pistol: the left hand lies round the right one
+				fingers = Vector3(0.70, -0.05, -0.70)
+				up = Vector3(-0.35, 1.0, -0.35)
+				spot = gun.left_hand() + Vector3(-0.030, -0.020, -0.010)
+			var w: float = smoothstep(0.0, 1.0, _gun_k[i])
+			fingers = (g.basis * fingers).normalized()
+			point = point.lerp(g * spot - fingers * 0.075, w)
+			along = along.lerp(fingers, w)
+			_thumb[i] = (_thumb[i] as Vector3).lerp(g.basis * up, w)
+		else:
+			_gun_k[i] = 0.0
+		_reach(i, sg, chest, point, along)
 	position = Vector3.ZERO
 	scale = Vector3.ONE * SIZE
 
@@ -215,6 +254,13 @@ func _reach(i: int, sg: float, chest: Vector3, to: Vector3, fingers: Vector3) ->
 	var d := to - root
 	var l1: float = s.l1
 	var l2: float = s.l2
+	# on a gun the shoulder comes along (it is below the picture), so that the hand always reaches
+	var push := d.normalized() * maxf(0.0, d.length() - (l1 + l2) * 0.93) * smoothstep(0.0, 1.0, float(_gun_k[i]))
+	root += push
+	d -= push
+	var par := skel.get_bone_parent(s.u)
+	var above := skel.basis * (skel.get_bone_global_pose(par).basis if par >= 0 else Basis.IDENTITY)
+	skel.set_bone_pose_position(s.u, skel.get_bone_rest(s.u).origin + above.inverse() * push)
 	var len := clampf(d.length(), absf(l1 - l2) + 0.02, (l1 + l2) * 0.995)
 	d = d.normalized()
 	var a := (l1 * l1 - l2 * l2 + len * len) / (2.0 * len)
@@ -223,7 +269,7 @@ func _reach(i: int, sg: float, chest: Vector3, to: Vector3, fingers: Vector3) ->
 	pole = (pole - d * pole.dot(d)).normalized()
 	var elbow := root + d * a + pole * h
 	var wrist := root + d * len
-	var thumb := Vector3(-sg * 0.7, 0.75, 0.0)       # palms turned in and a little down
+	var thumb: Vector3 = _thumb[i]
 	_turn(s.u, _frame(elbow - root, wrist - elbow) * s.ru_f)
 	_turn(s.l, _frame(wrist - elbow, thumb) * s.rl_f)
 	_turn(s.h, _frame(fingers, thumb) * s.rh_f)

@@ -154,7 +154,7 @@ func _physics_process(delta: float) -> void:
 		if not _remote:
 			_say("el_switch", 0.0, Table.ELEMENT_PITCH.get(_el_name, 1.0))
 
-	_wear(speed)
+	_wear(speed, on_floor)
 	_floor_sounds(delta, on_floor, hspeed)
 	_launch(delta, vel.y)
 	_wind(delta, speed, on_floor)
@@ -167,7 +167,7 @@ func _physics_process(delta: float) -> void:
 
 ## Standing in water that is part of the map, not in a built puddle (that one is p.surface "water").
 ## The sounds of the skin this player wears, and its own loop that follows their speed (skin.motion).
-func _wear(speed: float) -> void:
+func _wear(speed: float, on_floor: bool) -> void:
 	var skin = Worn.of(p)
 	if skin != _skin:
 		for l in _loops.values():       # the old skin's loops fade out
@@ -179,7 +179,12 @@ func _wear(speed: float) -> void:
 		if skin != null:
 			for k in skin.sounds:       # read the files now, not at the first blast
 				audio._sound_streams(Worn.sound(k, skin))
-	if skin == null or skin.motion.is_empty():
+	if skin == null:
+		return
+	var more: Dictionary = skin.voices(p, on_floor and p.surface == "ice" and not p.sliding, speed, float(p.get_meta("skin_charge", 0.0)), _ult_on)
+	for k in more:                      # layers that follow a mythic's charge
+		_level(k, more[k][0], more[k][1])
+	if skin.motion.is_empty():
 		return
 	var m: Dictionary = skin.motion
 	var lo: float = m.get("from", 4.0)
@@ -365,9 +370,6 @@ func _haul() -> void:
 
 ## `args` can come from another machine: nothing in it is trusted.
 func _on_fx(what: String, args: Array) -> void:
-	if what == "ult_pick":
-		_pickup(args)
-		return
 	_fx_at[what] = audio.now()
 	if what == "ult_guard":              # [on]; sent again for everyone when a player joins
 		var up: bool = args.size() == 1 and args[0] is bool and args[0]
@@ -384,17 +386,3 @@ func _on_fx(what: String, args: Array) -> void:
 			_say_at(f.ev, args[i])
 			return
 	_say(f.ev)
-
-
-## Someone took a pickup: args are [index, position, seconds until it is back].
-func _pickup(args: Array) -> void:
-	if args.size() < 2 or typeof(args[0]) != TYPE_INT or typeof(args[1]) != TYPE_VECTOR3 or not args[1].is_finite():
-		return
-	var kind := "energy"
-	var pickups = p.get_parent().get_node_or_null("Pickups")
-	if pickups != null and args[0] >= 0 and args[0] < pickups.items.size():
-		kind = pickups.items[args[0]].kind
-	if _remote:
-		_say_at("pickup_" + kind, args[1])
-	else:
-		_say("pickup_" + kind)
