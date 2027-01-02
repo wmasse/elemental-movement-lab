@@ -497,10 +497,17 @@ func _follow_host_map(host_map: String) -> void:
 		notice.emit("The host is on a different map. Things will not line up.")
 		return
 	print("NET switching to the host's map: ", host_map)
-	Hook.rejoin = host_address
+	_change_map.call_deferred(host_address)
+
+
+## Not from inside a message: closing the connection while it is being read crashes the released game.
+func _change_map(address: String) -> void:
+	if not online or hosting or host_address != address:
+		return
+	Hook.rejoin = address
 	Hook.rejoin_name = my_name
 	leave(true)
-	get_tree().reload_current_scene.call_deferred()
+	get_tree().reload_current_scene()
 
 
 func _peer(id: int) -> Dictionary:

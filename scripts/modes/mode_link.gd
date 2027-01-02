@@ -81,7 +81,14 @@ func _follow(id: String) -> void:
 		return
 	_following = true
 	print("MODE switching to the host's mode: ", id)
-	Hook.rejoin = net.host_address
+	_change_mode.call_deferred(net.host_address)
+
+
+## Not from inside a message (see _change_map in scripts/net/net.gd).
+func _change_mode(address: String) -> void:
+	if not online() or net.hosting or net.host_address != address:
+		return
+	Hook.rejoin = address
 	Hook.rejoin_name = net.my_name
 	net.leave(true)
-	get_tree().reload_current_scene.call_deferred()
+	get_tree().reload_current_scene()

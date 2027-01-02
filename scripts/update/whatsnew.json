@@ -1,6 +1,16 @@
 {
   "releases": [
     {
+      "version": "0.5.2",
+      "date": "2027-01-01",
+      "sub": "Joining a friend no longer crashes the game.",
+      "new": [],
+      "changes": [],
+      "fixes": [
+        "Joining a game on another map or in another mode than your own no longer crashes"
+      ]
+    },
+    {
       "version": "0.5.1",
       "date": "2027-01-01",
       "sub": "Invites, melee, and guns on the peaks.",
