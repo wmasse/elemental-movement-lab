@@ -642,7 +642,7 @@ func _page_together() -> Control:
 	var cfg := ConfigFile.new()
 	if not main.dev and cfg.load("user://multiplayer.cfg") == OK:
 		saved_name = String(cfg.get_value("player", "name", saved_name))
-	kit.label(holder, "One player hosts. Everyone else joins with the host's address.", 13, _at(22, 18), kit.ink(0.7), 430.0)
+	kit.label(holder, "One player hosts and sends an invite. Everyone else clicks it, or pastes it here.", 13, _at(22, 18), kit.ink(0.7), 430.0)
 	kit.label(holder, "YOUR NAME", 13, _at(22, 66))
 	_name_edit = kit.edit(holder, saved_name, "Player", _at(126, 58), Vector2(220, 34), 16)
 	_name_edit.set_meta("title", "YOUR NAME")      # shown on the on-screen keyboard
@@ -651,8 +651,8 @@ func _page_together() -> Control:
 	_port_edit = kit.edit(holder, "24565", "24565", _at(308, 116), Vector2(92, 34), 5)
 	_port_edit.set_meta("title", "PORT")
 	var join: Button = kit.button(holder, "JOIN", _at(22, 170), Vector2(120, 42), _on_join, 19, "card")
-	_addr_edit = kit.edit(holder, "", "host's address, e.g. 192.168.1.20", _at(160, 174), Vector2(294, 34), 64)
-	_addr_edit.set_meta("title", "HOST'S ADDRESS")
+	_addr_edit = kit.edit(holder, "", "paste an invite here", _at(160, 174), Vector2(294, 34), 200)
+	_addr_edit.set_meta("title", "INVITE OR ADDRESS")
 	_addr_edit.text_submitted.connect(func(_text): _on_join())
 	var find: Button = kit.button(holder, "FIND GAMES ON MY NETWORK", _at(22, 228), Vector2(340, 42), _on_browse, 18, "card")
 	_again = kit.label(holder, "", 12, _at(22, 278), kit.ink(0.6), 430.0)
@@ -706,7 +706,7 @@ func _on_host() -> void:
 
 func _on_join() -> void:
 	if _addr_edit.text.strip_edges() == "":
-		_status = "Type the host's address first."
+		_status = "Paste the invite first."
 		canvas.queue_redraw()
 		_addr_edit.grab_focus()
 		return

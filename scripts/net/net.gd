@@ -33,13 +33,16 @@ const Fx = preload("res://scripts/fx.gd")
 const Maps = preload("res://scripts/world/maps.gd")
 const Puppet = preload("res://scripts/net/puppet.gd")
 const Worn = preload("res://scripts/skins/worn.gd")
+const Invites = preload("res://scripts/invite/invites.gd")
+const Code = preload("res://scripts/invite/code.gd")
 
-const PROTOCOL := 9               # bump when the messages change, so mismatched builds say so
+const PROTOCOL := 10              # bump when the messages change, so mismatched builds say so
 const DEFAULT_PORT := 24565       # UDP
 const DISCOVERY_PORT := 24566     # UDP broadcast, so games on the same network list themselves
 const MAX_PLAYERS := 8
 const SEND_EVERY := 2             # physics ticks between state updates (60 / 2 = 30 Hz)
 const CONNECT_TIMEOUT := 8.0
+const LAN_TIMEOUT := 2.5          # an invite tries the host's own network first, when it could be the same one
 const HELLO_TIMEOUT := 5.0        # a peer that has not introduced itself by then speaks another protocol
 const PEER_TIMEOUT_MIN := 4000    # ms without an answer before a vanished peer is dropped (ENet default 5000)
 const PEER_TIMEOUT_MAX := 10000   # ms: dropped by then whatever happens (ENet default 30000)
@@ -74,6 +77,8 @@ var _apply_id := 0
 var _chains := {}                 # peer id -> ice path chain (visual hand-over, see ice_look.gd)
 var _tick := 0
 var _connect_t := 0.0
+var _tries: Array = []            # an invite's other addresses, when the first does not answer
+var _pairs := {}                  # host: peer id -> what it was given to become a friend (scripts/invite/invites.gd)
 var _upnp_thread: Thread
 var _upnp: UPNP
 var _beacon: PacketPeerUDP
@@ -165,9 +170,9 @@ func _exit_tree() -> void:
 		var r: Array = _upnp_thread.wait_to_finish()
 		_upnp_thread = null
 		if r[1]:
-			r[0].delete_port_mapping(r[3], "UDP")
+			_unmap(r[0], r[3])
 	if _upnp != null and upnp_state == "ok":
-		_upnp.delete_port_mapping(port, "UDP")
+		_unmap(_upnp, port)
 
 
 func _notification(what: int) -> void:
@@ -261,24 +266,49 @@ func host(on_port := DEFAULT_PORT) -> bool:
 	hosting = true
 	lan_addresses = _local_addresses()
 	_start_beacon()
+	Invites.of(get_tree()).listen(ear_port())
 	if use_upnp:
 		if _upnp_thread != null:
 			_upnp_finish(_upnp_thread.wait_to_finish())
 		upnp_state = "working"
 		_upnp_thread = Thread.new()
-		_upnp_thread.start(_upnp_work.bind(port))
+		_upnp_thread.start(_upnp_work.bind(port, ear_port()))
 	print("NET hosting on port ", port)
 	notice.emit("Hosting. Friends can join now.")
 	changed.emit()
 	return true
 
 
-## `address` is "ip", "ip:port" or a host name.
+## The port beside the game's, where friends ask whether this player is hosting (scripts/invite/invites.gd).
+func ear_port() -> int:
+	return port + 2 if port < 65534 else port - 2
+
+
+## What a friend needs to join this game; "" when not hosting. The link is Code.link() of it.
+func invite_code() -> String:
+	return Code.make(protocol, port, external_address, lan_addresses) if hosting else ""
+
+
+## `address` is an invite (link or code), "ip", "ip:port" or a host name.
 func join(address: String) -> bool:
 	if _tutorial_says_no():
 		return false
 	leave(true)
-	address = address.strip_edges()
+	var invite := Code.read(address)
+	if invite.is_empty():
+		return _dial(address.strip_edges())
+	if invite["protocol"] != protocol & 255:
+		_wrong_version(int(invite["protocol"]))
+		return false
+	_tries = Code.route(invite, _local_addresses())
+	if _tries.is_empty():
+		notice.emit("That invite only works on the host's own network: their router did not open the port.")
+		changed.emit()
+		return false
+	return _dial(_tries.pop_front())
+
+
+func _dial(address: String) -> bool:
 	var ip := address
 	var on_port := DEFAULT_PORT
 	if address.count(":") == 1:
@@ -304,6 +334,7 @@ func join(address: String) -> bool:
 
 ## Back to solo play. Built pieces stay where they are.
 func leave(quiet := false) -> void:
+	_tries.clear()
 	var was := online or connecting
 	_close_peer()
 	_go_offline()
@@ -320,6 +351,7 @@ func _close_peer() -> void:
 
 func _go_offline() -> void:
 	_names.clear()
+	_pairs.clear()
 	shown_me = ""
 	if not (multiplayer.multiplayer_peer is OfflineMultiplayerPeer):
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
@@ -333,6 +365,7 @@ func _go_offline() -> void:
 		hosting = false
 		_stop_beacon()
 		_close_port()
+		Invites.of(get_tree()).stop_listening()
 	upnp_state = ""
 	external_address = ""
 	_chains.clear()
@@ -341,6 +374,7 @@ func _go_offline() -> void:
 func _on_connected() -> void:
 	connecting = false
 	online = true
+	_tries.clear()
 	_tune_peer(1)
 	# Our own solo builds do not exist for anyone else: drop them, the host's list follows.
 	_forget_all_structures()
@@ -352,6 +386,9 @@ func _on_connected() -> void:
 func _on_connection_failed() -> void:
 	_close_peer()
 	_go_offline()
+	if not _tries.is_empty():
+		_dial(_tries.pop_front())
+		return
 	print("NET connection failed")
 	notice.emit("Could not reach that game. Check the address, and that the host is hosting.")
 	changed.emit()
@@ -514,7 +551,7 @@ func player_names() -> Array:
 func _process(delta: float) -> void:
 	if connecting:
 		_connect_t += delta
-		if _connect_t > CONNECT_TIMEOUT:
+		if _connect_t > (CONNECT_TIMEOUT if _tries.is_empty() else LAN_TIMEOUT):
 			_on_connection_failed()
 	_flush_outbox()
 	if online:
@@ -577,8 +614,33 @@ func _r_hello(their_protocol: int, shown_name: String, their_map: String) -> voi
 		_follow_host_map(their_map)
 	if hosting:
 		_send_names()
+		if first:
+			_pairs[id] = Invites.of(get_tree()).meet(ear_port())
+			_send(id, "_r_meet", _pairs[id])
 	_announce(id)
 	changed.emit()
+
+
+## The host gives every guest a secret for the two of them; with it they can invite each other later.
+@rpc("authority", "call_remote", "reliable")
+func _r_meet(uid: String, pair: String, key: String, ear: int) -> void:
+	if not online or hosting or multiplayer.get_remote_sender_id() != 1:
+		return
+	var inv = Invites.of(get_tree())
+	inv.met(uid, _names.get(1, peers[1]["name"] if peers.has(1) else "Player"), pair, key, host_address.get_slice(":", 0), ear)
+	_send(1, "_r_met", [inv.my_uid])
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _r_met(uid: String) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if not hosting or not _from_player(id) or not _pairs.has(id):
+		return
+	var p: Array = _pairs[id]
+	_pairs.erase(id)
+	var enet: ENetPacketPeer = multiplayer.multiplayer_peer.get_peer(id)
+	if enet != null:
+		Invites.of(get_tree()).met(uid, peers[id]["name"], p[1], p[2], enet.get_remote_address(), DEFAULT_PORT + 2)
 
 
 ## "Ana joined", once, and on a guest only when the host has said what Ana is called.
@@ -621,6 +683,10 @@ func _version_leave(theirs: int) -> void:
 		return
 	_close_peer()
 	_go_offline()
+	_wrong_version(theirs)
+
+
+func _wrong_version(theirs: int) -> void:
 	var which := "a newer" if theirs > protocol else "an older"
 	notice.emit("Could not join: the host has %s version of the game. Everyone needs the same version." % which)
 	wrong_version.emit(theirs > protocol)
@@ -1021,7 +1087,7 @@ func _local_addresses() -> Array:
 
 
 ## Runs on a thread: asks the router (if it supports UPnP) to send our port to this machine.
-func _upnp_work(on_port: int) -> Array:
+func _upnp_work(on_port: int, ear: int) -> Array:
 	var u := UPNP.new()
 	var ok := false
 	var ext := ""
@@ -1030,6 +1096,7 @@ func _upnp_work(on_port: int) -> Array:
 		ok = u.add_port_mapping(on_port, on_port, "Elemental Movement Lab", "UDP", 0) == UPNP.UPNP_RESULT_SUCCESS
 		if ok:
 			ext = u.query_external_address()
+			u.add_port_mapping(ear, ear, "Elemental Movement Lab invites", "UDP", 0)
 	_upnp_done.call_deferred()
 	return [u, ok, ext, on_port]
 
@@ -1047,7 +1114,7 @@ func _upnp_finish(r: Array) -> void:
 	var on_port: int = r[3]
 	if not hosting or on_port != port or upnp_state != "working":
 		if ok:
-			u.delete_port_mapping(on_port, "UDP")   # stopped hosting while the router was answering
+			_unmap(u, on_port)   # stopped hosting while the router was answering
 		return
 	_upnp = u
 	upnp_state = "ok" if ok else "failed"
@@ -1056,9 +1123,14 @@ func _upnp_finish(r: Array) -> void:
 	changed.emit()
 
 
+static func _unmap(u: UPNP, game_port: int) -> void:
+	u.delete_port_mapping(game_port, "UDP")
+	u.delete_port_mapping(game_port + 2 if game_port < 65534 else game_port - 2, "UDP")
+
+
 func _close_port() -> void:
 	if _upnp != null and upnp_state == "ok":
-		_upnp.delete_port_mapping(port, "UDP")
+		_unmap(_upnp, port)
 	_upnp = null
 
 

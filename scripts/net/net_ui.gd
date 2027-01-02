@@ -13,6 +13,8 @@ const Hud = preload("res://scripts/hud.gd")
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const Boot = preload("res://scripts/ui/home/boot.gd")
 const Updater = preload("res://scripts/update/updater.gd")
+const Invites = preload("res://scripts/invite/invites.gd")
+const Code = preload("res://scripts/invite/code.gd")
 const INK: Color = Hud.INK
 const PAPER: Color = Hud.PAPER
 const PAPER_DIM: Color = Hud.PAPER_DIM
@@ -42,6 +44,8 @@ var online_title: Label
 var online_lines: Label
 var teams_box: Control
 var _teams_key := ""
+var invite_box: Control      # hosting: the invite link and the friends who are in the game now
+var _invite_key := ""
 var leave_btn: Button
 var hide_roster := false      # a match shows the players itself (scripts/ui/match/match_hud.gd)
 var toast := ""
@@ -160,7 +164,7 @@ func _build_menu() -> void:
 	offline_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stage.add_child(offline_box)
 	_label(offline_box, "PLAY TOGETHER", 34, Vector2(34, 18))
-	_label(offline_box, "One player hosts. Everyone else joins with the host's address.", 14, Vector2(36, 62),
+	_label(offline_box, "One player hosts and sends an invite. Everyone else clicks it, or pastes it here.", 14, Vector2(36, 62),
 		Color(INK.r, INK.g, INK.b, 0.7))
 
 	_label(offline_box, "YOUR NAME", 13, Vector2(36, 101))
@@ -177,8 +181,8 @@ func _build_menu() -> void:
 	port_edit.set_meta("title", "PORT")
 
 	_button(offline_box, "JOIN", Vector2(36, 246), Vector2(110, 40), _on_join)
-	addr_edit = _edit(offline_box, "", "host's address, e.g. 192.168.1.20", Vector2(164, 250), Vector2(346, 32), 64)
-	addr_edit.set_meta("title", "HOST'S ADDRESS")
+	addr_edit = _edit(offline_box, "", "paste an invite here", Vector2(164, 250), Vector2(346, 32), 200)
+	addr_edit.set_meta("title", "INVITE OR ADDRESS")
 	addr_edit.text_submitted.connect(func(_t): _on_join())
 
 	found_label = _label(offline_box, "GAMES ON YOUR NETWORK", 13, Vector2(36, 304))
@@ -201,6 +205,11 @@ func _build_menu() -> void:
 	teams_box.position = Vector2(36, 300)
 	teams_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	online_box.add_child(teams_box)
+	invite_box = Control.new()
+	invite_box.position = Vector2(36, 66)
+	invite_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	online_box.add_child(invite_box)
+	Invites.of(net.get_tree()).changed.connect(_refresh)
 	leave_btn = _button(online_box, "LEAVE", Vector2(290, 430), Vector2(200, 40), _on_leave)
 
 
@@ -449,23 +458,14 @@ func _refresh_online() -> void:
 	if net.hosting:
 		online_title.text = "HOSTING"
 		leave_btn.text = "STOP HOSTING"
-		lines.append("Friends join with one of these addresses.")
-		lines.append("")
-		if net.lan_addresses.is_empty():
-			lines.append("Same Wi-Fi / network:   (no local address found)")
-		for a in net.lan_addresses:
-			lines.append("Same Wi-Fi / network:   %s%s" % [a, _port_suffix()])
-		match net.upnp_state:
-			"working":
-				lines.append("Over the internet:   asking your router to open the port ...")
-			"ok":
-				lines.append("Over the internet:   %s%s   (port opened automatically)" % [net.external_address, _port_suffix()])
-			"failed":
-				lines.append("Over the internet:   your router did not open the port. Forward UDP port %d to this PC, then share your public IP address." % net.port)
-			_:
-				lines.append("Over the internet:   forward UDP port %d to this PC." % net.port)
+		online_lines.position.y = 196.0
+		if net.upnp_state == "failed" or net.upnp_state == "":
+			lines.append("For friends elsewhere: forward UDP port %d to this PC, then give them your public IP address." % net.port)
+		elif Code.is_public(net.external_address):
+			lines.append("By hand:   %s%s" % [net.external_address, _port_suffix()])
 	else:
 		online_title.text = "IN A GAME"
+		online_lines.position.y = 70.0
 		leave_btn.text = "LEAVE"
 		lines.append("Connected to %s" % net.host_address)
 	lines.append("")
@@ -477,6 +477,55 @@ func _refresh_online() -> void:
 	online_lines.text = "\n".join(lines)
 
 
+## Hosting: COPY INVITE LINK, and INVITE for every friend who has the game open.
+func _invite_buttons() -> void:
+	var inv = Invites.of(get_tree())
+	var key := ""
+	var rows: Array = []
+	if net.hosting:
+		key = "%s %s|" % [net.invite_code(), net.upnp_state]
+		var there: Array = inv.latest().filter(inv.is_here)
+		rows = (there + inv.latest().filter(func(u): return not u in there)).slice(0, 3)
+		for u in rows:
+			key += "%s %s %s," % [u, inv.is_here(u), inv.invited.has(u)]
+	if key == _invite_key:
+		return
+	_invite_key = key
+	var at := get_viewport().gui_get_focus_owner()
+	var held := String(at.get_meta("invite", "")) if at != null else ""
+	for c in invite_box.get_children():
+		invite_box.remove_child(c)
+		c.queue_free()
+	if not net.hosting:
+		return
+	var wait: bool = net.upnp_state == "working"
+	var copy := _button(invite_box, "ONE MOMENT ..." if wait else "COPY INVITE LINK", Vector2(0, 0), Vector2(230, 40), _copy_link)
+	copy.disabled = wait
+	copy.set_meta("invite", "link")
+	var outside: bool = Code.is_public(net.external_address)
+	_label(invite_box, "Send it to a friend. One click opens the game and joins you." if outside or wait else
+		"Works on your own network only: your router did not open the port.", 13, Vector2(248, 3), Color(INK.r, INK.g, INK.b, 0.7), 240.0)
+	if held == "link":
+		copy.grab_focus()
+	if rows.is_empty():
+		_label(invite_box, "People you play with show up here, and you can invite them without a link.", 13, Vector2(0, 50), Color(INK.r, INK.g, INK.b, 0.6))
+	for i in rows.size():
+		var u: String = rows[i]
+		var y := 48.0 + i * 28.0
+		var name_here: bool = inv.is_here(u)
+		_label(invite_box, inv.friends[u]["name"], 15, Vector2(0, y + 3.0), Color(INK.r, INK.g, INK.b, 1.0 if name_here else 0.5))
+		var b := _button(invite_box, ("INVITED" if inv.invited.has(u) else "INVITE") if name_here else "not in the game", Vector2(190, y), Vector2(150, 25), inv.invite.bind(u), 13)
+		b.disabled = not name_here
+		b.set_meta("invite", u)
+		if held == u and name_here:
+			b.grab_focus()
+
+
+func _copy_link() -> void:
+	DisplayServer.clipboard_set(Code.link(net.invite_code()))
+	_on_notice("Invite link copied. Paste it to your friend.")
+
+
 func _port_suffix() -> String:
 	return "" if net.port == net.DEFAULT_PORT else ":%d" % net.port
 
@@ -486,6 +535,7 @@ func _port_suffix() -> String:
 func _process(delta: float) -> void:
 	if open and net.online:
 		_team_buttons()
+		_invite_buttons()
 	var vs := canvas.size
 	var ns := clampf(vs.y / 720.0, 0.6, 3.0)
 	if ns != s or W != vs.x / ns:

@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.5.1",
+      "date": "2027-01-01",
+      "sub": "Invite your friends.",
+      "new": [
+        "Play Together is an invite now: copy a link and send it, one click opens the game and joins you",
+        "People you have played with show up when they have the game open. Press INVITE and they get it in the game"
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.5.0",
       "date": "2027-01-01",
       "sub": "1v1 and 2v2, with better guns, and updates inside the game.",

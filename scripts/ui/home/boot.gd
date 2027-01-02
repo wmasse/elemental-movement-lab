@@ -17,12 +17,14 @@ extends RefCounted
 
 const Settings = preload("res://scripts/ui/settings/settings.gd")
 const NetHook = preload("res://scripts/net/hook.gd")
+const Invites = preload("res://scripts/invite/invites.gd")
 const SKIP_FLAGS := ["--selftest", "--playtest", "--host", "--solo", "--nomode", "--greybox"]
 const SKIP_PREFIXES := ["--run=", "--join=", "--shot=", "--map=", "--mode=", "--tutorial"]
 
 static var in_game := false      # survives scene reloads
 static var from_home := false    # this session went through the home screen
 static var pending := {}         # what Play Together asked for: {"name", "host": port} / {"join": address} / {"browse": true}
+static var _invite_done := false # the invite this copy was started with is used once
 static var reopen := ""          # home page to show after a reload (theme change)
 
 
@@ -49,6 +51,15 @@ static func open_home(main: Node, run_script: String) -> bool:
 	if not main.get("dev"):
 		Settings.apply_startup()
 	from_home = true
+	if not main.get("dev"):
+		var invite := Invites.started_with()
+		if invite != "" and not _invite_done:
+			_invite_done = true
+			if Invites.hand_over(invite):
+				main.get_tree().quit()
+				return true
+			start_game.call_deferred(main.get_tree(), {"join": invite})
+		Invites.of(main.get_tree())
 	_add_pad(main)
 	var home: Node = load("res://scripts/ui/home/home.gd").new()
 	home.name = "Home"

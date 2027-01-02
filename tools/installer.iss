@@ -44,5 +44,12 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
+; Invite links (elementallab://join/CODE) open the game. scripts/invite/code.gd reads them.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\elementallab"; ValueType: string; ValueName: ""; ValueData: "URL:Elemental Movement Lab invite"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\elementallab"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\elementallab\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKCU; Subkey: "Software\Classes\elementallab\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" -- ""--invite=%1"""
+
 [Run]
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "Play {#AppName}"; Flags: nowait postinstall skipifsilent
