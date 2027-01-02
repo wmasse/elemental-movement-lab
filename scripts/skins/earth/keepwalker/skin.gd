@@ -54,7 +54,7 @@ func _init() -> void:
 	# armour, keys and chains, quicker the faster he goes
 	motion = {"f": ART + "harness.ogg", "vol": -21.0, "from": 2.5, "full": 30.0, "slow": 0.85, "fast": 1.35, "ult": 1.2}
 	intro_sound = "ult_start_earth"
-	previews = [["TOWER", ART + "card_pillar.png"], ["DRAWBRIDGE", ART + "card_ramp.png"], ["PORTCULLIS", ART + "card_slam.png"],
+	previews = [["TOWER", ART + "card_pillar.png"], ["PORTCULLIS", ART + "card_slam.png"],
 		["STONE TIDE", ART + "card_ult.png"]]
 	intro_time = 3.4
 

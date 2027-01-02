@@ -142,6 +142,8 @@ const SOUNDS := {
 	"wpn_longshot_fire_far": {f = "weapons/wpn_longshot_fire_far_%d.wav", n = 4, vol = -3.5, pitch = 0.03, gap = 0.03, prio = 1, reach = 64.0, far = 400.0},
 	"wpn_longshot_reload": {f = "weapons/wpn_longshot_reload.wav", vol = -7.0, pitch = 0.0, reach = 9.0, far = 50.0},
 	"wpn_longshot_equip": {f = "weapons/wpn_longshot_equip.wav", vol = -7.0, pitch = 0.0, reach = 9.0, far = 50.0},
+	"wpn_melee": {f = "weapons/wpn_melee_%d.wav", n = 3, vol = -7.0, pitch = 0.05, reach = 12.0, far = 60.0},
+	"wpn_melee_hit": {f = "weapons/wpn_melee_hit_%d.wav", n = 3, vol = -3.0, pitch = 0.04, prio = 2, reach = 16.0, far = 90.0},
 	"wpn_dry": {f = "weapons/wpn_dry_%d.wav", n = 2, vol = -5.0, reach = 8.0, far = 40.0},
 	"wpn_hit": {f = "weapons/wpn_hit_%d.wav", n = 3, vol = -6.0, pitch = 0.02, vary = 0.4, gap = 0.03, prio = 2},
 	"wpn_hit_heavy": {f = "weapons/wpn_hit_heavy_%d.wav", n = 2, vol = -9.0, pitch = 0.02, vary = 0.4, prio = 2},

@@ -2,8 +2,8 @@ extends RefCounted
 ## What a gun does to the things players build, and what those things do to a shot. Asked only on the
 ## shooter's machine (the one that judges a shot); the pieces tell the others themselves (net/hook.gd).
 ##
-##   rock   stops every shot. A pillar or ramp (150) takes 20 points of damage: ten sidearm shots,
-##          five of the longshot. Whoever built it cannot build for a moment after it breaks (earth.gd).
+##   rock   stops every shot. A piece of earth's (240) takes 32 points of damage: sixteen sidearm shots,
+##          eight of the longshot; a blow (inkshot.gd) does as much as five shots. Whoever built it cannot build for a moment after it breaks (earth.gd).
 ##   ice    a wall (100) takes 10 points: five sidearm shots. A piece of road breaks at the first shot.
 ##          A fire hero's shots are hot: they count double on ice, and bite a hole in a rink.
 ##          Your own shots pass through your own road, so you can fire down from it. A wall stops

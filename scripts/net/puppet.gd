@@ -233,6 +233,8 @@ func fx(el_name: String, what: String, a: Array) -> void:
 			if _args(a, [TYPE_VECTOR3, TYPE_VECTOR3, TYPE_FLOAT, TYPE_VECTOR3, TYPE_FLOAT]):
 				el.EarthFx.cast(root, p.hand_position(), a[0])
 				el.EarthFx.build_burst(root, a[0], a[1], a[2], a[3], a[4])
+		["earth", "rampart"]:
+			pass                           # (its three blocks each came as a "build")
 		["earth", "slam"]:
 			if _args(a, [TYPE_VECTOR3, TYPE_VECTOR3]):
 				el.EarthFx.slam_land(root, a[0], a[1], 7.0)

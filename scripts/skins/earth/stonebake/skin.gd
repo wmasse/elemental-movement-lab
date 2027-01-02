@@ -56,7 +56,7 @@ func _init() -> void:
 	# the fire in the oven, and what hangs on him, quicker the faster he goes
 	motion = {"f": ART + "hearth.ogg", "vol": -21.0, "from": 2.5, "full": 30.0, "slow": 0.9, "fast": 1.3, "ult": 1.2}
 	intro_sound = "ult_start_earth"
-	previews = [["STACKED LOAVES", ART + "card_pillar.png"], ["PLANK LOAF", ART + "card_ramp.png"], ["FLOUR RING", ART + "card_slam.png"],
+	previews = [["STACKED LOAVES", ART + "card_pillar.png"], ["FLOUR RING", ART + "card_slam.png"],
 		["STONE TIDE", ART + "card_ult.png"]]
 	intro_time = 3.6
 

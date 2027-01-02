@@ -17,6 +17,8 @@ extends "res://scripts/modes/mode_base.gd"
 ##       water       so does a geyser. The arms and the guard of the water ultimate stop shots too
 ##       fire        and so does the fire ultimate, rising and diving
 ##     The guns do not fire while the water ultimate's guard is up.
+##   - MELEE: a blow with whatever is in the hands, a heart and a half. It pulls the player onto somebody close
+##     in front, and breaks cover. Two blows, or one and a headshot, take a player out (melee(), Arsenal.BLOW).
 ##   - Respawn (pause menu) is no way out of a fight: it is refused for HUNTED s after a hit, and what
 ##     you have taken stays. Falling out of the map always brings you back.
 ##   - Alone: target practice, four moving targets with the same health.
@@ -72,7 +74,7 @@ extends "res://scripts/modes/mode_base.gd"
 ## works out the points itself. So a hit counts once, and two players can take each other out at the
 ## same moment.
 ##
-## MESSAGES  everyone  "shot" [gun, [end, normal, kind, for every pellet]]: draw it     "reload" []
+## MESSAGES  everyone  "shot" [gun, [end, normal, kind, for every pellet]]: draw it     "reload" []   "bash" []: a blow
 ##           claims    "hit" [shot number, round, gun, [[player, pellets, metres, head], ...]]   "fired"
 ##                     "chest" [which]   "drop" [gun]
 ##           events    "hit" and "out" [from, to, points taken, where from, points of this hit, worth]
@@ -114,7 +116,7 @@ const ZOOM_TIME := 0.12
 const RED := Color(1.0, 0.42, 0.36)
 const WHITE := Color(1.0, 1.0, 1.0)
 ## The actions this mode adds. Their keys are in settings.gd (LATE_DEFAULTS).
-const KEYS := ["shoot", "reload", "zoom", "scoreboard"]
+const KEYS := ["shoot", "melee", "reload", "zoom", "scoreboard"]
 
 var team_size := 1                # 1: 1v1, 2: 2v2
 var sides := {}                   # id -> 0, 1, or -1 = watching
@@ -161,6 +163,8 @@ var _fired := {}                  # id -> the gun of the last shot, for who took
 var _guns := {}                   # id -> {"node", "bubble", "shade", "weapon", "first"}
 const TARGET_HEAD := 0.86           # m from the middle of a target to the middle of its head
 var _heads := {}                  # id -> [character, skeleton, bone]: _head_of()
+var _blow := 0.0                  # s until the next blow is possible
+var _strike := -1.0               # s until the one under way lands; < 0 = none
 var _targets: Array = []          # {node, mat, base, side, t, speed, marks, back}
 var _mark_at := -100000           # when the crosshair's hit marker was shown, and how
 var _mark_col := WHITE
@@ -611,12 +615,12 @@ func _open_chest(from: int, i: int) -> void:
 	var b = body_of(from)
 	if b == null or int(sides.get(from, -1)) < 0 or not chests.is_full(i) or b.global_position.distance_to(chests.items[i]["at"]) > 25.0:
 		return
-	var loot: Array = Arsenal.loot(chests.items[i]["tier"], holding(from))
+	var loot: Array = Arsenal.loot(chests.items[i]["tier"], chests.items[i]["gun"])
 	event("got", [from, i, loot[0], loot[1], loot[2]])
 
 
 func _count_hits(from: int, a: Array) -> void:
-	if a.size() != 4 or not (a[0] is int) or not (a[1] is int) or not Arsenal.has(a[2]) or not (a[3] is Array):
+	if a.size() != 4 or not (a[0] is int) or not (a[1] is int) or not (Arsenal.has(a[2]) or a[2] is String and a[2] == Arsenal.MELEE) or not (a[3] is Array):
 		return
 	var n: int = a[0]
 	var side := int(sides.get(from, -1))
@@ -625,7 +629,7 @@ func _count_hits(from: int, a: Array) -> void:
 	_last_shot[from] = n
 	safe[from] = 0.0
 	var gun: String = a[2]
-	var left: int = Arsenal.LIST[gun]["pellets"]
+	var left: int = Arsenal.LIST[gun]["pellets"] if gun != Arsenal.MELEE else 1
 	var shooter = body_of(from)
 	var at: Vector3 = shooter.global_position if shooter != null else centre
 	var any_out := false
@@ -724,7 +728,7 @@ func _on_got(a: Array) -> void:
 ## A better chest is full again (chests.gd).
 func better_chest_back(i: int) -> void:
 	_hud_event("chest_ready", {"index": i, "at": chests.items[i]["at"]})
-	_tell_news("A BETTER CHEST IS FULL AGAIN")
+	_tell_news("A %s IS BACK UP HIGH" % Arsenal.LIST[chests.items[i]["gun"]]["name"])
 	_sound("chest_open", null, -8.0, 1.4)
 
 
@@ -824,6 +828,11 @@ func local_tick(delta: float) -> void:
 	chests.tick(delta)
 	var w: Dictionary = Arsenal.LIST[weapon]
 	_cool -= delta
+	_blow -= delta
+	if _strike >= 0.0:
+		_strike -= delta
+		if _strike < 0.0:
+			_land_blow()
 	_quiet += delta
 	_bloom = maxf(0.0, _bloom - Arsenal.BLOOM_FADE * delta)
 	var may := phase in ["wait", "play"] and not _on_watch
@@ -847,6 +856,8 @@ func local_tick(delta: float) -> void:
 		ammo = w["mag"]
 	if not may:
 		return
+	if Input.is_action_just_pressed("melee"):
+		melee()
 	if Input.is_action_just_pressed("reload"):
 		reload()
 	if Input.is_action_just_pressed("shoot"):
@@ -856,6 +867,91 @@ func local_tick(delta: float) -> void:
 			_reload = 0.0                     # a new pull on the trigger breaks off a reload
 	if Input.is_action_pressed("shoot") and _cool <= 0.0 and _reload <= 0.0 and ammo > 0 and not _guard_up():
 		fire()
+
+
+## A blow: pulls the player onto somebody near in front, and lands a moment later. (Also called by tools/mode_bot.gd.)
+func melee() -> void:
+	if _blow > 0.0 or _guard_up():
+		return
+	_blow = Arsenal.BLOW["gap"]
+	_strike = Arsenal.BLOW["strike"]
+	_reload = 0.0
+	_cool = maxf(_cool, 0.3)
+	if phase == "play" and float(safe.get(my_id(), 0.0)) > 0.0:
+		safe[my_id()] = 0.0
+		claim("fired")
+	_show_blow(my_id())
+	link.send("bash", [])
+	_rumble(0.2, 0.4, 0.1)
+	var near := _in_front(Arsenal.BLOW["lunge"], 0.80)
+	if near.is_empty():
+		return
+	var to: Vector3 = near["at"] - player.global_position
+	if to.length() > 1.6:
+		var speed := clampf((to.length() - 1.2) / float(Arsenal.BLOW["strike"]), 14.0, 46.0)
+		player.velocity = to.normalized() * maxf(speed, player.velocity.dot(to.normalized()))
+
+
+## The nearest enemy or target within `reach` m whose direction is `cosine` or closer to the crosshair, with nothing
+## solid in between: {"kind", "who", "at", "far"}; {} = nobody.
+func _in_front(reach: float, cosine: float) -> Dictionary:
+	var out := {}
+	var from: Vector3 = player.global_position
+	var dir: Vector3 = player.cam_forward()
+	var all: Array = []
+	for id in ids:
+		var b = body_of(id)
+		if id != my_id() and b != null and not is_mate(id) and int(sides.get(id, 0)) >= 0:
+			all.append([BODY, id, b.visual_position()])
+	for i in _targets.size():
+		if _targets[i]["node"].visible:
+			all.append([TARGET, i, _targets[i]["node"].global_position])
+	for e in all:
+		var to: Vector3 = e[2] - from
+		var far := to.length()
+		if far > reach or (far > 1.3 and to.normalized().dot(dir) < cosine) or (not out.is_empty() and far >= out["far"]):
+			continue
+		if _solid(from, e[2]).is_empty():
+			out = {"kind": e[0], "who": e[1], "at": e[2], "far": far}
+	return out
+
+
+func _land_blow() -> void:
+	if not phase in ["wait", "play"] or _on_watch:
+		return
+	var hit := _in_front(Arsenal.BLOW["reach"], 0.35)
+	var points := int(Arsenal.BLOW["hurt"])
+	if hit.is_empty():
+		var wall: Dictionary = player.ray(player.global_position, player.global_position + player.cam_forward() * float(Arsenal.BLOW["reach"]))
+		if not wall.is_empty() and wall["collider"].is_in_group("structure"):
+			ShotCover.wear(wall["collider"], wall["position"], points * 3, player)
+			_sound("wpn_melee_hit", wall["position"])
+		return
+	_sound("wpn_melee_hit", hit["at"])
+	_rumble(0.5, 0.8, 0.12)
+	if player.velocity.length() > 20.0:
+		player.velocity *= 0.45              # he stops on the one he hit, instead of flying through
+	if hit["kind"] == TARGET:
+		_hit_target(hit["who"], points)
+		return
+	var who: int = hit["who"]
+	var covered := float(safe.get(who, 0.0)) > 0.0
+	_hud_event("hit", {"victim": who, "points": points, "protected": covered, "head": false})
+	if covered:
+		_hit_mark(Color(0.7, 0.7, 0.75), false)
+	else:
+		_hit_felt(points)
+	if phase == "play":
+		shot_no += 1
+		_fired[my_id()] = Arsenal.MELEE
+		claim("hit", [shot_no, round_no, Arsenal.MELEE, [[who, 1, float(hit["far"]), false]]])
+
+
+func _show_blow(id: int) -> void:
+	_fired[id] = Arsenal.MELEE               # (until the next shot: for the line that says who took whom out)
+	_sound("wpn_melee", null if id == my_id() else _place_of(id))
+	if _guns.has(id) and _guns[id]["node"].has_method("bash"):
+		_guns[id]["node"].bash()
 
 
 ## The host's number keys while waiting: player 1 to 8 in the list to the other side.
@@ -1159,6 +1255,8 @@ func on_msg(from: int, what: String, a: Array) -> void:
 		"chests":
 			if from == 1 and not is_host():
 				chests.unpack_where(a)
+		"bash":
+			_show_blow(from)
 		"reload":
 			_show_reload(from)
 			_sound("wpn_%s_reload" % holding(from), _place_of(from), -4.0)
@@ -1460,7 +1558,7 @@ func markers() -> Array:
 		if chests.back[i] < now:
 			chests.back.erase(i)
 		else:
-			out.append([chests.items[i]["at"] + Vector3.UP * 1.2, GOLD, "BETTER CHEST", "chest"])
+			out.append([chests.items[i]["at"] + Vector3.UP * 1.2, GOLD, Arsenal.LIST[chests.items[i]["gun"]]["name"], "chest"])
 	for id in ids:
 		var b = body_of(id)
 		if phase != "play" or id == my_id() or b == null or watching() or int(sides.get(id, 0)) < 0:
@@ -1487,7 +1585,7 @@ func _pips(mid: Vector2, taken: int, r: float, gap: float) -> void:
 func _write_rules() -> void:
 	rules = [
 		"%s fires (hold it). Three sidearm hits take a player out: +1, and they start again clean." % Settings.cap_text("shoot"),
-		"Chests all over the map hold better guns; the best are up high and far out. Just fly through one.",
+		"Better guns lie on the peaks and roofs, and a few in the air. Fly through one to take it. Melee: a blow up close takes a heart and a half.",
 		"Rock and ice stop shots until they are shot to pieces. First to %d, or most when the time is up." % (GOAL if team_size == 1 else TEAM_GOAL),
 	]
 	if solo():

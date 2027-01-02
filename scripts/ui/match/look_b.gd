@@ -253,7 +253,9 @@ func draw_feed() -> void:
 		var wash: Color = st.colors[from["side"]] if from["side"] >= 0 else Kit.NEUTRAL
 		_paper(Rect2(x + w * (1.0 - show), y, w * show, 30.0), wash, -1, 3.0, PAPER if not f["mine"] else PAPER.lerp(GOLD, 0.35))
 		k.text(Vector2(x + 30.0, y + 20.0), from["name"], Kit.S, INK)
-		var g: Texture2D = portraits.gun(f["gun"]) if f["gun"] != "" else null
+		var g: Texture2D = portraits.gun(f["gun"]) if not f["gun"] in ["", "melee"] else null
+		if f["gun"] == "melee":
+			Icons.draw(k, "melee", Vector2(x + 65.0 + nw, y + 15.0), 10.0, INK)
 		if g != null:
 			k.pic(g, Rect2(x + 38.0 + nw, y + 4.5, 54.0, 21.0), _gun_ink())
 		if f.has("to"):

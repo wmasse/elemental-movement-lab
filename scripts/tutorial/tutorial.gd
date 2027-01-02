@@ -217,7 +217,10 @@ func _set_line(on: bool) -> void:
 	if on:
 		line = Line.new()
 		main.add_child(line)
-		line.setup(world.line_points() if world != null else _loose_line(), p.global_position)
+		var points: Array = world.line_points() if world != null else _loose_line()
+		if world != null and p.el_name == "earth":
+			points[0] += Vector3.UP * 13.2        # where the throw of a pillar carries him over the first gap
+		line.setup(points, p.global_position)
 	checks.line = line
 
 

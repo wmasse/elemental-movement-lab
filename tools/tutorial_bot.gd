@@ -316,6 +316,10 @@ func attempt(el: String, need: Array) -> void:
 					await hit("ability_3" if p.el_name == "ice" else "ability_1")
 				"geyser":
 					await hit("ability_3")
+				"rampart":
+					face(-0.35)
+					await ticks(10)
+					await hit("ability_2")
 			await ticks(5)
 		"shatter":
 			await aim(t.target if t.target != null else p.feet())
@@ -494,6 +498,8 @@ func run_line(el: String, t0: int) -> void:
 			await ticks()
 			continue
 		used -= 1
+		if "--bot-log" in OS.get_cmdline_user_args() and Engine.get_physics_frames() % 30 == 0:
+			print("TUT log at %s to %s ring %d v %s" % [p.global_position.snappedf(0.1), to.snappedf(0.1), t.line.passed, p.velocity.snappedf(0.1)])
 		var d: Vector3 = to - p.global_position
 		var flat := Vector2(d.x, d.z).length()
 		var air: bool = not p.is_on_floor()
@@ -509,21 +515,25 @@ func run_line(el: String, t0: int) -> void:
 		match el:
 			"earth":
 				look(yaw, -0.35)
-				if not air and used <= 0 and ((x < 36.0 and x > 32.0) or (climb and flat < 17.0 and flat > 12.0)):
-					await ticks(2)
-					await hit("ability_2")
-					used = 90
-				elif not air and used <= 0 and climb and flat < 6.0 and x < 0.0:
-					look(yaw, -1.1)         # missed it: a throw from straight below
-					up("move_forward")
-					await ticks(10)
+				if not air and used <= 0 and x > 31.5 and x < 34.5:
+					look(yaw, -1.35)        # the throw, at a run: through the ring above the gap and down on the other side
 					down("jump")
 					await ticks(3)
 					await hit("ability_1")
-					await ticks(40)
+					look(yaw, -0.2)
+					while not p.is_on_floor() and going(LIMIT_LINE, t0):
+						await ticks()
 					up("jump")
+					used = 60
+					continue
+				if not air and used <= 0 and climb and x < 0.0 and flat < 9.0:
+					look(yaw, -1.35)        # a pillar under the feet lifts him to the high ring
+					await ticks(2)
+					await hit("ability_1")
+					look(yaw, -0.2)
+					await ticks(30)
 					used = 90
-				if not air and p.surface == "earth" and p.ray(p.global_position + p.flat_forward() * 1.2,
+				if not air and p.ray(p.global_position + p.flat_forward() * 1.2,
 						p.global_position + p.flat_forward() * 1.2 + Vector3.DOWN * 3.0).is_empty():
 					await hit("jump")
 			"ice":

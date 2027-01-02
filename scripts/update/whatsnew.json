@@ -3,12 +3,19 @@
     {
       "version": "0.5.1",
       "date": "2027-01-01",
-      "sub": "Invite your friends.",
+      "sub": "Invites, melee, and guns on the peaks.",
       "new": [
         "Play Together is an invite now: copy a link and send it, one click opens the game and joins you",
-        "People you have played with show up when they have the game open. Press INVITE and they get it in the game"
+        "People you have played with show up when they have the game open. Press INVITE and they get it in the game",
+        "Melee: middle mouse or B (L3 on a controller). It pulls you onto somebody close and takes a heart and a half",
+        "Chests are gone. The guns themselves lie on the map, mostly on peaks and roofs",
+        "Earth raises a rampart instead of a ramp: a wide wall, low in the middle so you can shoot over it"
       ],
-      "changes": [],
+      "changes": [
+        "Sliding on ice is insanely fast, most of all for the ice hero",
+        "The sidearm fires faster and holds 8. The scatter is weaker and shorter, the repeater a little slower",
+        "Earth's builds take more shots, and more of them can stand at once"
+      ],
       "fixes": []
     },
     {

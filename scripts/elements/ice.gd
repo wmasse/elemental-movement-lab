@@ -48,7 +48,7 @@ func title() -> String:
 
 func help() -> Array:
 	return [
-		"LMB (hold) Ice path: freezes a road ahead of you. Aim up or down to climb or dive, even in mid-air",
+		"LMB (hold) Ice path: freezes a road ahead of you. Aim up or down to climb or dive, even in mid-air. Slide on it (Ctrl) to go insanely fast",
 		"RMB        Ice wall: instant cover where you look. It also stops you dead",
 		"E          Ice sheet: freezes a big rink where you aim (also freezes puddles)",
 		"Q / Shift  Skate dash: burst of speed along your movement",

@@ -90,6 +90,7 @@ var _busy := false                 # something on it is moving
 var _x := Vector3.ZERO             # the spring: back (m), up (rad), side (rad)
 var _v := Vector3.ZERO
 var _tip_was := Vector3.INF        # where the muzzle was when the last shot went off
+var _bash_t := 99.0                # s since the last blow with it (bash)
 var _shot_t := 99.0                # s since the last shot
 var _shell_due := false
 var _re_t := 0.0                   # s into the reload, and its length (0 = none)
@@ -111,9 +112,16 @@ static func chest(tier: int) -> Node3D:
 	return c
 
 
+## The gun that lies somewhere on the map (pickup_view.gd).
+static func pickup(weapon: String, tier: int) -> Node3D:
+	var v = load("res://scripts/looks/weapons/pickup_view.gd").new()
+	v.build(weapon, tier)
+	return v
+
+
 ## Called by scripts/warmup.gd behind the home screen: the models are read once, ahead of time.
 static func warm_up() -> void:
-	for n in ["sidearm", "repeater", "scatter", "longshot", "chest_1", "chest_2"]:
+	for n in ["sidearm", "repeater", "scatter", "longshot"]:
 		var s := model(n)
 		if s != null:
 			s.free()
@@ -312,6 +320,15 @@ func fire() -> void:
 	_busy = true
 
 
+## A blow with the gun: drawn back, thrown forward and across, and back in its place.
+func bash() -> void:
+	_re_len = 0.0
+	_up_t = 99.0
+	_bash_t = 0.0
+	_apply()
+	_busy = true
+
+
 func reload(seconds: float) -> void:
 	_re_t = 0.0
 	_re_len = maxf(seconds, 0.2)
@@ -427,6 +444,7 @@ func _process(delta: float) -> void:
 		_v += (-_x * quick * quick - _v * 2.0 * DAMP * quick) * h
 		_x += _v * h
 	_shot_t += dt
+	_bash_t += dt
 	_up_t += dt
 	if _shell_due and _shot_t >= (0.02 if not CYCLE.has(id) else float(CYCLE[id][0]) + 0.05):
 		_shell_due = false
@@ -438,7 +456,7 @@ func _process(delta: float) -> void:
 		if _re_t >= _re_len:
 			_re_len = 0.0
 	_apply()
-	if _re_len <= 0.0 and _shot_t > 1.2 and _up_t > 0.8 and _x.length() < 0.0008 and _v.length() < 0.01:
+	if _re_len <= 0.0 and _bash_t > 0.6 and _shot_t > 1.2 and _up_t > 0.8 and _x.length() < 0.0008 and _v.length() < 0.01:
 		_x = Vector3.ZERO
 		_v = Vector3.ZERO
 		_apply()
@@ -484,6 +502,11 @@ func _apply() -> void:
 	var g: Dictionary = GUNS[id]
 	var at := Vector3(0, 0, _x.x)
 	var tilt := Vector3(_x.y, _x.z, _x.z * 0.6)       # pitch (up), yaw, roll
+	if _bash_t < 0.5:
+		var back := _bump(_bash_t, 0.0, 0.05, 0.05, 0.05)
+		var out := _bump(_bash_t, 0.05, 0.07, 0.15, 0.30)
+		at += Vector3(-0.05 * out, 0.03 * out, 0.10 * back - (0.30 if _first else 0.34) * out)
+		tilt += Vector3(0.25 * back - 0.15 * out, 0.95 * out - 0.35 * back, 0.55 * out)
 	var travel: float = g["travel"]
 	var open := 0.0                                   # 0..1: how far the action is back
 	var lift := 0.0                                   # 0..1: the longshot's bolt handle

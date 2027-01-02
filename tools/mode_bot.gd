@@ -475,7 +475,7 @@ func _bench() -> void:
 	up.pressed = false
 	Input.parse_input_event(up)
 	await wait(1.3)
-	check(mode.ammo == 6, "...which fills it", mode.ammo)
+	check(mode.ammo == mode.mag(), "...which fills it", mode.ammo)
 	check(p.global_position.distance_to(was) < 1.0, "...and the player stays where they are", p.global_position.distance_to(was))
 	var kept: Dictionary = Settings.binds.duplicate(true)
 	Settings.binds = {"respawn": ["k:%d" % KEY_R, "k:%d" % KEY_P]}
@@ -488,7 +488,7 @@ func _bench() -> void:
 	check(mode.may_respawn(), "...and one is allowed otherwise")
 
 	# how much the cover takes
-	for row in [["earth", "pillar", 150.0, "sidearm", 10], ["ice", "wall", 100.0, "sidearm", 5], ["earth", "pillar", 150.0, "longshot", 5]]:
+	for row in [["earth", "pillar", 240.0, "sidearm", 16], ["ice", "wall", 100.0, "sidearm", 5], ["earth", "pillar", 240.0, "longshot", 8]]:
 		mode._equip(row[3])
 		var at: Vector3 = mode.ground_at(stand + Vector3(0, 0, -8), 8.0) + Vector3.UP * 2.0
 		var s = FxLib.box_structure(p.structures_root, Transform3D(Basis.IDENTITY, at), Vector3(5, 5, 1.5), row[0], row[2], -1.0, row[1])
@@ -513,7 +513,7 @@ func _bench() -> void:
 		await wait(0.5)
 
 	# a blast is one hit, whatever lands
-	check(Arsenal.points("scatter", 8, 5.0) == 4 and Arsenal.points("scatter", 1, 5.0) == 1 and Arsenal.points("scatter", 8, 29.0) <= 2
+	check(Arsenal.points("scatter", 8, 5.0) == 3 and Arsenal.points("scatter", 1, 5.0) == 1 and Arsenal.points("scatter", 8, 23.0) <= 1
 		and Arsenal.points("sidearm", 1, 100.0) == 2, "the points of a hit")
 
 	# the chests
@@ -522,14 +522,39 @@ func _bench() -> void:
 	for it in chests.items:
 		better += 1 if it["tier"] > 1 else 0
 		check(chests._is_good(it["at"], false), "chest at %s has room round it" % str(it["at"]))
-	check(chests.items.size() >= 15 and better >= 3, "chests on the map, and better ones", [chests.items.size(), better])
+	check(chests.items.size() >= 15 and better >= 4, "chests on the map, and better ones", [chests.items.size(), better])
 	for i in chests.items.size():
 		mode._equip("sidearm")
 		var mid: Vector3 = chests.items[i]["at"] + Vector3.UP
 		for k in range(-4, 5):        # through it at 72 m/s
 			_put(mid + Vector3(1.2 * k, 0, 0), Vector3(72, 0, 0))
 			await get_tree().physics_frame
-		check(not chests.is_full(i) and mode.weapon != "sidearm", "flying through chest %d opens it" % i, mode.weapon)
+		check(not chests.is_full(i) and mode.weapon == chests.items[i]["gun"], "flying through place %d gives the gun it shows" % i, mode.weapon)
+	# a blow: it pulls the player onto a target and takes a heart and a half; out of reach it takes nothing
+	mode._equip("sidearm")
+	for row in [[5.0, 3], [12.0, 0]]:
+		mode._show_targets(true)
+		_put(stand)
+		await wait(0.9)
+		var g: Dictionary = mode._targets[0]
+		for o in mode._targets:
+			o["node"].visible = false
+			o["back"] = INF
+		mode.set_physics_process(true)
+		g["base"] = stand + Vector3(0, 0, -float(row[0]))
+		g["side"] = Vector3.ZERO
+		g["hop"] = false
+		g["back"] = 0.0
+		g["marks"] = 0
+		await wait(0.15)
+		_aim(g["node"].global_position)
+		await get_tree().physics_frame
+		mode._blow = 0.0
+		mode.melee()
+		await wait(0.3)
+		check(int(g["marks"]) == row[1], "a blow from %d m takes %d points" % row, [g["marks"], g["node"].global_position.distance_to(p.global_position)])
+	mode._show_targets(false)
+	_put(stand)
 	mode.ammo = 1
 	mode.reserve = 0
 	mode._cool = 0.0
@@ -557,6 +582,6 @@ func _heads_check() -> void:
 	var got: Array = []
 	for g in ["sidearm", "repeater", "scatter", "longshot"]:
 		got.append([mode.Arsenal.points(g, 99 if g == "scatter" else 1, 3.0), mode.Arsenal.points(g, 99 if g == "scatter" else 1, 3.0, true)])
-	check(got == [[2, 3], [1, 2], [4, 4], [4, 6]], "points for body and head", got)
+	check(got == [[2, 3], [1, 2], [3, 3], [4, 6]], "points for body and head", got)
 	var me: Vector3 = mode._head_of(mode.my_id(), player()) - player().visual_position()
 	check(mode._heads[mode.my_id()][1] != null and me.y > 0.3, "the hero's head is found", me)

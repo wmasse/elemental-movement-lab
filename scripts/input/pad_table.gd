@@ -7,8 +7,8 @@ extends RefCounted
 ##   "j:<JoyButton>"   a button        "t:<JoyAxis>"   a trigger (4 = left, 5 = right)
 ## The sticks are fixed: left moves, right looks. Start is fixed: it opens the pause menu.
 ##
-## Why it looks like this: jump is on A and also on LB, and slide on B and also the left stick
-## click, so both can be done without taking the right thumb off the camera (the "bumper jumper"
+## Why it looks like this: jump is on A and also on LB, so it can be done without taking the right thumb
+## off the camera (the "bumper jumper"
 ## habit). The two main abilities are on the triggers (mouse buttons), the third on RB, the
 ## ultimate on Y. The rarer things sit out of the way. Developer switches (infinite energy,
 ## respawn) have no button: they are in the pause menu. Two actions can share a button only if
@@ -19,7 +19,7 @@ const START := JOY_BUTTON_START
 ## [action, label, [default tokens, at most two]] in menu order (two columns on the page).
 const ACTIONS := [
 	["jump", "Jump", ["j:0", "j:9"]],                # A, LB
-	["slide", "Slide", ["j:1", "j:7"]],              # B, L3
+	["slide", "Slide", ["j:1"]],                     # B
 	["ability_1", "Ability 1", ["t:5"]],             # RT (held: jet, ice path, swing)
 	["ability_2", "Ability 2", ["t:4"]],             # LT (held: glide, zip; Water's ultimate: guard)
 	["ability_3", "Ability 3", ["j:10"]],            # RB
@@ -27,6 +27,7 @@ const ACTIONS := [
 	["ultimate", "Ultimate", ["j:3"]],               # Y
 	["ult_guard", "Ultimate: guard", ["j:8"]],       # R3 (Water's ultimate only)
 	["shoot", "Fire", ["j:8"]],                      # R3 (the guns are only in 1v1 and 2v2)
+	["melee", "Melee", ["j:7"]],                     # L3, in 1v1 and 2v2
 	["reload", "Reload", ["j:2"]],                   # X
 	["zoom", "Zoom", ["j:13"]],                      # D-pad left: a tap in, a tap out (the longshot)
 	["scoreboard", "Scoreboard (hold)", ["j:11"]],   # D-pad up, in 1v1 and 2v2

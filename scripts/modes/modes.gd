@@ -22,7 +22,7 @@ extends RefCounted
 
 const LIST := [
 	{"id": "inkshot", "name": "1v1", "path": "res://scripts/modes/inkshot.gd",
-		"line": "One against one. Chests hold better guns. First to five. Alone: target practice."},
+		"line": "One against one. Better guns lie on the peaks. First to five. Alone: target practice."},
 	{"id": "inkshot2", "name": "2v2", "path": "res://scripts/modes/inkshot.gd",
 		"line": "Two teams of two, one score per team. First to eight. Alone: target practice."},
 	{"id": "time_trial", "name": "Time Trial", "path": "res://scripts/modes/time_trial.gd",

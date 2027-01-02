@@ -30,6 +30,10 @@ var slide_boost := 6.0
 var ice_speed := 24.0
 var ice_accel := 1.6
 var ice_friction := 0.45
+var ice_rush := 42.0      # m/s: a slide (Ctrl) on ice runs up to this ...
+var ice_rush_own := 68.0  # ... and the ice hero's to this
+var ice_rush_push := 48.0 # m/s gained a second
+var ice_rush_end := 1.1   # friction of that slide once it has left the ice, until it is an ordinary one again
 var ice_carve := 6.5  # how fast your skating direction turns toward your input, keeping speed
 var mud_slow := 0.85      # wet earth and mud are heavy: this share of the top speed the ground would allow...
 var mud_drag := 7.0      # ...and anything faster, or let go, sinks in (friction; more than dry ground)
@@ -130,6 +134,7 @@ var air_time := 0.0
 var coyote := 0.0
 var jump_buffer := 0.0
 var sliding := false
+var rushing := false      # in a slide that got its speed from ice
 var slide_cd := 0.0
 var no_friction := 0.0  # kits set this after a boost so the ground does not eat the speed
 var surface := "ground"
@@ -371,6 +376,13 @@ func _physics_process(delta: float) -> void:
 			fr = slide_friction
 			ac = 1.0
 			slope = true
+			if surface == "ice":
+				fr = 0.03
+				rushing = true
+			elif hv.length() < 38.0:
+				rushing = false
+			elif rushing:
+				fr = ice_rush_end
 		elif surface == "ice":
 			fr = ice_friction
 			ac = ice_accel
@@ -414,6 +426,12 @@ func _physics_process(delta: float) -> void:
 			if with_it < brake_dot:
 				hv = hv.move_toward(Vector3.ZERO, slide_brake * delta)
 			hv = _steer(hv, slide_steer, delta)
+			if surface == "ice" and not muddy and with_it >= brake_dot:
+				var most := ice_rush_own if el_name == "ice" else ice_rush
+				if hv.length() < most:
+					hv = hv.normalized() * minf(hv.length() + ice_rush_push * delta, most)
+				if asking and steer_lock <= 0.0:
+					hv = hv.normalized().slerp(wish_dir, minf(1.0, ice_carve * 0.6 * delta)) * hv.length()
 		elif carrying:
 			hv = _steer(hv, ground_steer, delta)
 		if sliding or surface == "ice":

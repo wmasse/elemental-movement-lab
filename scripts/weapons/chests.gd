@@ -1,10 +1,11 @@
 extends Node3D
-## Gun chests for 1v1 and 2v2, all over the map, as a reward for using it. A child of the mode.
+## The guns that lie on the map in 1v1 and 2v2 ("chests" only in the code): each place shows the gun it gives.
+## Most are on peaks and roofs that take a hero's kit to reach. A child of the mode.
 ##
 ##   - Touch one, or fly through it, and it is yours: no key, no stop, no loss of speed. The faster
 ##     you go, the wider the reach.
-##   - The good ones (tier 2) are on roofs, in the air and in the far corners; the floor has the plain ones.
-##   - A taken chest stays open with a countdown over it, and closes again when it is full.
+##   - The good ones (tier 2, more ammunition) are on the highest places and in the air.
+##   - Taken, a place shows its empty stand with a countdown, until the gun is back.
 ##
 ## WHERE: nothing is placed by hand. find() looks down on the map in a grid, keeps every level spot,
 ## sorts them by how far they stand above the ground beside them, and spreads the chests as far from
@@ -14,18 +15,19 @@ extends Node3D
 ## list. Each machine notices its own player's touch and claims it; the host gives the chest to
 ## the first claim. The countdowns ride in the mode's state message, so a late joiner has them too.
 
+const Arsenal = preload("res://scripts/weapons/arsenal.gd")
 const VIEW := "res://scripts/looks/weapons/weapon_view.gd"
-const AREA := 80.0                 # m from the middle of the play area
-const STEP := 6.0                  # the grid
-const SPACING := 15.0              # chests are never closer than this
+const AREA := 105.0                # m from the middle of the play area
+const STEP := 5.0                  # the grid
+const SPACING := 17.0              # chests are never closer than this
 const AIR := 9.0                   # height of the ones in the air
-const MID := 0.6                   # the middle of a chest above its foot
+const MID := 1.0                   # the middle of a chest above its foot
 const REACH := 2.0                 # m; grows with speed up to REACH_FAST more
 const REACH_FAST := 1.6
 const HEAR := 22.0
 const ENOUGH := 20
 ## [where, how many, how many of them are the better kind]
-const PLAN := [["roof", 7, 2], ["corner", 4, 2], ["air", 4, 2], ["ledge", 4, 0], ["ground", 4, 0]]
+const PLAN := [["peak", 7, 5], ["roof", 7, 1], ["air", 4, 2], ["ledge", 3, 0], ["corner", 2, 0], ["ground", 1, 0]]
 
 var mode
 var known := false                 # the list is there (it may be empty)
@@ -60,7 +62,12 @@ func find() -> void:
 			break
 		spots.append(at)
 		tiers.append(1)
-	build(spots, tiers)
+	var guns: Array = []
+	var n := [0, 0, 0]
+	for tier in tiers:
+		guns.append(Arsenal.LIES[tier][n[tier] % Arsenal.LIES[tier].size()])
+		n[tier] += 1
+	build(spots, tiers, guns)
 	print("GM chests ", spots.size(), " better=", tiers.count(2), " from ", tops.size(), " spots in ", Time.get_ticks_msec() - t0, " ms")
 
 
@@ -78,7 +85,7 @@ func _tops() -> Array:
 				continue
 			var x := c.x + ix * STEP
 			var z := c.z + iz * STEP
-			var y := c.y + 80.0
+			var y := c.y + 110.0
 			for layer in 5:
 				var hit: Dictionary = mode.map_ray(Vector3(x, y, z), Vector3(x, c.y - 45.0, z))
 				if hit.is_empty():
@@ -88,7 +95,7 @@ func _tops() -> Array:
 				y = at.y - 2.0
 				var cell := Vector2i(ix, iz)
 				cells[cell] = minf(float(cells.get(cell, 1e9)), at.y)
-				if normal.y > 0.8 and at.y < c.y + 36.0 and at.y > -25.0:
+				if normal.y > 0.8 and at.y < c.y + 52.0 and at.y > -25.0:
 					out.append({"at": at, "cell": cell, "far": far, "drop": 0.0, "near": 1e9})
 	for t in out:
 		var low: float = t["at"].y
@@ -103,6 +110,7 @@ func _is_kind(t: Dictionary, kind: String) -> bool:
 	var drop: float = t["drop"]
 	var far: float = t["far"]
 	match kind:
+		"peak": return drop >= 15.0
 		"roof": return drop >= 8.0
 		"ledge": return drop >= 3.0 and drop < 8.0
 		"corner": return far >= 58.0 and drop < 8.0
@@ -116,7 +124,10 @@ func _pick(tops: Array, want: Array, kind: String):
 		var best := -1
 		var best_v := SPACING
 		for i in want.size():
-			var v := minf(float(want[i]["near"]), 1000.0)
+			if float(want[i]["near"]) <= SPACING:
+				continue
+			# far from the others, and of two such places the higher one
+			var v := minf(float(want[i]["near"]), 60.0) + (float(want[i]["drop"]) * 1.5 if kind in ["peak", "roof"] else 0.0)
 			if v > best_v:
 				best_v = v
 				best = i
@@ -152,13 +163,13 @@ func _is_good(at: Vector3, in_air: bool) -> bool:
 
 # ---------------------------------------------------------------- the list
 
-func build(spots: Array, tiers: Array) -> void:
+func build(spots: Array, tiers: Array, guns: Array) -> void:
 	clear()
 	known = true
 	var looks = load(VIEW) if ResourceLoader.exists(VIEW) else null
 	for i in spots.size():
 		var tier: int = tiers[i]
-		var node: Node3D = looks.chest(tier) if looks != null else null
+		var node: Node3D = looks.pickup(guns[i], tier) if looks != null else null
 		if node == null:
 			node = Node3D.new()
 		add_child(node)
@@ -174,7 +185,7 @@ func build(spots: Array, tiers: Array) -> void:
 		label.visible = false
 		add_child(label)
 		label.global_position = spots[i] + Vector3.UP * 1.7
-		items.append({"at": spots[i], "tier": tier, "left": 0.0, "node": node, "label": label, "asked": 0.0})
+		items.append({"at": spots[i], "tier": tier, "gun": guns[i], "left": 0.0, "node": node, "label": label, "asked": 0.0})
 
 
 func clear() -> void:
@@ -186,18 +197,18 @@ func clear() -> void:
 	known = false
 
 
-## Host -> a guest that asked: [spots, tiers].
+## Host -> a guest that asked: [spots, tiers, guns].
 func where() -> Array:
-	return [items.map(func(it): return it["at"]), items.map(func(it): return it["tier"])]
+	return [items.map(func(it): return it["at"]), items.map(func(it): return it["tier"]), items.map(func(it): return it["gun"])]
 
 
 func unpack_where(a: Array) -> void:
-	if known or a.size() != 2 or not (a[0] is Array) or not (a[1] is Array) or a[0].size() != a[1].size() or a[0].size() > 64:
+	if known or a.size() != 3 or not (a[0] is Array) or not (a[1] is Array) or not (a[2] is Array) or a[0].size() != a[1].size() or a[0].size() != a[2].size() or a[0].size() > 64:
 		return
 	for i in a[0].size():
-		if not (a[0][i] is Vector3) or not a[0][i].is_finite() or not (a[1][i] is int):
+		if not (a[0][i] is Vector3) or not a[0][i].is_finite() or not (a[1][i] is int) or not Arsenal.has(a[2][i]):
 			return
-	build(a[0], a[1])
+	build(a[0], a[1], a[2])
 
 
 ## The countdowns, for the state message.

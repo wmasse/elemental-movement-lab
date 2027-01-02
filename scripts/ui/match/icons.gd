@@ -6,7 +6,7 @@ extends RefCounted
 ## Every hero's abilities in the order of the HUD: [key by its default name, mark, cost, wait left, whole wait].
 ## The last three are names of the kit's own variables (scripts/elements/*.gd); "" = it has none.
 const KITS := {
-	"earth": [["LMB", "pillar", "build_cost", "", ""], ["RMB", "ramp", "build_cost", "", ""],
+	"earth": [["LMB", "pillar", "build_cost", "", ""], ["RMB", "rampart", "rampart_cost", "", ""],
 		["Q", "step", "step_cost", "step_wait", ""], ["E", "cover", "build_cost", "build_wait", "break_wait"]],
 	"ice": [["LMB", "path", "path_cost", "", ""], ["RMB", "shards", "wall_cost", "wall_cd", "wall_wait"],
 		["Q", "dash", "dash_cost", "dash_cd", "dash_wait"], ["E", "rink", "sheet_cost", "", ""]],
@@ -20,8 +20,9 @@ const KITS := {
 
 ## "f" = a filled shape, "l" = a line (then its width). Points in -1..1, x and y in turn.
 const MARKS := {
+	"melee": [["f", -0.5, -0.55, -0.2, -0.7, 0.5, -0.55, 0.72, -0.2, 0.68, 0.25, 0.3, 0.5, -0.35, 0.45, -0.55, 0.1], ["l", 0.2, -0.95, -0.35, -0.7, -0.35], ["l", 0.2, -0.95, 0.05, -0.75, 0.05], ["l", 0.2, -0.95, 0.45, -0.6, 0.45]],
 	"pillar": [["f", -0.34, -0.55, 0.0, -0.75, 0.34, -0.55, 0.34, 0.5, -0.34, 0.5], ["l", 0.2, -0.85, 0.78, 0.85, 0.78]],
-	"ramp": [["f", -0.8, 0.5, 0.6, -0.5, 0.75, -0.5, 0.75, 0.5], ["l", 0.2, -0.85, 0.78, 0.85, 0.78]],
+	"rampart": [["f", -0.85, -0.6, -0.33, -0.6, -0.33, 0.0, 0.33, 0.0, 0.33, -0.6, 0.85, -0.6, 0.85, 0.5, -0.85, 0.5], ["l", 0.2, -0.85, 0.78, 0.85, 0.78]],
 	"step": [["l", 0.24, -0.7, -0.5, -0.15, 0.0, -0.7, 0.5], ["l", 0.24, 0.0, -0.5, 0.55, 0.0, 0.0, 0.5], ["l", 0.2, -0.85, 0.8, 0.85, 0.8]],
 	"cover": [["f", -0.8, -0.35, -0.1, -0.35, -0.1, -0.72, 0.8, -0.72, 0.8, 0.02, -0.8, 0.02], ["f", -0.8, 0.18, 0.25, 0.18, 0.25, 0.75, -0.8, 0.75], ["f", 0.42, 0.18, 0.8, 0.18, 0.8, 0.75, 0.42, 0.75]],
 	"path": [["l", 0.34, -0.8, 0.6, -0.35, 0.5, 0.0, 0.1, 0.3, -0.3, 0.8, -0.45], ["l", 0.14, -0.75, 0.1, -0.35, 0.0, -0.05, -0.4, 0.2, -0.7]],

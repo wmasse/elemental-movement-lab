@@ -56,7 +56,7 @@ const ACTIONS := [
 	["ability_1", "Ability 1"], ["ability_2", "Ability 2"],
 	["ability_3", "Ability 3"], ["ability_4", "Ability 4"],
 	["ultimate", "Ultimate"], ["ult_guard", "Ultimate: guard"],
-	["shoot", "Fire"], ["reload", "Reload"], ["zoom", "Zoom"], ["scoreboard", "Scoreboard (hold)"],
+	["shoot", "Fire"], ["melee", "Melee"], ["reload", "Reload"], ["zoom", "Zoom"], ["scoreboard", "Scoreboard (hold)"],
 	["respawn", "Respawn"], ["restart_run", "Restart run"],
 	["clear_builds", "Clear builds"], ["toggle_energy", "Infinite energy"],
 	["toggle_help", "Show controls"], ["toggle_view", "Switch view"],
@@ -69,6 +69,7 @@ const LATE_DEFAULTS := {
 	"toggle_view": ["k:%d" % KEY_F5],
 	# scripts/modes/inkshot.gd
 	"shoot": ["m:%d" % MOUSE_BUTTON_XBUTTON1, "k:%d" % KEY_G], "reload": ["k:%d" % KEY_R],
+	"melee": ["m:%d" % MOUSE_BUTTON_MIDDLE, "k:%d" % KEY_B],
 	"zoom": ["m:%d" % MOUSE_BUTTON_XBUTTON2, "k:%d" % KEY_Z], "scoreboard": ["k:%d" % KEY_TAB],
 }
 

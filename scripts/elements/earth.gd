@@ -3,19 +3,20 @@ extends "res://scripts/elements/base.gd"
 
 const EarthFx = preload("res://scripts/looks/earth/earth_fx.gd")
 
-var build_cost := 8.0       # pillar and ramp are nearly free: earth is the builder
+var build_cost := 8.0       # a pillar is nearly free: earth is the builder
 var pillar_height := 6.0
 var pillar_width := 3.2
 var pillar_lift := 19.5    # just enough to ride the pillar up and land on top
 var pillar_launch := 28.0  # hold Space while it erupts to get thrown instead
-var ramp_length := 10.0
-var ramp_width := 4.5
-var ramp_angle := 24.0
+var rock_hp := 240.0        # what a piece takes: sixteen sidearm shots (shot_cover.gd)
+var rampart_block := Vector3(3.0, 4.6, 1.6)    # one of the three, and how high the outer two are
+var rampart_low := 1.5      # the middle one: chest high
+var rampart_cost := 14.0
+var rampart_reach := 26.0
 var slam_speed := 55.0
 var slam_dash := 32.0
 var slam_bounce := 24.0
 var run_bonus := 1.5  # earth is the grounded element, so it runs a little faster
-var ramp_chain_drop := 2.5   # on your own earth, a ramp aimed at ground this far below your feet starts at your feet instead
 var build_gap := 0.1     # shortest time between two builds (s): fast enough to chain, not ten a second
 var ride_gap := 0.45     # a pillar only throws you if the last one did so at least this long ago;
                          # in between it just lifts you as it grows (so mashing cannot rocket you)
@@ -28,10 +29,10 @@ var step_wait := 0.0
 var slam_keep := 0.5     # share of your ground speed kept as the dive starts
 var cover_dist := 4.5    # m ahead of you the cover pillar stands (its near face 1.6 m closer)
 var cover_lead := 0.15   # s of your forward speed added to that, so you do not run into it
-var max_pieces := 12     # pieces of yours that stand at once; the oldest crumbles for the next one
-var max_near := 3        # ... and within near_reach of your feet: nobody walls themselves in
+var max_pieces := 21     # pieces of yours that stand at once; the oldest crumbles for the next one
+var max_near := 7        # ... and within near_reach of your feet: nobody walls themselves in
 var near_reach := 3.5    # m
-var break_wait := 1.2    # s without building after somebody broke a piece of yours: the opening they earned
+var break_wait := 0.5    # s without building after somebody broke a piece of yours: the opening they earned
 
 var slamming := false
 var _built: Array = []   # {"s": piece, "rest": where it stands once risen}, oldest first
@@ -49,7 +50,7 @@ func title() -> String:
 func help() -> Array:
 	return [
 		"LMB        Pillar: bursts out of any surface you aim at. Stand on the spot to ride it up, hold Space to get launched",
-		"RMB        Ramp: raises a launch ramp where you aim",
+		"RMB        Rampart: a wide stone wall where you aim, low in the middle. Shoot over it, duck behind the sides",
 		"E          Cover: a pillar straight ahead of you, whatever you aim at. It stops shots",
 		"Q / Shift  Stone step: a hard dash along your keys. In the air, a slam: lands as a speed burst, or hold Space to bounce",
 	]
@@ -73,7 +74,7 @@ func physics(_delta: float) -> void:
 	if Input.is_action_just_pressed("ability_1") and build_wait <= 0.0:
 		_pillar()
 	if Input.is_action_just_pressed("ability_2") and build_wait <= 0.0:
-		_ramp()
+		_rampart()
 	if Input.is_action_just_pressed("ability_4") and build_wait <= 0.0:
 		_pillar(true)
 	step_wait -= _delta
@@ -163,7 +164,7 @@ func _cover_spot() -> Dictionary:
 
 
 ## A new piece of this kit stands at `rest`: the oldest ones give way (see max_pieces, max_near).
-func _count_piece(s: Node3D, rest: Transform3D) -> void:
+func _count_piece(s: Node3D, rest: Transform3D, with: Array = []) -> void:
 	_built = _built.filter(func(e): return is_instance_valid(e["s"]) and not e["s"].dying)
 	var feet: Vector3 = p.feet()
 	var under = null
@@ -175,9 +176,9 @@ func _count_piece(s: Node3D, rest: Transform3D) -> void:
 	var near: Array = _built.filter(func(e): return _gap(e, feet) < near_reach)
 	var gone: Array = []
 	if near.size() > max_near:
-		gone.append(_oldest(near, [s, under]))
+		gone.append(_oldest(near, [s, under] + with))
 	if _built.size() > max_pieces and gone.is_empty():
-		gone.append(_oldest(_built, [s, under]))
+		gone.append(_oldest(_built, [s, under] + with))
 	for e in gone:
 		if e != null:
 			_built.erase(e)            # (first: this is not somebody breaking it)
@@ -203,7 +204,7 @@ func _on_broken(_melted: bool, s: Node3D) -> void:
 	for e in _built:
 		if e["s"] == s:
 			_built.erase(e)
-			if s.hp < 150.0:           # shot or blasted; not the clear-builds key or a new round
+			if s.hp < rock_hp:           # shot or blasted; not the clear-builds key or a new round
 				build_wait = maxf(build_wait, break_wait)
 			return
 
@@ -240,7 +241,7 @@ func _pillar(cover := false) -> void:
 	# Rising rock shatters any ice in the way.
 	Fx.shatter_ice(p.structures_root, Transform3D(bs, pos + n * pillar_height * 0.5), size)
 	var s = Fx.box_structure(p.structures_root, Transform3D(bs, pos - n * pillar_height * 0.5),
-		size, "earth", 150.0, -1.0, "pillar")
+		size, "earth", rock_hp, -1.0, "pillar")
 	Fx.rise(s, pos + n * pillar_height * 0.5, 0.22)
 	_count_piece(s, Transform3D(bs, pos + n * pillar_height * 0.5))
 	if not (p.view and p.view.on):      # first person: it would cover the view
@@ -280,36 +281,46 @@ func _pillar(cover := false) -> void:
 				b.remove_collision_exception_with(st))
 
 
-func _ramp() -> void:
-	var fwd = p.flat_forward()
-	var res = p.aim_ray(30.0)
-	res = _under_ice(res, 8.0, 30.0)               # a wall of ice: the ramp starts at its foot
+## A rampart: three blocks side by side across where you look, the middle one low, so you can shoot over it from
+## behind the high ones. Where you aim, or close ahead when you aim at the sky.
+func _rampart() -> void:
+	var fwd: Vector3 = p.flat_forward()
+	var res: Dictionary = _under_ice(p.aim_ray(rampart_reach), 8.0, rampart_reach)
 	if res.is_empty() or res.normal.y < 0.5:
-		var top = p.global_position + fwd * 5.0 + Vector3.UP * 2.0
-		res = Fx.ray_past_ice(p.structures_root, top, top + Vector3.DOWN * 10.0)
-	# Chain building: standing on your own earth with nothing to aim at but the drop below
-	# (a pillar top, the lip of a ramp), the next ramp starts from your feet and carries on up.
-	var feet: Vector3 = p.feet()
-	if p.is_on_floor() and p.surface == "earth" and (res.is_empty() or res.position.y < feet.y - ramp_chain_drop):
-		res = {"position": feet + fwd * 1.5, "normal": Vector3.UP}
-	if res.is_empty():
+		res = _ground_at(p.global_position + fwd * 4.5)
+	var near: Vector3 = (res.position - p.feet()) if not res.is_empty() else Vector3.ZERO
+	near.y = 0.0
+	if res.is_empty() or near.length() < 3.2:      # never into the builder
+		res = _ground_at(p.global_position + fwd * 4.5)
+	if res.is_empty() or not p.spend(rampart_cost):
 		return
-	if not p.spend(build_cost):
-		return
-	build_wait = build_gap
+	build_wait = build_gap * 3.0
 	since_cast = 0.0
 	vis_target = res.position
-	var bs = Basis.looking_at(fwd, Vector3.UP) * Basis(Vector3.RIGHT, deg_to_rad(ramp_angle))
-	var slope_dir = bs * Vector3.FORWARD
-	var thick := 0.6
-	var center = res.position + slope_dir * (ramp_length * 0.5) - bs.y * (thick * 0.5) - Vector3.UP * 0.15
-	# Like a pillar, it breaks the ice it comes up through (and its columns do, down to the ground).
-	Fx.shatter_ice(p.structures_root, Transform3D(bs, center), Vector3(ramp_width, thick, ramp_length), res.position.y)
-	var s = Fx.box_structure(p.structures_root, Transform3D(bs, center - Vector3.UP * 3.0),
-		Vector3(ramp_width, thick, ramp_length), "earth", 150.0, -1.0, "ramp")
-	Fx.rise(s, center, 0.18)
-	_count_piece(s, Transform3D(bs, center))
+	var bs := Basis.looking_at(fwd, Vector3.UP)
+	var group: Array = []
+	for i in [0, -1, 1]:
+		var at: Vector3 = res.position + bs.x * (rampart_block.x * i)
+		var ground := _ground_at(at)
+		if not ground.is_empty() and absf(ground.position.y - res.position.y) < 2.5:
+			at.y = ground.position.y
+		var size := Vector3(rampart_block.x, rampart_low if i == 0 else rampart_block.y, rampart_block.z)
+		size.y += 0.5                                # its foot stands in the ground
+		var rest := Transform3D(bs, at + Vector3.UP * (size.y * 0.5 - 0.5))
+		Fx.shatter_ice(p.structures_root, rest, size)
+		var s = Fx.box_structure(p.structures_root, rest.translated(Vector3.DOWN * size.y), size, "earth", rock_hp, -1.0, "pillar")
+		Fx.rise(s, rest.origin, 0.16)
+		group.append([s, rest])
+		EarthFx.build_burst(p.get_parent(), at, Vector3.UP, rampart_block.x * 0.45)
+		p.fx_event("build", [at, Vector3.UP, rampart_block.x * 0.45, Vector3.ZERO, 0.0])
+	for g in group:
+		_count_piece(g[0], g[1], group.map(func(e): return e[0]))
+	p.fx_event("rampart", [res.position])
 	if not (p.view and p.view.on):
 		EarthFx.cast(p.get_parent(), p.hand_position(), res.position)
-	EarthFx.build_burst(p.get_parent(), res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5)
-	p.fx_event("build", [res.position, Vector3.UP, ramp_width * 0.45, fwd, ramp_length * 0.5])
+
+
+func _ground_at(at: Vector3) -> Dictionary:
+	var top := at + Vector3.UP * 3.0
+	var hit := Fx.ray_past_ice(p.structures_root, top, top + Vector3.DOWN * 12.0)
+	return hit if not hit.is_empty() and hit.normal.y > 0.5 else {}

@@ -3,7 +3,7 @@
 A 3D third-person movement prototype built in Godot 4.8. Five elements, each a full movement kit
 that builds or bends the terrain rather than attacking:
 
-- **Earth**: raise pillars and ramps, slam down for a speed burst
+- **Earth**: raise pillars and ramparts, slam down for a speed burst
 - **Ice**: lay a free-form ice path as you skate, dash, throw up a wall to stop
 - **Air**: triple jump, gust dash, glide, updrafts
 - **Fire**: jet flight, hover, rocket-jump blast, afterburner
@@ -13,9 +13,9 @@ Elements interact physically: fire melts ice into puddles, ice freezes puddles, 
 
 The main modes are **1v1** and **2v2**: shoot each other on the move, first to five (a team in 2v2: first to
 eight, one score for both). Play them with friends online; alone they are target practice. Everybody has six health
-points (three sidearm hits) and a sidearm that never runs out. Chests all over the map, the better ones
-up high, in the air and far out, hold a repeater, a scatter or a longshot with limited ammunition; fly
-through one to open it. The numbers are in `scripts/weapons/arsenal.gd`, the chests in
+points (three sidearm hits) and a sidearm that never runs out. Better guns lie on the map, most of them
+up high or in the air: a repeater, a scatter or a longshot with limited ammunition. Fly
+through one to take it. The numbers are in `scripts/weapons/arsenal.gd`, those places in
 `scripts/weapons/chests.gd`. PLAY on the home screen asks for the mode: 1v1,
 2v2, the time trial, Wake or Wellspring; `-- --mode=1v1`, `--mode=2v2` or `--mode=<id>` picks one directly.
 
@@ -29,7 +29,7 @@ Install Godot 4.8 (`winget install GodotEngine.GodotEngine`), then run `play.bat
 folder in Godot and press Play.
 
 Keys: WASD move, Space jump, Ctrl slide, mouse buttons / Q / E abilities,
-Mouse 4 / G fire, R reload, Mouse 5 / Z zoom (longshot), Backspace restart run, H show controls.
+Mouse 4 / G fire, middle mouse / B melee, R reload, Mouse 5 / Z zoom (longshot), Backspace restart run, H show controls.
 Respawn is in the pause menu (during a time trial: back to the last gate passed, clock still running). The hero picked on the home screen stays the hero; for testing,
 `-- --devkeys` lets 1-5 switch element.
 
@@ -38,7 +38,7 @@ Respawn is in the pause menu (during a time trial: back to the last gate passed,
 | Button | Does | Button | Does |
 |---|---|---|---|
 | Left stick | Move (half tilt walks) | Right stick | Look |
-| A or LB | Jump | B or L3 | Slide |
+| A or LB | Jump | B | Slide (L3: melee) |
 | RT | Ability 1 | LT | Ability 2 |
 | RB | Ability 3 | X | Ability 4 (Ice, Earth); reload |
 | Y | Ultimate | R3 | Fire; guard (Water's ultimate) |
